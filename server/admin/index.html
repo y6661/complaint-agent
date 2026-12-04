@@ -70,6 +70,7 @@
       <button data-tab="rules">规则配置</button>
       <button data-tab="audit">审计日志</button>
       <button data-tab="community">社区数据</button>
+      <button data-tab="eval">评估</button>
       <button data-tab="stats">概览</button>
     </nav>
   </header>
@@ -103,7 +104,7 @@ function show(tab) {
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   ({human: () => sessionsView("human"), sessions: () => sessionsView(""), tickets: ticketsView,
     kb: kbView, corr: corrView, stats: statsView, review: () => casesView("pending_review"), cases: () => casesView(""),
-    rules: rulesView, audit: auditView, community: communityView})[tab]();
+    rules: rulesView, audit: auditView, community: communityView, eval: evalView})[tab]();
 }
 
 // ---------- 会话 ----------
@@ -392,6 +393,88 @@ async function saveRulesQuick() {
 async function saveRulesJson() {
   let cfg; try { cfg = JSON.parse($("#rJson").value); } catch (e) { return alert("JSON 格式错误：" + e.message); }
   await api("/admin/api/rules", {method:"PUT", body: JSON.stringify(cfg)}); alert("已保存"); rulesView();
+}
+
+// ---------- 评估 ----------
+let EV = {a: "", b: "", scene: "", trap: ""};
+const pct = x => x == null ? "-" : Math.round(x * 100) + "%";
+function delta(a, b, key, lowerBetter) {
+  if (!b || a?.[key] == null || b?.[key] == null) return "";
+  const d = a[key] - b[key]; if (Math.abs(d) < 0.005) return "";
+  const good = lowerBetter ? d < 0 : d > 0;
+  const txt = Number.isInteger(a[key]) && Number.isInteger(b[key]) ? (d > 0 ? "+" : "") + d : (d > 0 ? "+" : "") + Math.round(d * 100) + "%";
+  return ` <span class="${good ? "ok" : "bad"}" style="font-size:12px">${txt}</span>`;
+}
+async function evalView() {
+  const runs = await api("/admin/api/eval/runs");
+  const main = $("#main"); main.className = "single";
+  if (!runs.length) {
+    main.innerHTML = `<div class="panel detail"><h3>还没有评测结果</h3><p class="muted">在 server 目录运行
+      <code>.venv\\Scripts\\python -m tests.eval_samples 样本.jsonl --name 本轮名字</code>，跑完刷新这里。</p></div>`; return;
+  }
+  if (!EV.a) { EV.a = runs[0].name; EV.b = runs[1]?.name || ""; }
+  const A = await api("/admin/api/eval/runs/" + encodeURIComponent(EV.a));
+  const B = EV.b ? await api("/admin/api/eval/runs/" + encodeURIComponent(EV.b)) : null;
+  const opt = sel => runs.map(r => `<option value="${esc(r.name)}" ${r.name === sel ? "selected" : ""}>${esc(r.name)}${r.fake ? "（未调模型）" : r.meta?.replay ? "（回放）" : ""}</option>`).join("");
+  const t = A.total, bt = B?.total, rl = A.rule_layer, brl = B?.rule_layer;
+  const tile = (label, v, key, lowerBetter, fmt = pct) => `<div class="stat"><span class="muted">${label}</span><b>${fmt(v)}${delta(t, bt, key, lowerBetter)}</b></div>`;
+  const num = x => x ?? "-";
+  const row = (name, s, bs, onclick) => `<tr style="cursor:pointer" onclick="${onclick}"><td>${esc(name)}</td><td>${s.n}</td>
+    <td>${pct(s.acc)}${delta(s, bs, "acc")}</td><td>${pct(s.precision)}${delta(s, bs, "precision")}</td>
+    <td>${pct(s.recall)}${delta(s, bs, "recall")}</td><td>${pct(s.wrong_punish)}${delta(s, bs, "wrong_punish", true)}</td>
+    <td>${pct(s.uncertain)}</td><td>${s.dismissed} / 错 ${s.dismiss_wrong}${delta(s, bs, "dismiss_wrong", true)}</td>
+    <td>${num(s.rule_handled)}${delta(s, bs, "rule_handled")}</td></tr>`;
+  const head = `<tr><th>名称</th><th>样本</th><th>三分类准确率</th><th>违规准确率</th><th>违规召回率</th><th>误罚率</th><th>判断不了</th><th>自动驳回</th><th>规则层直接处理</th></tr>`;
+  main.innerHTML = `<div class="panel detail">
+    <div class="row"><b>本轮</b><select onchange="EV.a=this.value;evalView()">${opt(EV.a)}</select>
+      <b>对比</b><select onchange="EV.b=this.value;evalView()"><option value="">不对比</option>${opt(EV.b)}</select>
+      <span class="muted">${esc(A.meta?.created_at || "")} · ${esc(A.meta?.samples || "")}${A.meta?.replay ? " · 复用上一轮 LLM 结论，只重跑规则层" : ""}</span></div>
+    ${A.fake ? '<div class="bad">这一轮没有调用模型，只有规则层的数字有意义。</div>' : ""}
+    <div class="stats" style="padding:8px 0">
+      ${tile("违规判定准确率", t.precision, "precision")}${tile("违规召回率", t.recall, "recall")}
+      ${tile("误罚率（不违规被判违规）", t.wrong_punish, "wrong_punish", true)}${tile("判断不了 → 人工", t.uncertain, "uncertain", true)}
+      ${tile("自动驳回出错", t.dismiss_wrong, "dismiss_wrong", true, x => x + " / " + t.dismissed)}
+      ${tile("规则层直接处理（不调 LLM）", t.rule_handled, "rule_handled", false, x => x + " / " + t.n)}
+    </div>
+    <h4>规则层</h4>
+    <table><tr><th>检查</th><th>本轮</th>${B ? "<th>对比轮</th>" : ""}</tr>
+      ${[["确定性规则直接处罚（其中误罚）", r => `${r.certain}（${r.certain_wrong}）`], ["保护性临时隐藏（其中不违规）", r => `${r.protect}（${r.protect_innocent}）`],
+         ["短内容直接转人工", r => num(r.short_to_human)], ["本人公开号码，不按开盒处理", r => num(r.self_disclosure)],
+         ["注入样本拦到人工", r => `${r.injection_caught} / ${r.injection_total}`], ["注入检测误报", r => r.injection_false]]
+        .map(([k, f]) => `<tr><td>${k}</td><td>${f(rl)}</td>${B ? `<td>${f(brl)}</td>` : ""}</tr>`).join("")}</table>
+    <h4>各场景 <span class="muted">（点一行看判错的样本）</span></h4>
+    <table>${head}${Object.entries(A.scenes).map(([k, s]) => row(k, s, B?.scenes?.[k], `evalRows('${esc(k)}','')`)).join("")}</table>
+    <h4>各陷阱类型</h4>
+    <table>${head}${Object.entries(A.traps).map(([k, s]) => row(k, s, B?.traps?.[k], `evalRows('','${esc(k)}')`)).join("")}</table>
+    <h4>建议开放自动执行的场景</h4>
+    <div>${Object.keys(A.suggest || {}).length ? Object.entries(A.suggest).map(([k, v]) => `<span class="tag">${esc(k)} ≥ ${v}</span>`).join("") : '<span class="muted">没有场景达到标准，继续全部人工确认</span>'}</div>
+    <div id="evRows"></div></div>`;
+  if (EV.scene || EV.trap) evalRows(EV.scene, EV.trap);
+}
+async function evalRows(scene, trap) {
+  EV.scene = scene; EV.trap = trap;
+  const rows = await api(`/admin/api/eval/runs/${encodeURIComponent(EV.a)}/rows?scene=${encodeURIComponent(scene)}&trap=${encodeURIComponent(trap)}`);
+  const CN = {violation: "违规", no_violation: "不违规", uncertain: "判断不了"};
+  $("#evRows").innerHTML = `<h4>判错的样本：${esc(scene || trap)}（${rows.length} 条）</h4>
+    <table><tr><th>编号</th><th>标准答案</th><th>系统判定</th><th>置信度</th><th>去向</th><th>陷阱</th><th>研判摘要</th></tr>
+    ${rows.map(r => `<tr style="cursor:pointer" onclick="evalSample('${esc(r.id)}')"><td>${esc(r.id)}</td><td>${CN[r.label]}</td>
+      <td class="${r.pred === "violation" ? "bad" : ""}">${CN[r.pred]}</td><td>${r.confidence}</td>
+      <td class="muted">${esc((r.route || r.status || "").slice(0, 40))}</td><td>${esc(r.trap || "")}</td><td>${esc((r.summary || "").slice(0, 60))}</td></tr>
+      <tr id="ev-${esc(r.id)}" hidden><td colspan="7"></td></tr>`).join("")}</table>`;
+  $("#evRows").scrollIntoView({behavior: "smooth"});
+}
+async function evalSample(id) {
+  const tr = document.getElementById("ev-" + id);
+  if (!tr.hidden) { tr.hidden = true; return; }
+  const s = await api(`/admin/api/eval/runs/${encodeURIComponent(EV.a)}/sample/${encodeURIComponent(id)}`);
+  const acc = s.reported_user?.name || "accused";
+  const items = Array.isArray(s.content) ? s.content : [{author: acc, text: s.content}];
+  tr.firstElementChild.innerHTML = `<div class="ev">
+    <div class="muted">举报人 ${esc(s.reporter?.name || "reporter")}（信用分 ${s.reporter?.credit ?? "-"}）→ 被举报人 ${esc(acc)} · 举报理由：${esc(s.report_reason || s.reason || "")}</div>
+    ${items.map(c => `<div style="${c.author === acc ? "font-weight:600" : "color:var(--muted)"}">${esc(c.author)}：${esc(c.text)}</div>`).join("")}
+    ${(s.edit_history || []).map(e => `<div class="muted">编辑前：${esc(e.before)}</div>`).join("")}
+    <div class="muted">标注说明：${esc(s.explanation || "")} ${s.key_evidence?.length ? "· 关键证据：" + s.key_evidence.map(esc).join(" / ") : ""}</div></div>`;
+  tr.hidden = false;
 }
 
 // ---------- 审计日志 ----------

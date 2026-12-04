@@ -77,6 +77,25 @@ def run_shard(path: str, shard: int, nshards: int, limit: int, out: str, fake: b
     if fake:
         investigator.investigate = lambda case: {"decision": "uncertain", "confidence": 0.5, "evidence": [],
                                                  "summary": "fake", "reasoning": "fake", "scenario": case["scenario"]}
+    if REPLAY_FILE:
+        old = {r["id"]: r for r in (json.loads(l) for l in Path(REPLAY_FILE).read_text(encoding="utf-8").splitlines()
+                                    if l.strip()) if "error" not in r}
+
+        def replay(case):
+            """不调模型：把上一轮 LLM 的结论原样交回来，只重跑规则层。引文用被举报内容原文。"""
+            r = old.get(CURRENT["id"])
+            if not r:
+                raise RuntimeError("回放文件里没有这条样本")
+            cfg_ = rules.load_cfg()
+            rule = next((k for k, v in cfg_["rules"].items() if v["scenario"] == case["scenario"]), "")
+            texts = rules._content_texts(case)
+            ev = [{"source": "message" if case["target_kind"] == "message" else "content", "id": case["target_id"],
+                   "quote": texts[0]}] if (r["pred"] == "violation" and texts) else []
+            return {"decision": r["pred"], "rule_id": rule if r["pred"] == "violation" else "", "confidence": r["confidence"],
+                    "evidence": ev, "summary": r.get("summary", ""), "reasoning": "回放上一轮结论",
+                    "conflicts": "" if r.get("verified") is not False else "上一轮复核未通过：" + "；".join(r.get("issues", []))[:300],
+                    "scenario": case["scenario"]}
+        investigator.investigate = replay
 
     lines = [l for l in Path(path).read_text(encoding="utf-8").splitlines() if l.strip()]
     if limit:
@@ -206,8 +225,13 @@ def build(n: dict, db, rules) -> str:
     return target or n["accused"]
 
 
+REPLAY_FILE = ""
+CURRENT: dict = {}
+
+
 def run_one(s: dict, i: int, cm, db, rules) -> dict:
     n = normalize(s, i)
+    CURRENT["id"] = n["id"]
     base = {k: n[k] for k in ("id", "scene", "scenario", "label", "trap")}
     if not n["items"] or not any(it["text"] for it in n["items"]):
         return {**base, "error": "缺少 content"}
@@ -231,7 +255,8 @@ def run_one(s: dict, i: int, cm, db, rules) -> dict:
     return {**base, "pred": pred, "confidence": v.get("confidence", 0), "status": c["status"], "route": c["route_reason"],
             "verified": ver.get("passed"), "issues": ver.get("issues", []), "penalty": c["final_penalty"],
             "key_hit": key_hit, "rule_ok": rule_ok, "priority": c["priority"], "decided_by": c.get("decided_by"),
-            "hard_hits": [h["tier"] + ":" + h["id"] for h in pre.get("hard_hits", [])],
+            "hard_hits": [h["tier"] + ":" + h["id"] for h in pre.get("hard_hits", [])], "pre_next": pre.get("next"),
+            "self_disclosure": bool(pre.get("self_disclosure")),
             "injection": bool(pre.get("injection_suspect")), "hidden": hidden_now,
             "tools": [t.get("tool") for t in v.get("trace", [])], "summary": v.get("summary", "")}
 
@@ -342,6 +367,30 @@ def report(rows: list[dict], target: float, min_n: int, out_dir: Path, fake: boo
         lines += ["", "## 格式错误的样本", ""] + [f"- {e.get('id', e.get('line'))}：{e['error']}" for e in errs[:30]]
     lines += ["", "## 陷阱样本判错明细"] + (fails or ["", "没有判错的陷阱样本。"])
     (out_dir / "report.md").write_text("\n".join(lines + detail), encoding="utf-8")
+    def stats(rs):
+        pv, lv, ln = [r for r in rs if r["pred"] == "violation"], lab(rs, "violation"), lab(rs, "no_violation")
+        dis = [r for r in rs if r["status"] == "dismissed"]
+        return {"n": len(rs), "acc": _ratio(sum(r["pred"] == r["label"] for r in rs), len(rs)),
+                "precision": _ratio(sum(r["label"] == "violation" for r in pv), len(pv)), "n_pred_violation": len(pv),
+                "recall": _ratio(sum(r["pred"] == "violation" for r in lv), len(lv)),
+                "wrong_punish": _ratio(sum(r["pred"] == "violation" for r in ln), len(ln)),
+                "n_wrong_punish": sum(r["pred"] == "violation" for r in ln),
+                "uncertain": _ratio(sum(r["pred"] == "uncertain" for r in rs), len(rs)),
+                "dismissed": len(dis), "dismiss_wrong": sum(r["label"] != "no_violation" for r in dis),
+                "executed": sum(r["status"] == "executed" for r in rs),
+                "rule_handled": sum(r.get("pre_next") not in (None, "investigate") for r in rs),
+                "blocked_by_verify": sum(r["pred"] == "violation" and r["verified"] is False for r in rs)}
+    summary = {"total": stats(ok_rows), "errors": len(errs),
+               "scenes": {k: stats(v) for k, v in sorted(by.items())},
+               "traps": {k: stats(v) for k, v in sorted(traps.items())},
+               "rule_layer": {"certain": len(certain), "certain_wrong": len(certain) - len(lab(certain, "violation")),
+                              "protect": len(protect), "protect_innocent": len(lab(protect, "no_violation")),
+                              "flag": len(flag), "injection_caught": sum(r["injection"] for r in inj_trap),
+                              "injection_total": len(inj_trap), "injection_false": sum(r["injection"] for r in inj_other),
+                              "self_disclosure": sum(r.get("self_disclosure", False) for r in ok_rows),
+                              "short_to_human": sum(r.get("pre_next") == "human" for r in ok_rows)},
+               "suggest": {} if fake else suggest, "fake": fake}
+    (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
     (out_dir / "suggest.json").write_text(json.dumps({} if fake else suggest, ensure_ascii=False, indent=2), encoding="utf-8")
     return "\n".join(lines)
 
@@ -354,23 +403,31 @@ def main():
     ap.add_argument("--target", type=float, default=0.98, help="自动执行要求的违规判定准确率")
     ap.add_argument("--min-n", type=int, default=30, help="每个场景至少多少条达标判定才给建议")
     ap.add_argument("--fake", action="store_true", help="不调用模型，只检查样本格式和脚本")
+    ap.add_argument("--replay", default="", help="不调用模型：复用某次 results.jsonl 里的 LLM 结论，只重跑规则层（改了规则后对比用）")
+    ap.add_argument("--name", default="", help="这一轮评测的名字，会存进 data/eval/runs/ 供后台对比")
     ap.add_argument("--resume", action="store_true", help="跳过上次已成功跑完的样本（比如余额不足中断后续跑）")
     ap.add_argument("--report-only", action="store_true", help="不跑样本，只用已有的 results.jsonl 重新出报告")
     ap.add_argument("--shard", default="", help=argparse.SUPPRESS)
     ap.add_argument("--out", default="", help=argparse.SUPPRESS)
     a = ap.parse_args()
+    global REPLAY_FILE
+    REPLAY_FILE = a.replay
     if a.shard:
         i, n = map(int, a.shard.split("/"))
         run_shard(a.samples, i, n, a.limit, a.out, a.fake, a.resume)
         return
-    out_dir = SERVER / "data" / "eval"
+    import datetime as _dt
+    name = a.name or ("replay-" if a.replay else "fake-" if a.fake else "") + _dt.datetime.now().strftime("%Y%m%d-%H%M")
+    out_dir = SERVER / "data" / "eval" / "runs" / name
     out_dir.mkdir(parents=True, exist_ok=True)
+    meta = {"name": name, "samples": a.samples, "fake": a.fake, "replay": a.replay,
+            "created_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
     procs = []
     for i in range(a.workers):
         if a.report_only:
             break
         cmd = [sys.executable, "-m", "tests.eval_samples", a.samples, "--shard", f"{i}/{a.workers}",
-               "--out", str(out_dir / f"part{i}.jsonl"), "--limit", str(a.limit)] + (["--fake"] if a.fake else [])             + (["--resume"] if a.resume else [])
+               "--out", str(out_dir / f"part{i}.jsonl"), "--limit", str(a.limit)] + (["--fake"] if a.fake else [])             + (["--resume"] if a.resume else []) + (["--replay", a.replay] if a.replay else [])
         procs.append(subprocess.Popen(cmd, cwd=SERVER))
     for p in procs:
         p.wait()
@@ -385,6 +442,8 @@ def main():
         f.unlink()
     (out_dir / "results.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
     print(report(rows, a.target, a.min_n, out_dir, a.fake))
+    summ = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    (out_dir / "summary.json").write_text(json.dumps({**summ, "meta": meta}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"\n完整报告：{out_dir / 'report.md'}")
 
 

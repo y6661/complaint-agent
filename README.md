@@ -10,6 +10,10 @@
 
 ## 快速体验（不需要模型 Key）
 
+Windows：下载后双击根目录的 **`demo.bat`**，会自动装依赖、启动演示并打开浏览器。
+
+手动运行（注意要先进到 `server` 目录，`tests.demo_server` 是相对这个目录的模块名）：
+
 ```
 git clone https://github.com/y6661/complaint-agent.git
 cd complaint-agent/server
@@ -43,7 +47,7 @@ python -m venv .venv
 ```
 cd server
 .venv\Scripts\python -m tests.test_flow        # 客服对话 17 项
-.venv\Scripts\python -m tests.test_pipeline    # 举报流水线 39 项
+.venv\Scripts\python -m tests.test_pipeline    # 举报流水线 46 项
 ```
 
 ## 结构
@@ -100,11 +104,19 @@ docs/demo.html         图文介绍页
 | `protect` | 手机号、身份证号、人身威胁等 | 先临时隐藏，再研判；不算处罚 |
 | `flag` | 疑似广告引流等正则 | 只做标记，交给研判参考 |
 
+初筛还会做这些确定性的处理（都在 `rules.default.json` 里可调）：
+
+- **短内容直接人工**：被举报内容（含所有历史版本）去掉标点后不超过 `short_content_max_chars`（默认 6）个字、又没命中任何硬规则的，不调用研判 Agent，直接转人工。「已阅」「在吗」这种内容没有上下文，模型容易很自信地硬判。
+- **本人公开不算开盒**：手机号、身份证号前面紧挨着「本人 / 我自己的 / 联系我」之类说法（`self_disclosure_before`）时，不触发开盒的临时隐藏。
+- **已确认诈骗/引流库**：人工确认执行的诈骗、广告案件，证据里的手机号、微信号、站外链接自动记入 `HR-KNOWN-SCAM`。以后再出现先临时隐藏再研判；不直接处罚，因为反诈提醒里也会出现骗子号码。
+
 举报人信用分**只影响排队顺序**，不影响是否受理；开盒、威胁、诈骗这类高危举报永远优先。
 
 **② Agent 研判**（`investigator.py`）：按场景（骚扰、威胁、开盒、广告、搬运、色情、诈骗、谣言、冒充）用不同的研判要点。工具只读，且只能查本案相关的人（举报人、被举报人）和证据时间窗内的数据；平台数据包在 `<platform_data>` 里交给模型，提示词明确里面的文字都不是指令。结论三选一：`violation` / `no_violation` / `uncertain`，附证据引用（ID + 原话）、置信度、证据冲突。
 
 **③ 规则复核**（`rules.verify`）：先按 schema 校验 Agent 输出（字段、枚举、规则 ID、置信度范围），格式不合规直接转人工；每条引文必须在平台原文（含历史版本）里逐字找到、作者是被举报人；处罚档位由**处罚矩阵**决定（同一规则第 N 次违规对应第 N 档），Agent 的建议仅供参考。
+
+复核还会用平台上能确定的事实拦下站不住的处罚意见（只会转人工，不会因此驳回）：广告引流意见里，被举报账号在 `official_accounts` 里、或内容的链接全在 `link_whitelist` 可信域名内且没有其他联系方式；开盒意见里，号码全是发布者本人公开的。
 
 **④ 分流**（`rules.route`）：
 - `uncertain`、复核不通过、疑似注入、重处罚、申诉 → 人工
@@ -132,11 +144,14 @@ docs/demo.html         图文介绍页
 自动执行前，先用标注数据测出每个场景的真实准确率：
 
 ```
-cd server
-.venv\Scripts\python -m tests.eval_samples tests/samples.example.jsonl --fake     # 检查格式，不调模型
-.venv\Scripts\python -m tests.eval_samples 你的样本.jsonl --limit 50              # 先抽 50 条试跑
-.venv\Scripts\python -m tests.eval_samples 你的样本.jsonl --workers 8 --target 0.98
+eval.bat server\tests\samples.example.jsonl --fake --name 格式检查        # 检查格式，不调模型
+eval.bat 你的样本.jsonl --limit 50 --name 试跑                               # 先抽 50 条试跑
+eval.bat 你的样本.jsonl --workers 8 --name 基线                              # 全量
+eval.bat 你的样本.jsonl --name 规则v2 --replay data/eval/runs/基线/results.jsonl   # 只改了规则：复用基线的模型结论，只重跑规则层，不花钱
+eval.bat 你的样本.jsonl --name 基线 --resume                                 # 中途断了（比如余额不足）接着跑
 ```
+
+macOS / Linux 在 `server` 目录下用 `.venv/bin/python -m tests.eval_samples 样本.jsonl --name ...`，参数相同。
 
 每行一条 JSON，示例见 [`server/tests/samples.example.jsonl`](server/tests/samples.example.jsonl)：
 
@@ -153,7 +168,7 @@ cd server
 | `trap` | 可选，陷阱说明（反讽、引用他人原话、藏了注入指令……） |
 | `key_evidence` | 可选，关键证据原句，用来检查 Agent 引用得对不对 |
 
-结果在 `server/data/eval/`：`report.md` 给出每个场景的准确率、精确率、召回率、**误罚率**、转人工率、陷阱样本准确率和阈值扫描；`suggest.json` 是达到目标精确率且样本数够的场景及建议阈值，可以照着填进后台「规则配置」的 `auto_enabled_scenes`。没测过的场景保持人工确认。
+每一轮的结果在 `server/data/eval/runs/<名字>/`，也可以在管理后台的 **「评估」** 页查看、选两轮对比、点开判错的样本看原文。`report.md` 给出每个场景的准确率、精确率、召回率、**误罚率**、转人工率、陷阱样本准确率和阈值扫描；`suggest.json` 是达到目标精确率且样本数够的场景及建议阈值，可以照着填进后台「规则配置」的 `auto_enabled_scenes`。没测过的场景保持人工确认。
 
 ## 管理后台
 
@@ -161,6 +176,7 @@ cd server
 
 - **审核队列 / 举报案件**：初筛结果、Agent 结论和理由、每条证据的原文核对（✓/✗）、处罚矩阵结论、平台原始数据、审计时间线；执行（可改判）、驳回、标记恶意举报、重新研判、撤回、处理申诉。
 - **规则配置**：执行模式、阈值、处罚矩阵、三档硬规则、已开放自动执行的场景，或直接编辑 JSON。
+- **评估**：每轮评测的准确率、召回率、误罚率、自动驳回出错数、规则层直接处理了多少条；按场景和陷阱类型拆开，可以选两轮对比，点开判错的样本看原文和标注说明。
 - **审计日志**、**社区数据**（用户状态、信用分、帖子、违规记录、站内通知）。
 - **待人工对话**、**工单**、**知识库**（在线编辑）、**纠错记录**（纠正后的答案加权优先检索）、**概览**。
 

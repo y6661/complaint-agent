@@ -254,7 +254,13 @@ def snapshot(case: dict) -> dict:
     return snap
 
 
-def match_hard_rules(cfg: dict, texts: list[str]) -> list[dict]:
+def is_self_disclosure(cfg: dict, text: str, start: int) -> bool:
+    """号码前面紧挨着“本人/我自己的/联系我”之类的说法 → 本人公开。"""
+    pat = cfg.get("self_disclosure_before")
+    return bool(pat and re.search(pat, text[max(0, start - 14):start]))
+
+
+def match_hard_rules(cfg: dict, texts: list[str], exempted: list | None = None) -> list[dict]:
     hits = []
     for h in cfg.get("hard_rules", []):
         found = None
@@ -263,9 +269,13 @@ def match_hard_rules(cfg: dict, texts: list[str]) -> list[dict]:
                 if ex and ex in t:
                     found = ex
             for pat in h.get("patterns", []):
-                m = re.search(pat, t)
-                if m:
+                for m in re.finditer(pat, t):
+                    if h.get("self_disclosure_exempt") and is_self_disclosure(cfg, t, m.start()):
+                        if exempted is not None:
+                            exempted.append({"id": h["id"], "match": m.group(0)})
+                        continue
                     found = m.group(0)
+                    break
             if found:
                 break
         if found:
@@ -315,8 +325,12 @@ def prescreen(case: dict) -> dict:
     res["checks"].append("已保存内容快照")
 
     texts = _content_texts(case)
-    hits = match_hard_rules(cfg, texts)
+    exempted: list = []
+    hits = match_hard_rules(cfg, texts, exempted)
     res["hard_hits"] = hits
+    if exempted:
+        res["self_disclosure"] = exempted
+        res["checks"].append("号码属于本人公开，不按开盒处理")
     inj = detect_injection(cfg, texts)
     if inj:
         res["injection_suspect"] = inj
@@ -339,6 +353,9 @@ def prescreen(case: dict) -> dict:
     certain = [h for h in hits if h["tier"] == "certain"]
     if certain and not inj:
         return done("certain_execute", hit=certain[0])
+    limit = cfg.get("short_content_max_chars", 0)
+    if limit and texts and not hits and not inj and max(len(_norm(t)) for t in texts) <= limit:
+        return done("human", reason=f"被举报内容不超过 {limit} 个字、缺少可判断的信息，不调用研判，直接人工审核")
     return done("investigate")
 
 
@@ -411,6 +428,57 @@ def matrix_penalty(cfg: dict, rule_id: str, accused: str, severity: str) -> tupl
     return matrix[min(idx, len(matrix) - 1)], prior + 1
 
 
+URL_RE = re.compile(r"(?:https?://)?((?:[\w-]+\.)+(?:com|cn|net|org|io|top|xyz|cc|me|info|vip|shop))(/[\w./?=&%#-]*)?", re.I)
+PHONE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
+ID_RE = re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")
+WX_RE = re.compile(r"(?:微信|vx|VX|[Vv]信|加[Vv])\s*[:：号]?\s*([A-Za-z][\w-]{5,19})")
+
+
+def _domain_ok(cfg: dict, domain: str) -> bool:
+    d = domain.lower()
+    return any(d == w or d.endswith("." + w) for w in cfg.get("link_whitelist", []))
+
+
+def _fact_guards(case: dict, verdict: dict, cfg: dict) -> list[str]:
+    """用平台上能确定的事实，拦下明显站不住的处罚意见（只会转人工，不会驳回）。"""
+    out = []
+    rule = verdict.get("rule_id")
+    texts = _content_texts(case)
+    if rule == "R-SPAM":
+        if case["accused"] in cfg.get("official_accounts", []):
+            out.append(f"{case['accused']} 是官方/版务账号，广告引流需人工确认")
+        domains = [m.group(1) for t in texts for m in URL_RE.finditer(t)]
+        contacts = [1 for t in texts if PHONE_RE.search(t) or WX_RE.search(t)]
+        if domains and all(_domain_ok(cfg, d) for d in domains) and not contacts:
+            out.append("内容里的链接都在可信域名白名单内，且没有其他联系方式，需人工确认是否算引流")
+    if rule == "R-PRIVACY":
+        nums = [(t, m) for t in texts for rx in (PHONE_RE, ID_RE) for m in rx.finditer(t)]
+        if nums and all(is_self_disclosure(cfg, t, m.start()) for t, m in nums):
+            out.append("内容里的号码都是发布者本人公开自己的，需人工确认是否构成泄露他人隐私")
+    return out
+
+
+def learn_identifiers(cid: int):
+    """人工确认的诈骗/广告案件：把证据里的号码和站外链接记入 HR-KNOWN-SCAM（保护档）。"""
+    case = get_case(cid)
+    cfg = load_cfg()
+    if case["final_rule"] not in cfg.get("learn_identifiers_from", []):
+        return
+    hr = next((h for h in cfg["hard_rules"] if h["id"] == "HR-KNOWN-SCAM"), None)
+    if not hr:
+        return
+    found = []
+    for ev in (case["verdict"] or {}).get("evidence", []):
+        q = ev.get("quote", "")
+        found += PHONE_RE.findall(q) + WX_RE.findall(q)
+        found += [m.group(0) for m in URL_RE.finditer(q) if m.group(2) and len(m.group(2)) > 1 and not _domain_ok(cfg, m.group(1))]
+    new = [x for x in dict.fromkeys(found) if x not in hr["exact"]]
+    if new:
+        hr["exact"] += new
+        save_cfg(cfg)
+        audit(cid, "rules", "记入已确认诈骗/引流库", {"added": new})
+
+
 def verify(case: dict, verdict: dict, format_errors: list[str] | None = None) -> dict:
     cfg = load_cfg()
     issues = list(format_errors or [])
@@ -445,6 +513,8 @@ def verify(case: dict, verdict: dict, format_errors: list[str] | None = None) ->
             if p and p != penalty:
                 notes.append(f"Agent 建议「{cfg['penalties'][p]['name']}」，按处罚矩阵（第 {nth} 次违规）应为"
                              f"「{cfg['penalties'][penalty]['name']}」，以矩阵为准")
+    if verdict["decision"] == "violation":
+        issues += _fact_guards(case, verdict, cfg)
     if verdict.get("conflicts"):
         issues.append("Agent 报告证据存在冲突：" + verdict["conflicts"])
     if verdict.get("caveats"):
@@ -547,6 +617,8 @@ def execute(cid: int, rule_id: str, penalty: str, actor: str, note: str = "",
     actions["violation_id"] = vid
     update_case(cid, status="executed", final_rule=rule_id, final_penalty=penalty, decided_by=actor, actions=actions)
     recompute_user(acc, actor)
+    if actor.startswith("staff:"):
+        learn_identifiers(cid)
     audit(cid, actor, "执行处罚", {"rule": rule_id, "penalty": penalty, "actions": actions, "note": note})
 
     rname = cfg["rules"][rule_id]["name"]
@@ -638,6 +710,11 @@ def process(cid: int):
         if nxt == "merged":
             update_case(cid, status="merged", decided_by="rules", route_reason=pre["reason"])
             _notify_reporter(case, pre["reason"] + "，处理结果会通知你。", "processing")
+            return
+        if nxt == "human":
+            update_case(cid, status="pending_review", route_reason=pre["reason"])
+            audit(cid, "rules", "转人工", {"reason": pre["reason"]})
+            _notify_reporter(case, f"你的举报（案件 {case['no']}）已受理，正在等待人工审核，结果会第一时间通知你。", "processing")
             return
         if nxt == "certain_execute":
             h = pre["hit"]

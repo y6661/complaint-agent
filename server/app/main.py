@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import logging
 import re
 import secrets
@@ -552,3 +553,55 @@ def _startup():
 @app.get("/health")
 def health():
     return {"ok": True, "chunks": len(INDEX.chunks), "llm": bool(config.LLM_API_KEY)}
+
+
+# ---------------- 评估：评测结果 ----------------
+EVAL_DIR = config.DATA_DIR / "eval" / "runs"
+
+
+def _eval_run_dir(name: str):
+    d = (EVAL_DIR / name).resolve()
+    if EVAL_DIR.resolve() not in d.parents or not (d / "summary.json").exists():
+        raise HTTPException(404, "没有这一轮评测")
+    return d
+
+
+@app.get("/admin/api/eval/runs", dependencies=[Depends(admin_only)])
+def eval_runs():
+    out = []
+    if EVAL_DIR.exists():
+        for d in sorted(EVAL_DIR.iterdir(), reverse=True):
+            f = d / "summary.json"
+            if f.exists():
+                s = json.loads(f.read_text(encoding="utf-8"))
+                out.append({"name": d.name, "meta": s.get("meta", {}), "total": s.get("total", {}), "fake": s.get("fake")})
+    return out
+
+
+@app.get("/admin/api/eval/runs/{name}", dependencies=[Depends(admin_only)])
+def eval_run(name: str):
+    return json.loads((_eval_run_dir(name) / "summary.json").read_text(encoding="utf-8"))
+
+
+@app.get("/admin/api/eval/runs/{name}/rows", dependencies=[Depends(admin_only)])
+def eval_rows(name: str, scene: str = "", trap: str = "", only_wrong: bool = True, limit: int = 200):
+    d = _eval_run_dir(name)
+    rows = [json.loads(l) for l in (d / "results.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [r for r in rows if "error" not in r and (not scene or r["scene"] == scene)
+            and (not trap or (r["trap"] or "（无陷阱）") == trap) and (not only_wrong or r["pred"] != r["label"])]
+    return rows[:limit]
+
+
+@app.get("/admin/api/eval/runs/{name}/sample/{sid}", dependencies=[Depends(admin_only)])
+def eval_sample(name: str, sid: str):
+    d = _eval_run_dir(name)
+    meta = json.loads((d / "summary.json").read_text(encoding="utf-8")).get("meta", {})
+    src = (config.SERVER_DIR / meta.get("samples", "")).resolve()
+    if config.SERVER_DIR.resolve() not in src.parents or not src.exists():
+        raise HTTPException(404, "找不到样本文件")
+    for line in src.read_text(encoding="utf-8").splitlines():
+        if line.strip() and f'"{sid}"' in line:
+            s = json.loads(line)
+            if str(s.get("id")) == sid:
+                return s
+    raise HTTPException(404, "找不到这条样本")

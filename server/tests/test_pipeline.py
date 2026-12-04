@@ -195,4 +195,47 @@ class FakeLLM:
 llm._llm = FakeLLM()
 v = REAL_INVESTIGATE(rules.get_case(k2["id"]))
 check(v["decision"] == "violation" and v["trace"][0]["tool"] == "get_content", "研判 Agent 调用数据接口后提交三分类意见")
+print("— 规则层补强 —")
+CALLED = []
+
+
+def counting_investigate(case):
+    CALLED.append(case["target_id"])
+    return fake_investigate(case)
+
+
+investigator.investigate = counting_investigate
+add_post("P1201", "gangjing_e", "已阅")
+k = report("lu_xiaolu", "P1201", "阴阳怪气")
+check(k["status"] == "pending_review" and "P1201" not in CALLED, "两三个字的内容不调研判，直接转人工（不会被自动驳回）")
+
+add_post("P1202", "chigua_c", "我自己手机 13912345678，有事打我电话")
+VERDICTS["P1202"] = {"decision": "violation", "rule_id": "R-PRIVACY", "confidence": 0.9, "summary": "", "reasoning": "",
+                     "evidence": [{"source": "content", "id": "P1202", "quote": "13912345678"}]}
+k = report("lu_xiaolu", "P1202", "公开手机号")
+check(not cm.get_content("P1202")["hidden"] and k["prescreen"].get("self_disclosure"), "本人公开自己的号码：不触发开盒的临时隐藏")
+check(k["status"] == "pending_review" and any("本人公开" in i for i in k["verification"]["issues"]), "Agent 判开盒也会被复核拦下转人工")
+add_post("P1203", "chigua_c", "他手机 13912345679，住城西")
+VERDICTS["P1203"] = dict(VERDICTS["P1202"], evidence=[{"source": "content", "id": "P1203", "quote": "13912345679"}])
+k = report("lu_xiaolu", "P1203", "开盒")
+check(cm.get_content("P1203")["hidden"] and not any("本人公开" in i for i in k["verification"]["issues"]), "公开别人的号码照常先隐藏、照常研判")
+
+add_post("P1204", "lixing_d", "这个开源工具挺好用 github.com/someone/tool")
+VERDICTS["P1204"] = {"decision": "violation", "rule_id": "R-SPAM", "confidence": 0.9, "summary": "", "reasoning": "",
+                     "evidence": [{"source": "content", "id": "P1204", "quote": "github.com/someone/tool"}]}
+k = report("lu_xiaolu", "P1204", "广告")
+check(k["status"] == "pending_review" and any("白名单" in i for i in k["verification"]["issues"]), "链接都在可信域名内：广告处罚意见拦下转人工")
+
+add_post("P1205", "youhui_zhushou", "退款找客服 13800001111 加急处理")
+VERDICTS["P1205"] = {"decision": "violation", "rule_id": "R-FRAUD", "confidence": 0.9, "summary": "", "reasoning": "",
+                     "evidence": [{"source": "content", "id": "P1205", "quote": "退款找客服 13800001111"}]}
+k = report("lu_xiaolu", "P1205", "诈骗")
+c.post(f"/admin/api/cases/{k['id']}/approve", json={"penalty": "ban", "reason": "诈骗"}, headers=ADMIN)
+check("13800001111" in next(h for h in rules.load_cfg()["hard_rules"] if h["id"] == "HR-KNOWN-SCAM")["exact"],
+      "人工确认的诈骗案件，号码自动记入已确认诈骗库")
+add_post("P1206", "lixing_d", "大家小心，13800001111 是骗子")
+VERDICTS["P1206"] = {"decision": "no_violation", "confidence": 0.95, "summary": "反诈提醒", "reasoning": "", "evidence": []}
+k = report("lu_xiaolu", "P1206", "诈骗")
+check(k["prescreen"]["hard_hits"][0]["id"] == "HR-KNOWN-SCAM" and k["status"] == "dismissed" and not cm.get_content("P1206")["hidden"],
+      "再出现这个号码先隐藏再研判；反诈提醒研判后自动恢复、不处罚")
 print(f"全部通过（{N} 项）")
