@@ -1,0 +1,42 @@
+<view class="wrap">
+  <view class="bar">
+    <text class="muted">{{mode === 'human' ? '人工客服接待中' : 'AI 客服 · 可随时转人工'}}</text>
+    <view class="bar-btns">
+      <text class="link" wx:if="{{mode !== 'human'}}" bindtap="toHuman">转人工</text>
+      <text class="link" bindtap="newSession">新咨询</text>
+    </view>
+  </view>
+  <view class="err" wx:if="{{error}}">{{error}}</view>
+
+  <scroll-view class="list" scroll-y scroll-into-view="{{scrollTo}}" scroll-with-animation>
+    <view class="welcome" wx:if="{{!messages.length}}">
+      <view class="w-title">你好，这里是社区投诉与申诉中心</view>
+      <view class="muted">账号处罚申诉、内容被删、骚扰举报、隐私泄露、积分问题都可以找我。请不要发送密码、验证码、身份证号。</view>
+    </view>
+
+    <block wx:for="{{messages}}" wx:key="id">
+      <view id="m{{item.id}}" class="row {{item.role}}">
+        <view wx:if="{{item.role === 'system'}}" class="sys">
+          <text>{{item.content}}</text>
+          <text class="link" wx:if="{{item.ticket}}" data-no="{{item.ticket}}" bindtap="openTicket"> 查看工单</text>
+        </view>
+        <block wx:else>
+          <view class="who" wx:if="{{item.role === 'staff'}}">人工客服</view>
+          <view class="bubble"><text user-select>{{item.content}}</text></view>
+        </block>
+      </view>
+    </block>
+    <view class="row assistant" wx:if="{{sending}}"><view class="bubble typing">正在处理…</view></view>
+    <view id="bottom" style="height: 20rpx"></view>
+  </scroll-view>
+
+  <scroll-view class="quick" scroll-x wx:if="{{mode !== 'human'}}">
+    <text class="chip" wx:for="{{quick}}" wx:key="*this" data-text="{{item}}" bindtap="tapQuick">{{item}}</text>
+  </scroll-view>
+
+  <view class="input-bar">
+    <textarea class="input" value="{{input}}" bindinput="onInput" auto-height maxlength="1000"
+      placeholder="描述你遇到的问题…" cursor-spacing="20" show-confirm-bar="{{false}}" />
+    <button class="send" size="mini" type="primary" disabled="{{sending || !input}}" bindtap="tapSend">发送</button>
+  </view>
+</view>

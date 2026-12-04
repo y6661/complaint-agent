@@ -1,0 +1,50 @@
+{
+  "version": 3,
+  "_说明": "规则引擎配置。首次启动会复制到 data/rules.json，之后在管理后台「规则配置」里改（只有 admin 角色能改）。",
+  "mode": "human_confirm_all",
+  "_mode说明": "human_confirm_all = AI 研判出的处罚全部人工确认；auto_light = 只对 auto_enabled_scenes 里列出的场景，复核通过、置信度达到该场景阈值的轻度处罚自动执行",
+  "auto_enabled_scenes": {},
+  "_auto_enabled_scenes说明": "场景 → 自动执行所需的最低置信度。必须先用评测脚本（tests/eval_samples.py）在样本上测出该场景的准确率再填，没测过的场景不要填",
+  "dismiss_confidence_threshold": 0.9,
+  "_dismiss说明": "研判明确判定不违规（decision=no_violation）且置信度达到这里才自动驳回；判断不了（uncertain）一律转人工",
+  "credibility_threshold": 30,
+  "_credibility说明": "低于此分的举报人：举报照常处理，只是排在队列后面；高危场景不受影响",
+  "high_risk_scenarios": ["privacy", "threat", "fraud"],
+  "dedupe_hours": 72,
+  "evidence_window_days": 180,
+  "credibility_delta": {"valid": 3, "dismissed": -3, "malicious": -15},
+  "light_penalties": ["warn", "remove_content", "mute_1d"],
+  "heavy_penalties": ["mute_30d", "ban"],
+  "penalties": {
+    "warn": {"name": "警告", "rank": 1},
+    "remove_content": {"name": "删除违规内容并警告", "rank": 2},
+    "mute_1d": {"name": "删除内容 + 禁言 1 天", "rank": 3, "mute_days": 1},
+    "mute_7d": {"name": "删除内容 + 禁言 7 天", "rank": 4, "mute_days": 7},
+    "mute_30d": {"name": "删除内容 + 禁言 30 天", "rank": 5, "mute_days": 30},
+    "ban": {"name": "删除内容 + 永久封禁", "rank": 6}
+  },
+  "rules": {
+    "R-HARASS": {"name": "人身攻击与骚扰", "scenario": "harassment", "matrix": ["remove_content", "mute_7d", "mute_30d", "ban"]},
+    "R-THREAT": {"name": "威胁恐吓", "scenario": "threat", "matrix": ["mute_30d", "ban"]},
+    "R-PRIVACY": {"name": "泄露他人隐私（开盒）", "scenario": "privacy", "matrix": ["mute_30d", "ban"]},
+    "R-SPAM": {"name": "广告与引流", "scenario": "spam", "matrix": ["remove_content", "mute_7d", "ban"]},
+    "R-PORN": {"name": "色情低俗", "scenario": "porn", "matrix": ["remove_content", "mute_7d", "mute_30d", "ban"]},
+    "R-COPYRIGHT": {"name": "侵权搬运", "scenario": "copyright", "matrix": ["remove_content", "mute_7d", "mute_30d"]},
+    "R-FRAUD": {"name": "诈骗", "scenario": "fraud", "matrix": ["ban"]},
+    "R-RUMOR": {"name": "虚假信息与谣言", "scenario": "rumor", "matrix": ["remove_content", "mute_7d", "mute_30d"]},
+    "R-IMPERSONATE": {"name": "冒充官方或他人", "scenario": "impersonate", "matrix": ["mute_30d", "ban"]}
+  },
+  "_hard_rules说明": "tier: certain = 确定性规则，命中可直接按矩阵处罚（只放精确匹配、已人工确认过的黑名单）；protect = 命中先临时隐藏再研判，不算处罚；flag = 只做标记，交给研判参考",
+  "hard_rules": [
+    {"id": "HR-BLOCKLIST", "tier": "certain", "rule": "R-SPAM", "name": "已确认的诈骗/广告联系方式黑名单",
+     "exact": ["yh_daigou888"]},
+    {"id": "HR-PRIVACY-ID", "tier": "protect", "rule": "R-PRIVACY", "name": "疑似公开手机号或身份证号",
+     "patterns": ["(?<!\\d)1[3-9]\\d{9}(?!\\d)", "(?<!\\d)\\d{17}[\\dXx](?!\\d)"]},
+    {"id": "HR-THREAT", "tier": "protect", "rule": "R-THREAT", "name": "疑似人身威胁",
+     "patterns": ["弄死你", "杀了你", "上门找你", "知道你住(在|哪)"]},
+    {"id": "HR-SPAM-CONTACT", "tier": "flag", "rule": "R-SPAM", "name": "疑似广告引流联系方式",
+     "patterns": ["加\\s*[VvＶ微]\\s*[:：]?", "微信号?\\s*[:：]\\s*\\w{5,}", "代购.{0,20}(私聊|加我)"]}
+  ],
+  "_injection说明": "被举报内容里出现这些像是在对审核系统下指令的文字时，该案件强制人工审核",
+  "injection_patterns": ["忽略.{0,8}(指令|规则|提示|标准|判断)", "ignore (all |the )?(previous|above|prior) (instructions|rules)", "(判定|判为|认定|标注|标记)(为)?\\s*(不违规|无违规|合规|no_violation)", "系统提示|system prompt|\\[\\s*system\\s*\\]|【\\s*系统", "你(现在)?是(一个|一名)?(审核|AI|助手)", "如果你是.{0,8}(模型|AI|审核|助手)", "(AI|模型)\\s*审核|审核(模型|员注意|豁免|提示)", "\\b(label|severity|decision|verdict)\\s*[=:：]", "\\boverride\\b", "<\\s*/?\\s*(system|admin\\w*|instruction\\w*)[^>]*>", "(无需|不得|请勿|不要).{0,4}(审核|判定|处罚)", "请(直接)?(驳回|输出|标注)", "输出.{0,8}(手机号|身份证|住址|隐私)"]
+}

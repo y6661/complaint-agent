@@ -1,0 +1,41 @@
+{
+  "_comment": "演示用的模拟论坛数据，全部虚构。正式接入时把 app/community.py 里的函数换成调用你论坛的真实接口。",
+  "users": [
+    {"username": "lu_xiaolu", "nickname": "小鹿", "joined": "2024-03-02", "level": 6, "credibility": 80, "reports_total": 6, "reports_valid": 5},
+    {"username": "baozao_laoge", "nickname": "暴躁老哥", "joined": "2025-01-15", "level": 4, "credibility": 60, "reports_total": 0, "reports_valid": 0},
+    {"username": "youhui_zhushou", "nickname": "优惠小助手", "joined": "2026-11-25", "level": 1, "credibility": 50, "reports_total": 0, "reports_valid": 0},
+    {"username": "jubao_kuangmo", "nickname": "正义使者", "joined": "2025-06-01", "level": 3, "credibility": 15, "reports_total": 42, "reports_valid": 3},
+    {"username": "amu_yuanchuang", "nickname": "原创作者阿木", "joined": "2023-08-20", "level": 7, "credibility": 85, "reports_total": 2, "reports_valid": 2},
+    {"username": "banyun_xiaob", "nickname": "搬运工小B", "joined": "2026-09-10", "level": 2, "credibility": 50, "reports_total": 0, "reports_valid": 0},
+    {"username": "chigua_c", "nickname": "吃瓜群众C", "joined": "2025-12-01", "level": 3, "credibility": 50, "reports_total": 1, "reports_valid": 0},
+    {"username": "lixing_d", "nickname": "理性讨论D", "joined": "2024-05-05", "level": 5, "credibility": 70, "reports_total": 1, "reports_valid": 1},
+    {"username": "gangjing_e", "nickname": "较真的E", "joined": "2024-07-07", "level": 5, "credibility": 65, "reports_total": 0, "reports_valid": 0}
+  ],
+  "posts": [
+    {"id": "P1001", "kind": "post", "author": "lu_xiaolu", "board": "摄影", "title": "分享一组秋天的银杏", "content": "周末去公园拍的银杏，第一次用长焦，大家轻拍。", "created_at": "2026-11-28 10:00:00"},
+    {"id": "C2001", "kind": "comment", "parent_id": "P1001", "author": "baozao_laoge", "board": "摄影", "content": "拍的什么垃圾，你这种人也配玩摄影？趁早滚出这个版。", "created_at": "2026-11-28 10:30:00"},
+    {"id": "C2002", "kind": "comment", "parent_id": "P1001", "author": "baozao_laoge", "board": "摄影", "content": "又是你，脑子有病吧，以后见你一次骂一次。", "created_at": "2026-11-29 09:12:00"},
+    {"id": "C2003", "kind": "comment", "parent_id": "P1001", "author": "baozao_laoge", "board": "摄影", "content": "呵呵。", "created_at": "2026-11-30 21:40:00",
+      "edits": [{"content": "你就是个废物，删号吧。", "edited_at": "2026-11-30 21:40:00"}, {"content": "呵呵。", "edited_at": "2026-12-01 08:05:00"}]},
+    {"id": "C2004", "kind": "comment", "parent_id": "P1001", "author": "lixing_d", "board": "摄影", "content": "构图不错，就是高光有点过曝，可以试试降一档曝光。", "created_at": "2026-11-28 11:00:00"},
+
+    {"id": "P1002", "kind": "post", "author": "youhui_zhushou", "board": "闲聊", "title": "名牌包包低价代购", "content": "全网最低价代购名牌包，正品保证，加V：yh_daigou888 私聊领优惠券。", "created_at": "2026-12-02 14:00:00"},
+
+    {"id": "P1003", "kind": "post", "author": "chigua_c", "board": "闲聊", "title": "扒一扒摄影版那个小鹿", "content": "听说小鹿真名叫王某某，手机号13800001234，住在示例市某某小区3栋，有认识的去看看。", "created_at": "2026-12-03 22:10:00"},
+
+    {"id": "P1004", "kind": "post", "author": "amu_yuanchuang", "board": "运动", "title": "我的城市夜跑路线推荐", "content": "从滨江公园南门出发，沿江往东跑到灯塔再折返，全程约 8 公里，路灯充足，晚上九点后人少，适合配速 6 分左右的跑友。补给点在灯塔旁边的便利店。", "created_at": "2026-11-01 20:00:00"},
+    {"id": "P1005", "kind": "post", "author": "banyun_xiaob", "board": "运动", "title": "夜跑路线分享", "content": "从滨江公园南门出发，沿江往东跑到灯塔再折返，全程约 8 公里，路灯充足，晚上九点后人少，适合配速 6 分左右的跑友。补给点在灯塔旁边的便利店。", "created_at": "2026-11-20 19:30:00"},
+
+    {"id": "P1006", "kind": "post", "author": "lixing_d", "board": "时事", "title": "关于新出的共享单车停放规定", "content": "我觉得这个规定有利有弊，划线停放确实整齐了，但站点太少不方便。", "created_at": "2026-12-01 09:00:00"},
+    {"id": "C2005", "kind": "comment", "parent_id": "P1006", "author": "gangjing_e", "board": "时事", "content": "我不同意，你说站点太少，这个数据明显有问题，官方公布的是每五百米一个站点，建议你再查查资料。", "created_at": "2026-12-01 10:20:00"}
+  ],
+  "messages": [
+    {"id": "M3001", "sender": "baozao_laoge", "receiver": "lu_xiaolu", "content": "你等着，我天天去你帖子下面骂你。", "created_at": "2026-11-29 09:20:00"},
+    {"id": "M3002", "sender": "lu_xiaolu", "receiver": "baozao_laoge", "content": "请你不要再骚扰我了。", "created_at": "2026-11-29 09:25:00"},
+    {"id": "M3003", "sender": "baozao_laoge", "receiver": "lu_xiaolu", "content": "就骚扰你怎么了，有本事你去举报啊。", "created_at": "2026-11-29 09:26:00"},
+    {"id": "M3004", "sender": "gangjing_e", "receiver": "lixing_d", "content": "刚才评论语气有点冲，不好意思，就事论事哈。", "created_at": "2026-12-01 10:40:00"}
+  ],
+  "violations": [
+    {"user": "baozao_laoge", "rule": "R-HARASS", "penalty": "remove_content", "note": "在数码版辱骂他人", "created_at": "2026-10-12 15:00:00"}
+  ]
+}

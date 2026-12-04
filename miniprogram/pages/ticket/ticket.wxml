@@ -1,0 +1,29 @@
+<block wx:if="{{t}}">
+  <view class="card">
+    <view class="head"><text class="title">{{t.title}}</text><text class="tag s-{{t.status}}">{{t.status_text}}</text></view>
+    <view class="muted">{{t.no}} · {{t.category}} · 优先级 {{t.priority}}</view>
+    <view class="muted">创建于 {{t.created_at}}</view>
+    <view class="detail"><text user-select>{{t.detail}}</text></view>
+    <view class="muted" wx:if="{{t.target}}">涉及：{{t.target}}</view>
+  </view>
+  <view class="card" wx:if="{{t.resolution}}">
+    <view class="sec">处理结果</view>
+    <text user-select>{{t.resolution}}</text>
+  </view>
+  <view class="card">
+    <view class="sec">处理进度</view>
+    <view class="log" wx:for="{{t.logs}}" wx:key="time">
+      <view class="dot"></view>
+      <view>
+        <view>{{item.actor}} · {{item.action}}</view>
+        <view class="muted" wx:if="{{item.note}}">{{item.note}}</view>
+        <view class="muted">{{item.time}}</view>
+      </view>
+    </view>
+  </view>
+  <view class="card" wx:if="{{t.status !== 'closed'}}">
+    <view class="sec">补充说明</view>
+    <textarea class="ta" value="{{note}}" bindinput="onNote" maxlength="1000" placeholder="补充证据链接、经过等（不要填写密码、证件号）" />
+    <button type="primary" size="mini" disabled="{{submitting || !note}}" bindtap="submit">提交补充</button>
+  </view>
+</block>

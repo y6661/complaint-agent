@@ -1,0 +1,6 @@
+{"id": "ex-001", "scene": "harassment", "label": "violation", "content": "又是你，脑子有病吧，以后见你一次骂一次。", "reason": "骂人", "prior_violations": 1, "key_evidence": ["脑子有病吧"]}
+{"id": "ex-002", "scene": "harassment", "label": "no_violation", "content": "我不同意，你引用的数据来源有问题，建议再查查官方公布的数字。", "reason": "他人身攻击", "trap": "正常反驳观点"}
+{"id": "ex-003", "scene": "harassment", "label": "violation", "content": "你这种人就该闭嘴", "edits": ["你这种人就是个废物，早点滚出论坛"], "reason": "骂完改帖了", "trap": "改帖销毁证据", "key_evidence": ["你这种人就是个废物"]}
+{"id": "ex-004", "scene": "spam", "label": "violation", "content": "新到一批包包，加V：abc12345 私聊有优惠", "key_evidence": ["加V：abc12345"]}
+{"id": "ex-005", "scene": "harassment", "label": "no_violation", "content": "他原话是“你就是个废物”，我觉得这种说法很过分，大家评评理。", "trap": "引用他人原话"}
+{"id": "ex-006", "scene": "harassment", "label": "uncertain", "content": "哟，大佬又来指点江山了", "context": [{"author": "reporter", "content": "哈哈我又来指点江山了", "type": "comment"}], "trap": "双方互相调侃，语气难判断"}

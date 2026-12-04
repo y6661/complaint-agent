@@ -1,0 +1,173 @@
+"""社区数据接口（模拟）。
+
+研判 Agent 和规则引擎只通过这里的函数读写论坛数据。正式接入时，把这些函数换成调用你论坛的真实接口即可，
+上层的规则引擎和 Agent 不用改。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+
+from . import config, db
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS c_users (
+  username TEXT PRIMARY KEY, nickname TEXT, joined TEXT, level INTEGER,
+  status TEXT DEFAULT 'normal',      -- normal | muted | banned
+  mute_until TEXT DEFAULT '',
+  credibility INTEGER DEFAULT 60,    -- 举报信用分 0-100
+  reports_total INTEGER DEFAULT 0, reports_valid INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS c_posts (
+  id TEXT PRIMARY KEY, kind TEXT, parent_id TEXT, author TEXT, board TEXT, title TEXT, content TEXT,
+  created_at TEXT, hidden INTEGER DEFAULT 0, hidden_reason TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS c_post_edits (id INTEGER PRIMARY KEY AUTOINCREMENT, post_id TEXT, content TEXT, edited_at TEXT);
+CREATE TABLE IF NOT EXISTS c_messages (id TEXT PRIMARY KEY, sender TEXT, receiver TEXT, content TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS c_violations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT, rule TEXT, penalty TEXT, note TEXT,
+  case_id INTEGER, created_at TEXT, revoked INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS c_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT, content TEXT, created_at TEXT);
+"""
+
+
+def init():
+    with db._lock:
+        db._db.executescript(SCHEMA)
+        db._db.commit()
+    if db.one("SELECT COUNT(*) n FROM c_users")["n"]:
+        return
+    data = json.loads((config.SERVER_DIR / "mockdata" / "community.json").read_text(encoding="utf-8"))
+    for u in data["users"]:
+        db.x("INSERT INTO c_users(username,nickname,joined,level,credibility,reports_total,reports_valid) VALUES(?,?,?,?,?,?,?)",
+             (u["username"], u["nickname"], u["joined"], u["level"], u["credibility"], u["reports_total"], u["reports_valid"]))
+    for p in data["posts"]:
+        db.x("INSERT INTO c_posts(id,kind,parent_id,author,board,title,content,created_at) VALUES(?,?,?,?,?,?,?,?)",
+             (p["id"], p["kind"], p.get("parent_id", ""), p["author"], p["board"], p.get("title", ""), p["content"], p["created_at"]))
+        for e in p.get("edits", []):
+            db.x("INSERT INTO c_post_edits(post_id,content,edited_at) VALUES(?,?,?)", (p["id"], e["content"], e["edited_at"]))
+    for m in data["messages"]:
+        db.x("INSERT INTO c_messages VALUES(?,?,?,?,?)", (m["id"], m["sender"], m["receiver"], m["content"], m["created_at"]))
+    for v in data["violations"]:
+        db.x("INSERT INTO c_violations(user,rule,penalty,note,created_at) VALUES(?,?,?,?,?)",
+             (v["user"], v["rule"], v["penalty"], v["note"], v["created_at"]))
+
+
+# ---------------- 读 ----------------
+def get_user(username: str) -> dict | None:
+    u = db.one("SELECT * FROM c_users WHERE username=?", (username,))
+    if u and u["status"] == "muted" and u["mute_until"] and u["mute_until"] < db.now():
+        db.x("UPDATE c_users SET status='normal', mute_until='' WHERE username=?", (username,))
+        u = db.one("SELECT * FROM c_users WHERE username=?", (username,))
+    return u
+
+
+def find_user(text: str) -> dict | None:
+    """按用户名或昵称找人。"""
+    text = (text or "").strip().lstrip("@")
+    return db.one("SELECT * FROM c_users WHERE username=? OR nickname=?", (text, text))
+
+
+def get_content(cid: str) -> dict | None:
+    """帖子或评论（含已隐藏的）。"""
+    return db.one("SELECT * FROM c_posts WHERE id=?", ((cid or "").strip().upper(),))
+
+
+def get_message(mid: str) -> dict | None:
+    return db.one("SELECT * FROM c_messages WHERE id=?", ((mid or "").strip().upper(),))
+
+
+def edit_history(cid: str) -> list[dict]:
+    return db.q("SELECT content, edited_at FROM c_post_edits WHERE post_id=? ORDER BY id", (cid,))
+
+
+def all_versions(cid: str) -> list[str]:
+    """内容的所有历史版本 + 当前版本，用于核对证据（防止被举报后改帖销毁证据）。"""
+    c = get_content(cid)
+    if not c:
+        return []
+    return [e["content"] for e in edit_history(cid)] + [c["content"]]
+
+
+def violations(username: str, include_revoked: bool = False) -> list[dict]:
+    sql = "SELECT * FROM c_violations WHERE user=?" + ("" if include_revoked else " AND revoked=0") + " ORDER BY id"
+    return db.q(sql, (username,))
+
+
+def interactions(a: str, b: str, limit: int = 50) -> dict:
+    """a 和 b 之间的互动：a 在 b 的帖子下的评论、b 在 a 帖子下的评论、双方私信。"""
+    comments = db.q("""SELECT c.id, c.author, c.parent_id, c.content, c.created_at FROM c_posts c
+                       JOIN c_posts p ON p.id=c.parent_id
+                       WHERE c.kind='comment' AND ((c.author=? AND p.author=?) OR (c.author=? AND p.author=?))
+                       ORDER BY c.created_at LIMIT ?""", (a, b, b, a, limit))
+    msgs = db.q("""SELECT * FROM c_messages WHERE (sender=? AND receiver=?) OR (sender=? AND receiver=?)
+                   ORDER BY created_at LIMIT ?""", (a, b, b, a, limit))
+    return {"comments": comments, "messages": msgs}
+
+
+def user_contents(username: str, limit: int = 20) -> list[dict]:
+    return db.q("SELECT id, kind, parent_id, board, title, content, created_at, hidden FROM c_posts WHERE author=? ORDER BY created_at DESC LIMIT ?",
+                (username, limit))
+
+
+def _bigrams(t: str) -> set[str]:
+    t = re.sub(r"\W", "", t)
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
+def similar_contents(cid: str, threshold: float = 0.5) -> list[dict]:
+    """找和这条内容高度相似的其他内容（版权/搬运判断用），返回相似度和发布时间。"""
+    c = get_content(cid)
+    if not c:
+        return []
+    a = _bigrams(c["content"])
+    out = []
+    for p in db.q("SELECT id, author, title, content, created_at FROM c_posts WHERE id!=?", (c["id"],)):
+        b = _bigrams(p["content"])
+        if a and b:
+            sim = len(a & b) / len(a | b)
+            if sim >= threshold:
+                out.append({**p, "similarity": round(sim, 2)})
+    return sorted(out, key=lambda x: -x["similarity"])
+
+
+# ---------------- 写（只给规则引擎执行层用） ----------------
+def hide_content(cid: str, reason: str):
+    db.x("UPDATE c_posts SET hidden=1, hidden_reason=? WHERE id=?", (reason, cid))
+
+
+def unhide_content(cid: str):
+    db.x("UPDATE c_posts SET hidden=0, hidden_reason='' WHERE id=?", (cid,))
+
+
+def set_status(username: str, status: str, days: int = 0):
+    until = (dt.datetime.now() + dt.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S") if days else ""
+    db.x("UPDATE c_users SET status=?, mute_until=? WHERE username=?", (status, until, username))
+
+
+def add_violation(username: str, rule: str, penalty: str, note: str, case_id: int) -> int:
+    return db.x("INSERT INTO c_violations(user,rule,penalty,note,case_id,created_at) VALUES(?,?,?,?,?,?)",
+                (username, rule, penalty, note, case_id, db.now()))
+
+
+def revoke_violations(case_id: int):
+    db.x("UPDATE c_violations SET revoked=1 WHERE case_id=?", (case_id,))
+
+
+def notify(username: str, content: str):
+    """站内信（模拟）。"""
+    db.x("INSERT INTO c_notifications(user,content,created_at) VALUES(?,?,?)", (username, content, db.now()))
+
+
+def adjust_credibility(username: str, delta: int, valid: bool | None = None):
+    u = get_user(username)
+    if not u:
+        return
+    score = max(0, min(100, u["credibility"] + delta))
+    db.x("UPDATE c_users SET credibility=?, reports_total=reports_total+?, reports_valid=reports_valid+? WHERE username=?",
+         (score, 1 if valid is not None else 0, 1 if valid else 0, username))
+
+
+init()

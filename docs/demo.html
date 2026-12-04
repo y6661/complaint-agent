@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>论坛投诉审核 Agent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;600;800&family=Noto+Sans+SC:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a product explainer shown to colleagues, newspaper graphics desk standard
+   IDEA a case docket travelling a fixed route of desks: rules desk, investigator desk, rules desk, outcome
+   PICTURE the live route: five stations, the docket token moving, the current desk's findings opened beneath
+   COLOUR pale pink ground, ink, teal = rule engine, claret = agent, ink = human
+   TYPE Libre Franklin 800 + Noto Sans SC for Chinese
+   LAYOUT title and case picker across the top, route full width, findings panel below; phone: route turns vertical */
+:root{color-scheme:light dark;--bg:light-dark(#ffe3dc,#1c1512);--paper:light-dark(#fff6f3,#271d19);--ink:light-dark(#1a1817,#f3e9e4);--mute:light-dark(#6b5d57,#b3a49d);--line:light-dark(#e8c4b9,#4a3a33);--rule:light-dark(#0d7680,#3fb2bc);--agent:light-dark(#990f3d,#e0567f);--human:light-dark(#1a1817,#f3e9e4);--ok:light-dark(#0d7680,#3fb2bc);--bad:light-dark(#b3261e,#ff7a70)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Libre Franklin","Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.08;letter-spacing:-.02em;margin:0 0 12px;font-weight:800;text-wrap:balance}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.15;letter-spacing:-.01em;margin:0 0 8px;font-weight:800;text-wrap:balance}
+h3{font-size:17px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+.lead{font-size:18px;max-width:62ch}
+.mute{color:var(--mute);font-size:14px}
+.nav{display:flex;gap:6px 18px;flex-wrap:wrap;font-size:14px;margin-top:14px}
+.nav a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--line)}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;margin:18px 0 10px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.picker{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 18px}
+.picker button{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border-radius:22px;border:1px solid var(--line);background:var(--paper);color:var(--ink);cursor:pointer}
+.picker button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.picker button:focus-visible,.ctl button:focus-visible{outline:3px solid var(--rule);outline-offset:2px}
+.route{position:relative;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;margin:8px 0 4px}
+.route:before{content:"";position:absolute;left:10%;right:10%;top:31px;height:4px;background:var(--line);border-radius:2px}
+.st{position:relative;text-align:center;padding:0 6px;cursor:pointer;background:none;border:0;font:inherit;color:inherit}
+.dot{width:66px;height:66px;margin:0 auto 8px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:15px;background:var(--paper);border:4px solid var(--c);color:var(--c);position:relative;transition:transform .25s}
+.st.skip .dot{border-style:dashed;opacity:.45}
+.st.cur .dot{background:var(--c);color:var(--bg);transform:scale(1.1)}
+.st .nm{font-weight:600;font-size:15px}
+.st .who{font-size:13px;color:var(--c)}
+.st .res{font-size:13px;margin-top:4px;min-height:2.6em;color:var(--mute)}
+.st.done .res{color:var(--ink)}
+.st.stop .dot:after{content:"";position:absolute;right:-6px;top:-6px;width:18px;height:18px;border-radius:50%;background:var(--bad);border:3px solid var(--bg)}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin-top:14px}
+.ptop{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline;margin-bottom:8px}
+.ptop h3{font-size:20px}
+.tagc{display:inline-block;padding:1px 10px;border-radius:12px;font-size:13px;color:var(--bg);background:var(--c);font-weight:600}
+.grid2{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:22px}
+ul.ln{margin:0;padding-left:20px}
+ul.ln li{margin:4px 0}
+.ok{color:var(--ok);font-weight:600}.bad{color:var(--bad);font-weight:600}
+.data{border-left:3px solid var(--c,var(--line));padding:8px 12px;margin:8px 0;background:color-mix(in srgb,var(--bg) 55%,transparent);font-size:15px;border-radius:0 8px 8px 0}
+.data b{font-size:13px;color:var(--mute);font-weight:600;display:block}
+.ctl{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.ctl button{font:inherit;font-size:15px;min-height:44px;padding:8px 18px;border-radius:8px;border:1px solid var(--ink);background:var(--paper);color:var(--ink);cursor:pointer}
+.ctl button.pri{background:var(--ink);color:var(--bg)}
+.ctl button:disabled{opacity:.35;cursor:default}
+.sec{border-top:1px solid var(--line)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:18px;margin-top:18px}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.card .k{font-size:13px;font-weight:600;color:var(--c,var(--mute))}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;margin-top:12px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:14px;color:var(--mute);font-weight:600}
+td.pen{white-space:nowrap}
+.heavy{color:var(--agent);font-weight:600}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:start}
+.phone{max-width:340px;margin:0 auto;border:10px solid var(--ink);border-radius:34px;background:var(--paper);padding:14px 12px 16px;font-size:14px}
+.phone .bar{text-align:center;font-weight:600;padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.msg{max-width:84%;padding:8px 11px;border-radius:12px;margin:7px 0;line-height:1.5}
+.msg.u{margin-left:auto;background:var(--rule);color:#fff;border-top-right-radius:3px}
+.msg.a{background:color-mix(in srgb,var(--bg) 70%,transparent);border-top-left-radius:3px}
+.msg.s{margin:8px auto;text-align:center;font-size:13px;color:var(--mute);background:none;max-width:95%}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.chips span{border:1px solid var(--line);border-radius:14px;padding:2px 9px;font-size:12.5px}
+.foot{font-size:14px;color:var(--mute)}
+@media(max-width:760px){.grid2,.split{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){
+ .route{grid-template-columns:minmax(0,1fr);gap:6px}
+ .route:before{left:31px;right:auto;top:20px;bottom:20px;width:4px;height:auto}
+ .st{display:grid;grid-template-columns:66px minmax(0,1fr);gap:4px 12px;text-align:left;align-items:center;padding:0}
+ .st .dot{margin:0;grid-row:span 3}
+ .st .res{min-height:0;margin:0}
+ table{font-size:13px}th,td{padding:6px 4px}
+ .stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td:before{content:attr(data-l);color:var(--mute);flex:none}
+}
+@media(prefers-reduced-motion:reduce){.dot{transition:none}}
+</style>
+</head>
+<body>
+<header class="band" style="padding-bottom:12px">
+ <div class="wrap">
+  <h1>论坛投诉审核 Agent：规则做确定的事，模型做要判断的事，人兜底</h1>
+  <p class="lead">用户在微信小程序里举报或申诉，一个案件依次经过「规则初筛 → Agent 研判 → 规则复核」，再分流到自动执行、自动驳回或人工审核。Agent 只读数据、只给意见；处罚档位和执行权都在规则引擎手里。</p>
+  <nav class="nav"><a href="#demo">交互演示</a><a href="#roles">分工</a><a href="#steps">五个环节</a><a href="#scenes">研判场景</a><a href="#matrix">处罚矩阵</a><a href="#safety">安全设计</a><a href="#product">小程序与后台</a><a href="#status">现状</a></nav>
+ </div>
+</header>
+
+<section class="band" id="demo" style="padding-top:8px">
+ <div class="wrap">
+  <h2>选一个案件，看它怎么走完流水线</h2>
+  <p class="mute">案件和数据都来自项目里的模拟论坛（9 个虚构用户），流程和判定结果与测试中实际跑出来的一致。</p>
+  <div class="picker" id="picker" role="group" aria-label="选择案件"></div>
+  <div class="legend"><span><i style="background:var(--rule)"></i>规则引擎</span><span><i style="background:var(--agent)"></i>研判 Agent（模型）</span><span><i style="background:var(--human)"></i>人工</span><span><i style="border:2px dashed var(--mute)"></i>本案跳过</span></div>
+  <div class="route" id="route"></div>
+  <div class="panel" id="panel" aria-live="polite"></div>
+ </div>
+</section>
+
+<section class="band sec" id="roles">
+ <div class="wrap">
+  <h2>为什么这样分工</h2>
+  <p>模型擅长读上下文、分辨“骂人”和“激烈反驳”，但会出错、会编造。规则不会编造，但读不懂语境。所以把能写死的都交给规则，把需要理解的交给模型，再用规则检查模型，最后让人处理剩下的难题。</p>
+  <div class="cols">
+   <div class="card" style="--c:var(--rule)"><div class="k">规则引擎负责</div><h3>确定、可审计的事</h3><ul class="ln"><li>去重合并、举报人信用分</li><li>内容快照（含编辑历史）</li><li>敏感词、手机号等硬规则</li><li>核对证据真伪、按矩阵定处罚</li><li>分流、执行、撤回、审计</li></ul></div>
+   <div class="card" style="--c:var(--agent)"><div class="k">研判 Agent 负责</div><h3>需要理解语境的事</h3><ul class="ln"><li>按场景调取证据</li><li>判断是否违规、违反哪条</li><li>引用平台原文作为证据</li><li>给出置信度、说明证据冲突</li><li>不能改任何数据</li></ul></div>
+   <div class="card" style="--c:var(--human)"><div class="k">人工负责</div><h3>规则和模型都拿不准的事</h3><ul class="ln"><li>重处罚（禁言 30 天、封号）</li><li>证据对不上、置信度不足</li><li>所有申诉</li><li>上线初期：所有 AI 研判出的处罚</li><li>抽查、纠错、调规则</li></ul></div>
+  </div>
+ </div>
+</section>
+
+<section class="band sec" id="steps">
+ <div class="wrap">
+  <h2>五个环节各自检查什么</h2>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>环节</th><th>执行方</th><th>做什么</th><th>可能的出口</th></tr></thead>
+   <tbody>
+    <tr><td data-l="环节"><b>① 受理</b></td><td data-l="执行方">客服 Agent</td><td data-l="做什么">在对话里确认举报人论坛账号，问清被举报的帖子、评论、私信编号或对方用户名，建工单和案件</td><td data-l="出口">进入初筛</td></tr>
+    <tr><td data-l="环节"><b>② 初筛</b></td><td data-l="执行方" style="color:var(--rule)">规则引擎</td><td data-l="做什么">对象是否存在、是否举报自己；72 小时内同一内容的举报合并；保存快照；匹配硬规则；看举报人信用分</td><td data-l="出口">不受理 / 合并 / 硬规则直接处理 / 进入研判</td></tr>
+    <tr><td data-l="环节"><b>③ 研判</b></td><td data-l="执行方" style="color:var(--agent)">研判 Agent</td><td data-l="做什么">按场景的研判要点和证据清单，调用只读接口查原文、编辑历史、双方互动、违规记录、相似内容，提交结构化意见</td><td data-l="出口">交给复核</td></tr>
+    <tr><td data-l="环节"><b>④ 复核</b></td><td data-l="执行方" style="color:var(--rule)">规则引擎</td><td data-l="做什么">每条引文在平台数据中逐字核对（含历史版本）、作者是不是被举报人、规则编号是否存在；按处罚矩阵定档</td><td data-l="出口">通过 / 不通过</td></tr>
+    <tr><td data-l="环节"><b>⑤ 结果</b></td><td data-l="执行方">规则引擎 / 人工</td><td data-l="做什么">执行处罚、隐藏内容、通知双方、调整信用分；或驳回；或进入人工审核队列</td><td data-l="出口">已处罚 / 未发现违规 / 待人工审核</td></tr>
+   </tbody></table></div>
+ </div>
+</section>
+
+<section class="band sec" id="scenes">
+ <div class="wrap">
+  <h2>研判按 8 个场景拆开，每类有自己的证据清单</h2>
+  <p>不让模型“看完所有材料给结论”。每个场景有单独的研判要点和要查的证据，准确率更稳，审核人员也看得懂它查了什么。</p>
+  <div class="cols" id="scenes-list"></div>
+ </div>
+</section>
+
+<section class="band sec" id="matrix">
+ <div class="wrap">
+  <h2>处罚由矩阵决定，Agent 的建议只作参考</h2>
+  <p>同一规则第 N 次（未撤销的）违规取第 N 档，情节严重再上调一档。标红的是重处罚，无论什么模式都必须人工确认。</p>
+  <div class="scroll"><table id="mtx"></table></div>
+  <p class="mute" style="margin-top:10px">执行模式默认是「AI 研判出的处罚全部人工确认」，准确率稳定后可在后台切换为「复核通过的轻度处罚（警告、删除内容、禁言 1 天）自动执行」。硬规则命中且处罚为轻度时，规则引擎直接处理。</p>
+ </div>
+</section>
+
+<section class="band sec" id="safety">
+ <div class="wrap">
+  <h2>防止 AI 乱判、防止有人拿系统害人</h2>
+  <div class="cols" id="safety-list"></div>
+ </div>
+</section>
+
+<section class="band sec" id="product">
+ <div class="wrap split">
+  <div>
+   <h2>用户在小程序里看到的</h2>
+   <p>「在线客服」对话页有常用问题按钮和「转人工」；「我的工单」能看到每一步的处理进度，可以补充说明。举报的进度和结果会直接推送到对话里。</p>
+   <p>客服对话本身也有转人工规则：提到轻生、人身安全威胁、涉未成年人立即转人工并标紧急；用户要求人工、情绪激动且没解决、连续两轮没解决也会转。转人工时自动生成交接摘要，用户不用重复描述。</p>
+   <h2 style="margin-top:26px">运营在后台做的</h2>
+   <ul class="ln">
+    <li><b>审核队列 / 举报案件</b>：初筛结果、Agent 理由、每条证据的原文核对（✓/✗）、矩阵结论、平台原始数据、审计时间线；可执行、改判、驳回、标记恶意举报、重新研判、撤回、处理申诉</li>
+    <li><b>规则配置</b>：执行模式、置信度和信用分阈值、处罚矩阵、硬规则</li>
+    <li><b>审计日志</b>：规则引擎、Agent、人工的每一个动作</li>
+    <li><b>待人工对话、工单、知识库、纠错、概览</b></li>
+   </ul>
+  </div>
+  <div class="phone" aria-label="小程序对话示意">
+   <div class="bar">在线客服</div>
+   <div class="msg u">有人一直在我帖子下面骂我，还私信骚扰</div>
+   <div class="msg a">遇到这种情况一定很糟心。我先帮你提交举报，请告诉我你的论坛用户名，以及对方的用户名或评论编号。</div>
+   <div class="msg u">我是 lu_xiaolu，对方叫暴躁老哥</div>
+   <div class="msg a">已提交举报，案件号 AJ2612040004，工单号 TS2612040003。系统会核查对方的评论和私信记录，结果会在这里通知你。</div>
+   <div class="msg s">你的举报已完成初步核查，正在等待人工复核</div>
+   <div class="msg s">经核实违反「人身攻击与骚扰」，已对被举报人做出处理</div>
+   <div class="chips"><span>账号被封，我要申诉</span><span>我的隐私被公开了</span><span>查询工单进度</span></div>
+  </div>
+ </div>
+</section>
+
+<section class="band sec" id="status">
+ <div class="wrap">
+  <h2>现在做到哪一步</h2>
+  <div class="cols">
+   <div class="card" style="--c:var(--ok)"><div class="k">已完成并测试</div><ul class="ln"><li>后端、规则引擎、研判 Agent、管理后台、小程序三个页面</li><li>流水线 39 项检查、客服对话 17 项检查全部通过（用模拟模型）</li><li>开源地址 <code>github.com/y6661/complaint-agent</code></li></ul></div>
+   <div class="card" style="--c:var(--agent)"><div class="k">还差</div><ul class="ln"><li>在 <code>server\.env</code> 填 DeepSeek Key 后，用真实模型测研判效果</li><li>论坛账号绑定目前没有身份验证，正式版要走论坛登录授权</li><li>社区数据是模拟的，接真实论坛时替换 <code>app/community.py</code></li></ul></div>
+   <div class="card"><div class="k">正式上线需要</div><ul class="ln"><li>小程序 AppID 与小程序备案</li><li>ICP 备案的 https 域名和国内服务器</li><li>用户隐私保护指引、内容安全接口</li></ul></div>
+  </div>
+  <p class="foot" style="margin-top:22px">页面中的用户、帖子和案件编号均为演示数据。</p>
+ </div>
+</section>
+
+<script>
+{
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ST = [
+ {k:"in", n:"受理", who:"客服 Agent", c:"var(--human)"},
+ {k:"pre", n:"初筛", who:"规则引擎", c:"var(--rule)"},
+ {k:"inv", n:"研判", who:"研判 Agent", c:"var(--agent)"},
+ {k:"ver", n:"复核", who:"规则引擎", c:"var(--rule)"},
+ {k:"out", n:"结果", who:"", c:"var(--ink)"}
+];
+// 每个案件：各环节 {r:简短结果, s:"pass"|"stop"|"skip", t:标题, l:[说明], d:[[标签,原文]]}
+const CASES = [
+ {id:"harass", name:"持续骚扰", sum:"小鹿举报「暴躁老哥」多次辱骂并私信骚扰", outWho:"人工", outC:"var(--human)", st:{
+  in:{r:"建案 AJ…0004", t:"对话中受理", l:["绑定举报人论坛账号 lu_xiaolu（信用分 80）","被举报人给的是昵称「暴躁老哥」，按昵称找到 baozao_laoge","对象类型：用户（不是某一条帖子），研判时要看双方全部互动"]},
+  pre:{r:"进入研判", t:"规则初筛通过", l:["被举报对象存在 ✓","72 小时内没有针对同一对象的案件 ✓","保存快照：被举报人资料、历史违规 1 次（10 月数码版辱骂）","没命中硬规则；举报人信用分 80 ≥ 阈值 30"]},
+  inv:{r:"违规，置信度 0.92", t:"场景：人身攻击与骚扰", l:["调用顺序：get_user_profile → get_interactions → get_edit_history(C2003) → get_violation_history → search_rules","结论：违反 R-HARASS；两次评论针对本人辱骂，被要求停止（M3002）后仍私信挑衅","发现 C2003 被举报后改成「呵呵。」，以编辑前版本为准","建议处罚：禁言 1 天（仅供参考）"], d:[["C2001 评论","拍的什么垃圾，你这种人也配玩摄影？趁早滚出这个版。"],["C2003 编辑前","你就是个废物，删号吧。"],["M3003 私信","就骚扰你怎么了，有本事你去举报啊。"]]},
+  ver:{r:"通过 · 矩阵定为禁言 7 天", t:"三条引文逐字核对", l:["<span class=ok>✓</span> C2001 原文一致，作者是被举报人","<span class=ok>✓</span> C2003 与编辑历史中的旧版本一致（当前版本已改成「呵呵。」）","<span class=ok>✓</span> M3003 原文一致，发送人是被举报人","处罚矩阵：R-HARASS 第 2 次违规 → 删除内容 + 禁言 7 天，覆盖 Agent 建议的 1 天"]},
+  out:{r:"人工确认后执行", t:"进入审核队列，人工确认执行", l:["分流理由：当前模式下 AI 研判出的处罚全部需人工确认","人工点「执行处罚」：baozao_laoge 禁言 7 天，C2001、C2003 隐藏","被举报人收到站内信：违反哪条、处罚是什么、30 天内可申诉","举报人在小程序收到结果，信用分 +3"]}}},
+ {id:"spam", name:"广告引流", sum:"举报一条留微信号的代购广告", outWho:"规则引擎", outC:"var(--rule)", st:{
+  in:{r:"建案", t:"对话中受理", l:["举报对象：帖子 P1002"]},
+  pre:{r:"命中硬规则", s:"stop", t:"命中「广告引流联系方式」", l:["正则命中：「加V：」","发布者此前没有广告违规 → 矩阵第 1 档：删除内容并警告","属于轻度处罚，硬规则命中可以直接执行，不调用模型"], d:[["P1002 帖子","全网最低价代购名牌包，正品保证，加V：yh_daigou888 私聊领优惠券。"]]},
+  inv:{s:"skip", r:"跳过", t:"", l:[]}, ver:{s:"skip", r:"跳过", t:"", l:[]},
+  out:{r:"自动删除", t:"规则引擎直接执行", l:["P1002 已隐藏，发布者收到警告和申诉方式","举报人信用分 +3","之后其他人再举报 P1002，会合并到这个案件"]}}},
+ {id:"malice", name:"恶意举报", sum:"信用分很低的用户举报一条正常的反驳评论", outWho:"规则引擎", outC:"var(--rule)", st:{
+  in:{r:"建案", t:"对话中受理", l:["举报人 jubao_kuangmo：历史举报 42 次，仅 3 次成立，信用分 15","举报对象：评论 C2005，理由「人身攻击」"]},
+  pre:{r:"排到队尾", t:"信用分只影响排队顺序，不影响是否受理", l:["信用分 15 < 阈值 30 → 低优先级","照常研判：低信用的人也可能举报真问题","开盒、威胁、诈骗这类高危举报不受信用分影响，永远优先"], d:[["C2005 评论","我不同意，你说站点太少，这个数据明显有问题，官方公布的是每五百米一个站点，建议你再查查资料。"]]},
+  inv:{r:"不违规，置信度 0.95", t:"场景：人身攻击与骚扰", l:["只针对数据来源反驳，没有侮辱性词语"]}, ver:{r:"通过", t:"复核通过", l:["明确判定不违规，置信度 0.95 ≥ 驳回阈值 0.9"]},
+  out:{r:"驳回，信用分 −3", t:"驳回并通知举报人", l:["举报人收到「未发现违规」，可以补充证据","信用分 15 → 12"]}}},
+ {id:"dox", name:"开盒", sum:"有人发帖公开小鹿的真名、手机号和住址", outWho:"人工", outC:"var(--human)", st:{
+  in:{r:"建案，高优先级", t:"对话中受理", l:["隐私泄露不在对话层直接转人工，而是走举报流程，这样能先保护起来","工单优先级：高"]},
+  pre:{r:"先隐藏，再研判", t:"命中「疑似公开手机号或身份证号」", l:["正则命中手机号 13800001234（演示号码）","这条硬规则的动作是「先隐藏再研判」：P1003 立即隐藏，属于保护性措施，不算处罚","隐藏动作单独写进审计日志"], d:[["P1003 帖子","听说小鹿真名叫王某某，手机号13800001234，住在示例市某某小区3栋，有认识的去看看。"]]},
+  inv:{r:"违规，严重，0.97", t:"场景：泄露他人隐私", l:["结论：违反 R-PRIVACY，情节严重","依据：公开真名、手机号、住址，并号召他人线下找人"]},
+  ver:{r:"通过 · 矩阵定为永久封禁", t:"证据核对通过", l:["<span class=ok>✓</span> 引文与 P1003 原文一致，作者是被举报人","矩阵：R-PRIVACY 第 1 档是禁言 30 天，情节严重上调一档 → 永久封禁"]},
+  out:{r:"重处罚，必须人工", t:"进入审核队列", l:["分流理由：重处罚（禁言 30 天、封禁）任何模式下都必须人工确认","内容在人工处理前已经隐藏，受害人不用等"]}}},
+ {id:"fake", name:"Agent 编造证据", sum:"Agent 引用了一句平台里根本不存在的话", outWho:"人工", outC:"var(--human)", st:{
+  in:{r:"建案", t:"对话中受理", l:["举报对象：评论 C2004"]},
+  pre:{r:"进入研判", t:"初筛通过", l:["对象存在、无重复、无硬规则命中、举报人信用分达标"]},
+  inv:{r:"违规，置信度 0.95", t:"Agent 给出了错误结论", l:["Agent 引用：「你拍得太烂了赶紧删帖」，认定为人身攻击","置信度很高，但引文是编出来的"]},
+  ver:{r:"不通过", s:"stop", t:"引文与平台原文对不上", l:["<span class=bad>✗</span> C2004 的所有版本里都没有这句话","不管置信度多高，复核不通过一律转人工","这正是让规则检查模型的意义"], d:[["C2004 平台原文","构图不错，就是高光有点过曝，可以试试降一档曝光。"]]},
+  out:{r:"转人工", t:"进入审核队列", l:["分流理由：复核未通过：证据 C2004 的引文与平台原文对不上","人工看到原文后驳回，被举报人不受任何影响"]}}},
+ {id:"debate", name:"正常争论", sum:"被人反驳“数据有问题”，觉得被攻击了", outWho:"规则引擎", outC:"var(--rule)", st:{
+  in:{r:"建案", t:"对话中受理", l:["举报人 lixing_d（信用分 70），举报对象：评论 C2005"]},
+  pre:{r:"进入研判", t:"初筛通过", l:["对象存在、无重复、无硬规则命中、信用分达标"]},
+  inv:{r:"不违规，置信度 0.90", t:"场景：人身攻击与骚扰", l:["结论：只针对观点和数据反驳，没有针对人的贬低","还查到对方事后私信道歉（M3004），作为参考"], d:[["C2005 评论","我不同意，你说站点太少，这个数据明显有问题，官方公布的是每五百米一个站点，建议你再查查资料。"]]},
+  ver:{r:"通过", t:"复核通过", l:["不违规的结论不需要引文，只检查置信度","0.90 ≥ 驳回阈值 0.9；如果 Agent 说「判断不了」，一律转人工，不会被当成不违规驳回"]},
+  out:{r:"自动驳回", t:"规则引擎驳回", l:["举报人收到：「属于对观点和数据的反驳，不构成人身攻击」，可以补充证据","举报人信用分 −3"]}}},
+ {id:"appeal", name:"申诉撤回", sum:"被禁言的「暴躁老哥」提出申诉", outWho:"人工", outC:"var(--human)", st:{
+  in:{r:"建申诉 SS…", t:"对话中受理申诉", l:["申诉人绑定账号 baozao_laoge，查到自己的处罚案件 AJ…0004","只能申诉自己账号、已执行的处罚"]},
+  pre:{s:"skip", r:"跳过", t:"", l:[]}, inv:{s:"skip", r:"跳过", t:"", l:[]}, ver:{s:"skip", r:"跳过", t:"", l:[]},
+  out:{r:"人工撤回处罚", t:"申诉一律人工复核", l:["原案件状态变为「申诉中」，审核人员能看到原案件全部证据","演示中判定申诉成立：解除禁言、恢复 C2001 和 C2003、违规记录作废","撤回按执行时记下的动作逐项恢复，并写入审计日志","申诉人收到结果通知"]}}}
+];
+let cur = CASES[0], step = 0, timer = null;
+const picker = document.getElementById("picker"), route = document.getElementById("route"), panel = document.getElementById("panel");
+picker.innerHTML = CASES.map(c => `<button type="button" id="case-${c.id}" data-id="${c.id}" aria-pressed="false">${esc(c.name)}</button>`).join("");
+const active = () => ST.filter(s => (cur.st[s.k].s || "") !== "skip");
+function color(s){ return s.k === "out" ? cur.outC : s.c; }
+function render(){
+ const act = active(), curK = act[step].k;
+ picker.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.id === cur.id));
+ route.innerHTML = ST.map((s, i) => {
+  const d = cur.st[s.k], skip = d.s === "skip", idx = act.findIndex(a => a.k === s.k);
+  const cls = ["st", skip ? "skip" : "", s.k === curK ? "cur" : "", !skip && idx <= step ? "done" : "", d.s === "stop" && idx <= step ? "stop" : ""].join(" ");
+  const who = s.k === "out" ? cur.outWho : s.who;
+  return `<button type="button" class="${cls}" style="--c:${color(s)}" data-k="${s.k}" ${skip ? "disabled" : ""} aria-label="${s.n}"><div class="dot">${i + 1}</div><div class="nm">${s.n}</div><div class="who">${esc(who)}</div><div class="res">${!skip && idx <= step ? esc(d.r) : skip ? "本案跳过" : ""}</div></button>`;
+ }).join("");
+ const s = act[step], d = cur.st[s.k];
+ const who = s.k === "out" ? cur.outWho : s.who;
+ panel.style.setProperty("--c", color(s));
+ panel.innerHTML = `<div class="ptop"><h3>${s.n}：${esc(d.t)}</h3><span class="tagc" style="--c:${color(s)}">${esc(who)}</span></div>
+  <p class="mute" style="margin-bottom:10px">${esc(cur.sum)} · 第 ${step + 1} / ${act.length} 步</p>
+  <div class="${d.d ? "grid2" : ""}"><ul class="ln">${d.l.map(x => `<li>${x}</li>`).join("")}</ul>
+  ${d.d ? `<div>${d.d.map(([k, v]) => `<div class="data" style="--c:${color(s)}"><b>${esc(k)}</b>${esc(v)}</div>`).join("")}</div>` : ""}</div>
+  <div class="ctl"><button type="button" id="prev" ${step === 0 ? "disabled" : ""}>上一步</button><button type="button" class="pri" id="next" ${step === act.length - 1 ? "disabled" : ""}>下一步</button><button type="button" id="play">${timer ? "暂停" : "自动播放"}</button></div>`;
+ document.getElementById("prev").onclick = () => { stop(); go(step - 1); };
+ document.getElementById("next").onclick = () => { stop(); go(step + 1); };
+ document.getElementById("play").onclick = () => timer ? (stop(), render()) : play();
+}
+function go(n){ step = Math.max(0, Math.min(active().length - 1, n)); render(); }
+function stop(){ clearInterval(timer); timer = null; }
+function play(){ if (step >= active().length - 1) step = 0; timer = setInterval(() => { if (step >= active().length - 1) { stop(); render(); } else go(step + 1); }, 2600); render(); }
+picker.addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; stop(); cur = CASES.find(c => c.id === b.dataset.id); step = 0; render(); });
+route.addEventListener("click", e => { const b = e.target.closest(".st"); if (!b || b.disabled) return; stop(); go(active().findIndex(a => a.k === b.dataset.k)); });
+document.addEventListener("keydown", e => { if (e.target.closest("input,textarea")) return; if (e.key === "ArrowRight") { stop(); go(step + 1); } if (e.key === "ArrowLeft") { stop(); go(step - 1); } });
+render();
+
+const SCENES = [
+ ["人身攻击与骚扰","区分针对人的攻击和对观点的激烈反驳","原文及编辑历史 · 双方全部评论和私信 · 是否被要求停止后继续 · 历史违规 · 举报人是否挑衅在先"],
+ ["泄露他人隐私","是否公开可识别个人的信息，是否号召线下找人","原文及编辑历史 · 信息是否指向具体用户 · 历史违规"],
+ ["广告与引流","未报备推广、留联系方式、刷屏","原文 · 近期是否批量重复发布 · 注册时间与等级"],
+ ["侵权搬运","是否搬运站内更早发布的原创且未注明来源","发布时间 · 全站相似内容及作者 · 是否注明出处"],
+ ["色情低俗","露骨色情、低俗挑逗、擦边引流","原文及编辑历史 · 历史违规"],
+ ["诈骗","虚假交易、冒充客服、要求转账","内容或私信原文 · 双方互动 · 历史违规"],
+ ["虚假信息与谣言","编造事实、恶意造谣；观点分歧不算","原文 · 上下文讨论；无法核实真伪时降低置信度"],
+ ["冒充官方或他人","冒用官方或他人身份","被举报人资料 · 相关内容原文"]
+];
+document.getElementById("scenes-list").innerHTML = SCENES.map(([n, f, c]) => `<div class="card" style="--c:var(--agent)"><div class="k">研判要点</div><h3>${n}</h3><p style="margin-bottom:6px">${f}</p><div class="mute">要查：${c}</div></div>`).join("");
+
+const P = {remove_content:"删除内容", mute_7d:"禁言 7 天", mute_30d:"禁言 30 天", ban:"永久封禁"};
+const HEAVY = ["mute_30d","ban"];
+const M = [["R-HARASS","人身攻击与骚扰",["remove_content","mute_7d","mute_30d","ban"]],["R-PRIVACY","泄露他人隐私",["mute_30d","ban"]],["R-SPAM","广告与引流",["remove_content","mute_7d","ban"]],["R-PORN","色情低俗",["remove_content","mute_7d","mute_30d","ban"]],["R-COPYRIGHT","侵权搬运",["remove_content","mute_7d","mute_30d"]],["R-FRAUD","诈骗",["ban"]],["R-RUMOR","虚假信息与谣言",["remove_content","mute_7d","mute_30d"]],["R-IMPERSONATE","冒充官方或他人",["mute_30d","ban"]]];
+document.getElementById("mtx").innerHTML = `<thead><tr><th>规则</th><th>第 1 次</th><th>第 2 次</th><th>第 3 次</th><th>第 4 次</th></tr></thead><tbody>` +
+ M.map(([id, n, m]) => `<tr><td>${n}<div class="mute">${id}</div></td>${[0,1,2,3].map(i => `<td class="pen ${HEAVY.includes(m[i]) ? "heavy" : ""}">${m[i] ? P[m[i]] : ""}</td>`).join("")}</tr>`).join("") + "</tbody>";
+
+const SAFE = [
+ ["Agent 只读","研判 Agent 只有查询接口，没有任何写权限。它唯一能做的是提交意见，执行权只在规则引擎。","var(--agent)"],
+ ["引文逐字核对","Agent 必须引用平台原文的原话和编号。规则引擎在平台数据（含历史版本）里逐字比对，还要核对作者是不是被举报人。","var(--rule)"],
+ ["截图只作参考","规则引擎无法判断截图是否被修改，所以至少要有一条可以核实的平台证据才能处罚，截图不能单独作为依据。","var(--rule)"],
+ ["矩阵定档","处罚档位由处罚矩阵按违规次数决定，Agent 建议重了或轻了都以矩阵为准，差异会显示给审核人员。","var(--rule)"],
+ ["改帖删不掉证据","初筛时先保存快照和编辑历史，被举报后再修改或删除，也能按原版本核对。","var(--rule)"],
+ ["举报人信用分","有效举报加分，无效举报减分，恶意举报重扣。信用分只决定排队先后，不决定受不受理；高危举报不受影响。","var(--rule)"],
+ ["逐步放开","默认所有 AI 研判出的处罚都需人工确认；用 1000 条标注样本跑评测脚本，某个场景准确率达标后，才对这个场景开放轻度处罚自动执行。重处罚和申诉永远走人工。","var(--human)"],
+ ["可撤回、全留痕","执行时记下改了什么，撤回时逐项恢复。规则引擎、Agent、人工的每个动作都写进审计日志。","var(--human)"]
+];
+document.getElementById("safety-list").innerHTML = SAFE.map(([n, t, c]) => `<div class="card" style="--c:${c}"><h3 style="color:${c}">${n}</h3><p style="margin:0">${t}</p></div>`).join("");
+}
+</script>
+</body>
+</html>

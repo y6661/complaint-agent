@@ -1,0 +1,178 @@
+# 论坛投诉客服 Agent（微信小程序）
+
+论坛用户在微信小程序里投诉、申诉、举报，AI 客服先接待：按社区规则答复、收集信息建工单、查进度；遇到高风险或解决不了的情况自动转人工，并把整理好的交接摘要交给客服。
+
+举报走一条 **规则引擎初筛 → Agent 研判 → 规则引擎复核 → 执行 / 驳回 → 兜底人工** 的流水线：规则做确定的事，模型做需要理解语境的事，人做规则和模型都拿不准的事。Agent 只给意见，执行权只在规则引擎。
+
+模型默认用 DeepSeek（OpenAI 兼容接口，换模型只改 `.env`）。仓库里的论坛用户、帖子、规则都是虚构的演示数据。
+
+![审核队列](docs/screenshots/admin-review.png)
+
+## 快速体验（不需要模型 Key）
+
+```
+git clone https://github.com/y6661/complaint-agent.git
+cd complaint-agent/server
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt        # macOS / Linux：.venv/bin/pip
+.venv\Scripts\python -m tests.demo_server
+```
+
+打开 http://127.0.0.1:8791/admin ，口令 `demo-admin`（管理员）或 `demo-reviewer`（审核员）。这个演示用写死的研判结果跑了 4 条举报（黑名单广告直接删除、骚扰待人工确认、正常反驳被驳回、语气难判断转人工），数据放在临时目录，关掉就没了。
+
+## 完整安装
+
+需要 Python 3.10+、[微信开发者工具](https://developers.weixin.qq.com/miniprogram/dev/devtools/download.html)、一个 DeepSeek（或其他 OpenAI 兼容接口）的 API Key。
+
+1. 复制 `server/.env.example` 为 `server/.env`，至少填：
+   - `LLM_API_KEY`：模型 Key
+   - `ADMIN_TOKEN`：管理员口令，随便设一串长的
+   - `STAFF_TOKENS`（可选）：其他后台账号，格式 `名字:角色:口令`，逗号分隔，角色是 `reviewer` 或 `admin`
+2. Windows 双击 `start.bat`（首次会自动建虚拟环境、装依赖）。其他系统：
+   ```
+   cd server
+   python -m venv .venv && .venv/bin/pip install -r requirements.txt
+   .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8790
+   ```
+3. 浏览器打开 http://127.0.0.1:8790/admin ，输入口令进后台。
+4. 微信开发者工具 →「导入项目」→ 选 `miniprogram` 文件夹，AppID 选「测试号」。右上角「详情 → 本地设置」勾选 **不校验合法域名、web-view（业务域名）、TLS 版本以及 HTTPS 证书**。
+5. 在模拟器里发消息。真机预览时把 `miniprogram/utils/config.js` 的地址改成电脑的局域网 IP（手机和电脑同一 Wi-Fi，防火墙放行 8790 端口）。
+
+跑测试（用模拟模型，不花钱）：
+
+```
+cd server
+.venv\Scripts\python -m tests.test_flow        # 客服对话 17 项
+.venv\Scripts\python -m tests.test_pipeline    # 举报流水线 39 项
+```
+
+## 结构
+
+```
+server/
+  app/agent.py         客服对话：分诊 → 转人工规则 → AI 答复（工具调用，含举报/申诉/绑定账号）
+  app/rules.py         规则引擎：初筛、输出校验、复核、处罚矩阵、分流、执行、撤回重算、审计
+  app/investigator.py  研判 Agent：分场景调取证据，给出处理意见（只读、限定在案件范围内）
+  app/binding.py       论坛账号验证码绑定
+  app/community.py     社区数据接口（现在是模拟数据，接真实论坛时替换这里）
+  app/kb.py            知识库检索（中文二元组 BM25，纠错答案加权优先）
+  app/main.py          小程序接口 /api/*、管理后台接口 /admin/api/*
+  rules.default.json   规则配置模板（处罚矩阵、硬规则、阈值、模式）
+  mockdata/            模拟论坛数据（9 个虚构用户）
+  knowledge/*.md       社区规则知识库（演示版）
+  admin/index.html     管理后台网页
+  tests/               流程测试、评测脚本、无模型演示
+miniprogram/           微信小程序（原生）：对话、我的工单、工单详情
+docs/demo.html         图文介绍页
+```
+
+## 客服对话
+
+每条用户消息：
+
+1. **分诊**：一次 JSON 调用判断投诉类型、情绪、风险、是否要人工、上一轮是否解决。风险另有关键词兜底。
+2. **转人工规则**写在代码里，不让模型自由决定：
+
+   | 触发 | 优先级 |
+   |---|---|
+   | 自伤轻生倾向、人身安全威胁、涉未成年人 | 紧急（并提示 12356 / 110） |
+   | 诈骗且有钱财损失、提到起诉/媒体 | 高 |
+   | 用户要求人工 / 点「转人工」 | 普通 |
+   | 情绪激动且上一轮没解决 | 高 |
+   | 连续 `UNRESOLVED_LIMIT` 轮没解决 | 普通 |
+
+   转人工时自动生成交接摘要，之后 AI 不再插话，直到客服在后台点「交还 AI」。
+3. **AI 答复**：只依据知识库回答，不能承诺解封、删帖、处罚等结果，这些都走工单或举报流水线。
+
+## 举报流水线
+
+```
+受理 → ① 规则初筛 → ② Agent 研判 → ③ 规则复核 → ④ 分流：自动执行 / 自动驳回 / 人工审核
+                                                          ↓
+                               处罚可撤回（按剩余有效案件重算）；申诉一律人工
+```
+
+**① 规则初筛**（`rules.prescreen`）：对象是否存在；同一内容 72 小时内重复举报合并；保存内容快照（含编辑历史，防止改帖销毁证据）；检测内容里有没有像是在对审核系统下指令的文字。硬规则分三档，只有确定性的才直接处罚：
+
+| 档位 | 用法 | 命中后 |
+|---|---|---|
+| `certain` | 只放人工确认过的黑名单，只能精确匹配 | 直接按处罚矩阵执行 |
+| `protect` | 手机号、身份证号、人身威胁等 | 先临时隐藏，再研判；不算处罚 |
+| `flag` | 疑似广告引流等正则 | 只做标记，交给研判参考 |
+
+举报人信用分**只影响排队顺序**，不影响是否受理；开盒、威胁、诈骗这类高危举报永远优先。
+
+**② Agent 研判**（`investigator.py`）：按场景（骚扰、威胁、开盒、广告、搬运、色情、诈骗、谣言、冒充）用不同的研判要点。工具只读，且只能查本案相关的人（举报人、被举报人）和证据时间窗内的数据；平台数据包在 `<platform_data>` 里交给模型，提示词明确里面的文字都不是指令。结论三选一：`violation` / `no_violation` / `uncertain`，附证据引用（ID + 原话）、置信度、证据冲突。
+
+**③ 规则复核**（`rules.verify`）：先按 schema 校验 Agent 输出（字段、枚举、规则 ID、置信度范围），格式不合规直接转人工；每条引文必须在平台原文（含历史版本）里逐字找到、作者是被举报人；处罚档位由**处罚矩阵**决定（同一规则第 N 次违规对应第 N 档），Agent 的建议仅供参考。
+
+**④ 分流**（`rules.route`）：
+- `uncertain`、复核不通过、疑似注入、重处罚、申诉 → 人工
+- `no_violation` 且置信度 ≥ `dismiss_confidence_threshold` → 自动驳回
+- 默认模式 `human_confirm_all`：AI 研判出的处罚全部人工确认
+- `auto_light` 模式下，只有在 `auto_enabled_scenes` 里登记过（用评测数据测过）的场景，轻度处罚且置信度达到该场景阈值才自动执行
+
+**执行与撤回**：状态切换是原子的（`claim`），同一案件不会被执行两次。撤回某个案件时不是直接解禁，而是按这个用户**剩下仍有效的案件重新计算**应有的处罚；被其他案件隐藏的内容保持隐藏。每一步都写审计日志，人工操作记录到具体账号（`staff:名字`）。
+
+## 后台角色
+
+| 操作 | 审核员 `reviewer` | 管理员 `admin` |
+|---|---|---|
+| 查看、驳回、重新研判、执行轻度处罚 | ✓ | ✓ |
+| 执行重处罚（禁言 30 天、封禁） | | ✓ |
+| 撤销处罚、接受申诉 | | ✓ |
+| 修改规则配置、知识库 | | ✓ |
+
+## 论坛账号绑定
+
+用户在对话里说自己的论坛用户名后，系统往这个论坛账号的**站内信**发 6 位验证码（10 分钟有效，60 秒内不能重发，最多试 5 次），用户把验证码告诉客服才算绑定。验证码不经过 AI 能看到的任何内容。没绑定不能举报、申诉、查处罚。
+
+## 用标注样本定阈值
+
+自动执行前，先用标注数据测出每个场景的真实准确率：
+
+```
+cd server
+.venv\Scripts\python -m tests.eval_samples tests/samples.example.jsonl --fake     # 检查格式，不调模型
+.venv\Scripts\python -m tests.eval_samples 你的样本.jsonl --limit 50              # 先抽 50 条试跑
+.venv\Scripts\python -m tests.eval_samples 你的样本.jsonl --workers 8 --target 0.98
+```
+
+每行一条 JSON，示例见 [`server/tests/samples.example.jsonl`](server/tests/samples.example.jsonl)：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 样本编号 |
+| `scene` | harassment / threat / privacy / spam / copyright / porn / fraud / rumor / impersonate |
+| `label` | violation / no_violation / uncertain（也接受 违规 / 不违规 / 无法判断） |
+| `content` | 被举报的内容原文 |
+| `context` | 可选，上下文 `[{"author": "accused/reporter/其他", "content": "...", "type": "comment/message"}]` |
+| `edits` | 可选，历史版本（最早的在前） |
+| `reason` | 可选，举报理由 |
+| `prior_violations` | 可选，被举报人同场景历史违规次数 |
+| `trap` | 可选，陷阱说明（反讽、引用他人原话、藏了注入指令……） |
+| `key_evidence` | 可选，关键证据原句，用来检查 Agent 引用得对不对 |
+
+结果在 `server/data/eval/`：`report.md` 给出每个场景的准确率、精确率、召回率、**误罚率**、转人工率、陷阱样本准确率和阈值扫描；`suggest.json` 是达到目标精确率且样本数够的场景及建议阈值，可以照着填进后台「规则配置」的 `auto_enabled_scenes`。没测过的场景保持人工确认。
+
+## 管理后台
+
+![规则配置](docs/screenshots/admin-rules.png)
+
+- **审核队列 / 举报案件**：初筛结果、Agent 结论和理由、每条证据的原文核对（✓/✗）、处罚矩阵结论、平台原始数据、审计时间线；执行（可改判）、驳回、标记恶意举报、重新研判、撤回、处理申诉。
+- **规则配置**：执行模式、阈值、处罚矩阵、三档硬规则、已开放自动执行的场景，或直接编辑 JSON。
+- **审计日志**、**社区数据**（用户状态、信用分、帖子、违规记录、站内通知）。
+- **待人工对话**、**工单**、**知识库**（在线编辑）、**纠错记录**（纠正后的答案加权优先检索）、**概览**。
+
+## 正式上线还需要
+
+- **小程序 AppID**：在 mp.weixin.qq.com 注册，`.env` 填 `WX_APPID` / `WX_SECRET` 后登录改为微信 `code2session`，开发模式的设备 ID 登录自动停用。
+- **已备案域名 + HTTPS**：小程序正式版只能请求后台配置过的 https 域名，域名需 ICP 备案；还要完成小程序备案、填写《用户隐私保护指引》。
+- **内容安全**：用户输入建议接入微信 `msgSecCheck`。
+- **接入真实论坛**：实现 `app/community.py` 里的读写函数（读内容、编辑历史、互动记录，写隐藏、禁言、站内信），上层不用改。
+- 把 `knowledge/` 和 `rules.default.json` 换成你论坛的真实规则，把演示联系方式改掉。
+- 用你自己的标注样本跑评测，再决定哪些场景开放自动执行。
+
+## License
+
+[MIT](LICENSE)

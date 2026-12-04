@@ -1,0 +1,10 @@
+<view wx:if="{{loaded && !list.length}}" class="card muted">还没有工单。在「在线客服」描述问题后，客服会帮你创建。</view>
+<view class="card" wx:for="{{list}}" wx:key="no" data-no="{{item.no}}" bindtap="open">
+  <view class="head">
+    <text class="title">{{item.title}}</text>
+    <text class="tag s-{{item.status}}">{{item.status_text}}</text>
+  </view>
+  <view class="muted">{{item.no}} · {{item.category}}</view>
+  <view class="muted">更新于 {{item.updated_at}}</view>
+  <view class="res" wx:if="{{item.resolution}}">处理结果：{{item.resolution}}</view>
+</view>

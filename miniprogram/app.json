@@ -1,0 +1,20 @@
+{
+  "pages": ["pages/chat/chat", "pages/tickets/tickets", "pages/ticket/ticket"],
+  "window": {
+    "navigationBarTitleText": "投诉与申诉",
+    "navigationBarBackgroundColor": "#ffffff",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f5f6f8"
+  },
+  "tabBar": {
+    "color": "#8a8f99",
+    "selectedColor": "#2563eb",
+    "backgroundColor": "#ffffff",
+    "list": [
+      { "pagePath": "pages/chat/chat", "text": "在线客服" },
+      { "pagePath": "pages/tickets/tickets", "text": "我的工单" }
+    ]
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json"
+}
