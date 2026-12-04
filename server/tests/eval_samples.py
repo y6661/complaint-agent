@@ -51,7 +51,19 @@ def norm_label(v) -> str:
 
 
 # ---------------- 单个进程：跑一部分样本 ----------------
-def run_shard(path: str, shard: int, nshards: int, limit: int, out: str, fake: bool):
+SKIP: set[str] = set()
+
+
+def _done_rows(out_dir: Path) -> list[dict]:
+    f = out_dir / "results.jsonl"
+    if not f.exists():
+        return []
+    return [r for r in (json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()) if "error" not in r]
+
+
+def run_shard(path: str, shard: int, nshards: int, limit: int, out: str, fake: bool, resume: bool = False):
+    if resume:
+        SKIP.update(r["id"] for r in _done_rows(Path(out).parent))
     os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix=f"eval{shard}_")
     os.environ.setdefault("ADMIN_TOKEN", "eval-only-token")
     if fake:
@@ -77,6 +89,8 @@ def run_shard(path: str, shard: int, nshards: int, limit: int, out: str, fake: b
                 s = json.loads(line)
             except json.JSONDecodeError as e:
                 fo.write(json.dumps({"line": i + 1, "error": f"JSON 解析失败：{e}"}, ensure_ascii=False) + "\n")
+                continue
+            if str(s.get("id", "")) in SKIP:
                 continue
             fo.write(json.dumps(run_one(s, i, cm, db, rules), ensure_ascii=False) + "\n")
             fo.flush()
@@ -201,6 +215,8 @@ def run_one(s: dict, i: int, cm, db, rules) -> dict:
     case = rules.create_case(n["reporter"], None, target, n["reason"], None, n["scenario"])
     rules.process(case["id"])
     c = rules.get_case(case["id"])
+    if (c["route_reason"] or "").startswith("自动处理出错"):
+        return {**base, "error": "模型调用失败：" + c["route_reason"][10:90]}
     v, ver, pre = c["verdict"] or {}, c["verification"] or {}, c["prescreen"] or {}
     pred = v.get("decision") or ("violation" if c["status"] == "executed" else "uncertain")
     quotes = [e.get("quote", "") for e in v.get("evidence", [])]
@@ -232,7 +248,7 @@ def _ratio(a, b):
 def report(rows: list[dict], target: float, min_n: int, out_dir: Path, fake: bool = False):
     ok_rows = [r for r in rows if "error" not in r]
     errs = [r for r in rows if "error" in r]
-    lines = ["# 研判评测报告", "", f"样本 {len(rows)} 条，有效 {len(ok_rows)} 条，格式错误 {len(errs)} 条。"]
+    lines = ["# 研判评测报告", "", f"样本 {len(rows)} 条，有效 {len(ok_rows)} 条，出错 {len(errs)} 条（格式错误或模型调用失败，不计入统计；可加 --resume 续跑）。"]
     if fake:
         lines += ["", "> 这次是 `--fake`：没有调用模型，Agent 一律回答「判断不了」。下面只有 **规则层** 的数字有意义。"]
 
@@ -338,25 +354,33 @@ def main():
     ap.add_argument("--target", type=float, default=0.98, help="自动执行要求的违规判定准确率")
     ap.add_argument("--min-n", type=int, default=30, help="每个场景至少多少条达标判定才给建议")
     ap.add_argument("--fake", action="store_true", help="不调用模型，只检查样本格式和脚本")
+    ap.add_argument("--resume", action="store_true", help="跳过上次已成功跑完的样本（比如余额不足中断后续跑）")
+    ap.add_argument("--report-only", action="store_true", help="不跑样本，只用已有的 results.jsonl 重新出报告")
     ap.add_argument("--shard", default="", help=argparse.SUPPRESS)
     ap.add_argument("--out", default="", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if a.shard:
         i, n = map(int, a.shard.split("/"))
-        run_shard(a.samples, i, n, a.limit, a.out, a.fake)
+        run_shard(a.samples, i, n, a.limit, a.out, a.fake, a.resume)
         return
     out_dir = SERVER / "data" / "eval"
     out_dir.mkdir(parents=True, exist_ok=True)
     procs = []
     for i in range(a.workers):
+        if a.report_only:
+            break
         cmd = [sys.executable, "-m", "tests.eval_samples", a.samples, "--shard", f"{i}/{a.workers}",
-               "--out", str(out_dir / f"part{i}.jsonl"), "--limit", str(a.limit)] + (["--fake"] if a.fake else [])
+               "--out", str(out_dir / f"part{i}.jsonl"), "--limit", str(a.limit)] + (["--fake"] if a.fake else [])             + (["--resume"] if a.resume else [])
         procs.append(subprocess.Popen(cmd, cwd=SERVER))
     for p in procs:
         p.wait()
-    rows = []
+    rows = _done_rows(out_dir) if (a.resume or a.report_only) else []
+    if a.report_only:
+        rows += [r for r in (json.loads(l) for l in (out_dir / "results.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()) if "error" in r]
     for i in range(a.workers):
         f = out_dir / f"part{i}.jsonl"
+        if a.report_only or not f.exists():
+            continue
         rows += [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
         f.unlink()
     (out_dir / "results.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
