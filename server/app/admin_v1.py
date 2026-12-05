@@ -305,7 +305,7 @@ def label_case(cid: int, staff: dict = Depends(perm("label.evidence"))):
             raise HTTPException(404, "没有可访问的标注案件")
         _audit(staff, "读取标注证据", {"case": cid})
         return {"id": cid, "no": case["no"], "scenario": case["scenario"], "target_kind": case["target_kind"],
-                "evidence": labels.evidence_text(case), "can_label": can_label, "can_arbitrate": can_arbitrate,
+                "evidence": case["evidence"], "can_label": can_label, "can_arbitrate": can_arbitrate,
                 "options": ["uncertain"] if case["status"] == "closed_insufficient" else list(labels.LABELS),
                 "votes": [row["label"] for row in st["labels"]] if can_arbitrate else []}
 

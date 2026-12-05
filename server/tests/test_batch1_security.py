@@ -1,5 +1,6 @@
 """Regression coverage for the Batch 1 trust boundaries."""
 import hashlib
+import json
 import os
 import tempfile
 import unittest
@@ -109,6 +110,77 @@ class BatchSecurity(unittest.TestCase):
         with self.assertRaises(ValueError):
             labels.add(cid, "violation", "staff:labeler")
         self.assertFalse(any(r["case_id"] == cid for r in labels.export()))
+
+    def test_label_snapshot_preserves_private_message_after_platform_edit(self):
+        target_id = "M8890"
+        db.x("INSERT INTO c_messages(id,sender,receiver,content,created_at) VALUES(?,?,?,?,?)",
+             (target_id, "baozao_laoge", "lu_xiaolu", "联系 audit_private@example.test", db.now()))
+        case = rules.create_case("lu_xiaolu", None, target_id, "隔离测试", None, "harassment")
+        cid = case["id"]
+        rules.update_case(cid, status="dismissed", snapshot=rules.snapshot(case))
+        db.x("UPDATE c_messages SET content=? WHERE id=?", ("后续改写", target_id))
+
+        self.assertIn(cid, {r["id"] for r in labels.queue("need_first")})
+        url = f"/admin/api/labels/case/{cid}"
+        detail = self.client.get(url, headers=headers("labeler"))
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["target_kind"], "message")
+        self.assertEqual(detail.json()["evidence"], "联系 [邮箱]")
+        self.assertNotIn("baozao_laoge", detail.text)
+        self.client.post(url, headers=headers("labeler"), json={"label": "no_violation"}).raise_for_status()
+        self.client.post(url, headers=headers("reviewer"), json={"label": "no_violation"}).raise_for_status()
+        self.assertEqual(next(r for r in labels.export() if r["case_id"] == cid)["text"], "联系 [邮箱]")
+
+    def test_label_snapshot_accepts_saved_post_history_with_blank_current_version(self):
+        case = self.add_case("91")
+        cid, target_id = case["id"], case["target_id"]
+        db.x("UPDATE c_posts SET content=? WHERE id=?", (" ", target_id))
+        db.x("INSERT INTO c_post_edits(post_id,content,edited_at) VALUES(?,?,?)",
+             (target_id, "旧帖 13800138000", db.now()))
+        rules.update_case(cid, status="dismissed", snapshot=rules.snapshot(case))
+        detail = self.client.get(f"/admin/api/labels/case/{cid}", headers=headers("labeler"))
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["evidence"], "旧帖 [手机号]")
+        self.assertEqual(labels.evidence_text(rules.get_case(cid)), detail.json()["evidence"])
+
+    def test_invalid_or_unsupported_snapshots_cannot_enter_labeling_or_export(self):
+        account_case = rules.create_case("lu_xiaolu", None, "baozao_laoge", "隔离测试", None, "harassment")
+        account_snapshot = rules.snapshot(account_case)
+        self.assertEqual(account_case["target_kind"], "user")
+        self.assertEqual(account_snapshot["accused"]["username"], account_case["target_id"])
+        invalid = [(account_case, account_snapshot)]
+        for i, make_snapshot in enumerate((
+            lambda target: None,
+            lambda target: "{broken",
+            lambda target: "[]",
+            lambda target: {"content": ["not an object"]},
+            lambda target: {"content": {"id": "P9999", "content": "别的目标"}},
+            lambda target: {"content": {"id": target, "content": "   "}},
+            lambda target: {"content": {"id": target, "content": 123}},
+            lambda target: {"content": {"id": target, "content": "正文"}, "edits": ["broken"]},
+        ), 92):
+            case = self.add_case(str(i))
+            invalid.append((case, make_snapshot(case["target_id"])))
+        for case, snapshot in invalid:
+            cid = case["id"]
+            with self.subTest(case_id=cid):
+                db.x("UPDATE cases SET status='dismissed', snapshot=? WHERE id=?",
+                     (json.dumps(snapshot, ensure_ascii=False) if isinstance(snapshot, dict) else snapshot, cid))
+                url = f"/admin/api/labels/case/{cid}"
+                self.assertIsNone(labels.labelable_case(cid))
+                self.assertNotIn(cid, {r["id"] for r in labels.queue("need_first")})
+                self.assertEqual(self.client.get(url, headers=headers("labeler")).status_code, 404)
+                self.assertEqual(self.client.get(url, headers=headers("admin")).status_code, 404)
+                self.assertEqual(self.client.post(url, json={"label": "violation"}, headers=headers("labeler")).status_code, 400)
+                self.assertEqual(self.client.post(url + "/arbitrate", json={"label": "violation"},
+                                                  headers=headers("reviewer")).status_code, 400)
+                self.assertEqual(labels.of_case(cid), [])
+
+                # Simulate previously stored votes to test export independently of new submissions.
+                for name in ("staff:legacy1", "staff:legacy2"):
+                    db.x("INSERT INTO labels(case_id,label,data_source,labeler,round) VALUES(?,?,?,?,?)",
+                         (cid, "violation", "human_labeled", name, "first"))
+                self.assertFalse(any(row["case_id"] == cid for row in labels.export(include_synthetic=True)))
 
     def test_synthetic_and_uncertain_labels_stay_out_of_training_exports(self):
         case = self.add_case("10")

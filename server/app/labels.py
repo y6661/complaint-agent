@@ -17,6 +17,7 @@ LABELS = ("violation", "no_violation", "uncertain")
 EXPORTABLE_STATUSES = ("executed", "dismissed", "upheld")
 LABELABLE_STATUSES = (*EXPORTABLE_STATUSES, "revoked", "closed_insufficient")
 _STATUS_PARAMS = ",".join("?" for _ in LABELABLE_STATUSES)
+_EVIDENCE_FIELDS = {"content": "content", "message": "message"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS labels (
@@ -36,22 +37,46 @@ db.add_columns("cases", {"data_source": "TEXT DEFAULT 'real'"})
 
 
 def labelable_case(case_id: int) -> dict | None:
-    case = rules.get_case(case_id)
-    if case and case["kind"] == "report" and case["status"] in LABELABLE_STATUSES:
-        return case
-    return None
+    case = db.one("""SELECT id,no,kind,status,scenario,data_source,target_kind,target_id,snapshot,final_rule
+                      FROM cases WHERE id=?""", (case_id,))
+    if not case or case["kind"] != "report" or case["status"] not in LABELABLE_STATUSES:
+        return None
+    text = evidence_text(case)
+    if not text:
+        return None
+    case["evidence"] = text
+    del case["snapshot"]
+    return case
 
 
 def evidence_text(case: dict) -> str:
-    """Use the masked target text captured for the case, separate from current platform content."""
+    """Return masked text from a valid saved snapshot, or an empty string."""
     from . import vectors
-    key = {"content": "content", "message": "message"}.get(case["target_kind"])
-    target = (case["snapshot"].get(key) or {}) if key else {}
-    if target.get("id") != case["target_id"]:
+    return vectors.mask_pii(_snapshot_text(case))
+
+
+def _snapshot_text(case: dict) -> str:
+    """Validate the saved target before using any of its evidence."""
+    key = _EVIDENCE_FIELDS.get(case["target_kind"])
+    target_id = case["target_id"]
+    if not key or not isinstance(target_id, str) or not target_id.strip():
         return ""
-    versions = [edit["content"] for edit in case["snapshot"].get("edits", []) if edit.get("content")] if key == "content" else []
-    text = "\n".join(dict.fromkeys([*versions, target.get("content") or ""]))
-    return vectors.mask_pii(text)
+    snapshot = case.get("snapshot")
+    if isinstance(snapshot, str):
+        try:
+            snapshot = json.loads(snapshot)
+        except (ValueError, RecursionError):
+            return ""
+    target = snapshot.get(key) if isinstance(snapshot, dict) else None
+    if not isinstance(target, dict) or target.get("id") != target_id or not isinstance(target.get("content"), str):
+        return ""
+    edits = snapshot.get("edits", []) if key == "content" else []
+    if not isinstance(edits, list) or any(
+        not isinstance(edit, dict) or not isinstance(edit.get("content"), str) for edit in edits
+    ):
+        return ""
+    versions = [edit["content"] for edit in edits] + [target["content"]]
+    return "\n".join(dict.fromkeys(text for text in versions if text.strip()))
 
 
 def add(case_id: int, label: str, labeler: str, scene: str = "", rule_id: str = "", note: str = "",
@@ -59,7 +84,7 @@ def add(case_id: int, label: str, labeler: str, scene: str = "", rule_id: str = 
     with db.transaction():
         case = labelable_case(case_id)
         if not case:
-            raise ValueError("案件不存在或尚未达到可标注的结案状态")
+            raise ValueError("仅接受有有效目标快照的已结案帖子、评论或私信举报标注")
         if label not in LABELS:
             raise ValueError("标签只能是 violation / no_violation / uncertain")
         if case["status"] == "closed_insufficient" and label != "uncertain":
@@ -119,12 +144,14 @@ def _state(rows: list[dict], source: str | None) -> dict:
 def queue(kind: str = "need_second", limit: int = 100, labeler: str = "") -> list[dict]:
     target = {"need_first": "unlabeled", "need_second": "single", "disputed": "disputed"}.get(kind)
     rows = db.q(f"""WITH eligible AS (
-                      SELECT id,no,scenario,status,data_source
+                      SELECT id,no,scenario,status,data_source,target_kind,target_id,snapshot
                       FROM cases WHERE kind='report' AND status IN ({_STATUS_PARAMS})
+                        AND target_kind IN (?,?)
                       ORDER BY id DESC LIMIT 2000
                   )
                   SELECT c.*, l.id AS label_id, l.label, l.labeler, l.round, l.data_source AS label_source
-                  FROM eligible c LEFT JOIN labels l ON l.case_id=c.id ORDER BY c.id DESC, l.id""", LABELABLE_STATUSES)
+                  FROM eligible c LEFT JOIN labels l ON l.case_id=c.id ORDER BY c.id DESC, l.id""",
+                (*LABELABLE_STATUSES, *_EVIDENCE_FIELDS))
     from itertools import groupby
     out = []
     for _, group in groupby(rows, key=lambda r: r["id"]):
@@ -132,7 +159,7 @@ def queue(kind: str = "need_second", limit: int = 100, labeler: str = "") -> lis
         case = batch[0]
         st = _state([{"label": r["label"], "labeler": r["labeler"], "round": r["round"], "data_source": r["label_source"]}
                      for r in batch if r["label_id"] is not None], case["data_source"])
-        if st["status"] == target and not any(x["labeler"] == labeler for x in st["labels"]):
+        if st["status"] == target and not any(x["labeler"] == labeler for x in st["labels"]) and _snapshot_text(case):
             out.append({k: case[k] for k in ("id", "no", "scenario", "status")})
         if len(out) >= limit:
             break
@@ -166,6 +193,8 @@ def hard_examples(limit: int = 200) -> list[dict]:
     out = []
     for r in db.q("""SELECT id FROM cases WHERE kind='report' AND status IN ('executed','dismissed','revoked','upheld')
                      ORDER BY id DESC LIMIT 3000"""):
+        if not labelable_case(r["id"]):
+            continue
         c = rules.get_case(r["id"])
         why = []
         final = state(c["id"])["final"]
@@ -200,11 +229,8 @@ def export(include_synthetic: bool = False) -> list[dict]:
         src = c.get("data_source")
         if src not in ("real", "human_labeled") and not (src == "synthetic" and include_synthetic):
             continue
-        text = evidence_text(c)
-        if not text.strip():
-            continue
         out.append({"case_id": c["id"], "scenario": c["scenario"], "label": st["final"], "label_status": st["status"],
-                    "data_source": "human_labeled" if src == "real" else src, "text": text,
+                    "data_source": "human_labeled" if src == "real" else src, "text": c["evidence"],
                     "rule_id": next((x["rule_id"] for x in reversed(st["labels"]) if x["rule_id"] and x["label"] == st["final"]),
                                     c.get("final_rule") or "")})
     return out
