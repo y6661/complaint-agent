@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import agent, community, config, db, rules, ruleset
+from . import agent, community, config, db, rbac, rules, ruleset
 from .kb import INDEX
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -55,7 +55,7 @@ def _staff_table() -> list[dict]:
         out.append({"name": "admin", "role": "admin", "token": config.ADMIN_TOKEN})
     for item in filter(None, (x.strip() for x in config.STAFF_TOKENS.split(","))):
         name, role, tok = (item.split(":", 2) + ["", ""])[:3]
-        if role in ("admin", "reviewer") and len(tok) >= 12:
+        if role in rbac.ROLES and len(tok) >= 12:
             out.append({"name": name, "role": role, "token": tok})
     return out
 
@@ -65,6 +65,15 @@ def admin_only(x_admin_token: str = Header("")) -> dict:
         if x_admin_token and hmac.compare_digest(x_admin_token.encode(), st["token"].encode()):
             return {"name": st["name"], "role": st["role"]}
     raise HTTPException(401, "管理口令不对")
+
+
+def perm(p: str):
+    """按权限点授权（V0.9）。"""
+    def dep(staff: dict = Depends(admin_only)) -> dict:
+        if not rbac.can(staff["role"], p):
+            raise HTTPException(403, f"当前角色（{rbac.ROLE_CN.get(staff['role'], staff['role'])}）没有权限：{p}")
+        return staff
+    return dep
 
 
 def require_admin(staff: dict = Depends(admin_only)) -> dict:
@@ -79,7 +88,8 @@ def actor(staff: dict) -> str:
 
 @app.get("/admin/api/me")
 def me(staff: dict = Depends(admin_only)):
-    return staff
+    return {**staff, "role_cn": rbac.ROLE_CN.get(staff["role"], staff["role"]),
+            "perms": sorted(p for p in rbac.PERMS if rbac.can(staff["role"], p))}
 
 
 # ================= 小程序用户端 =================
@@ -237,7 +247,7 @@ def session_detail(sid: int):
     return {"session": s, "messages": db.messages(sid), "tickets": tickets}
 
 
-@app.post("/admin/api/sessions/{sid}/reply", dependencies=[Depends(admin_only)])
+@app.post("/admin/api/sessions/{sid}/reply", dependencies=[Depends(perm("case.review"))])
 def staff_reply(sid: int, body: NoteIn):
     if not db.one("SELECT id FROM sessions WHERE id=?", (sid,)):
         raise HTTPException(404)
@@ -246,7 +256,7 @@ def staff_reply(sid: int, body: NoteIn):
     return {"ok": True}
 
 
-@app.post("/admin/api/sessions/{sid}/release", dependencies=[Depends(admin_only)])
+@app.post("/admin/api/sessions/{sid}/release", dependencies=[Depends(perm("case.review"))])
 def release(sid: int):
     """人工处理完，把会话交还给 AI。"""
     db.update_session(sid, mode="ai", unresolved=0)
@@ -283,7 +293,7 @@ class TicketUpdate(BaseModel):
     note: str = ""
 
 
-@app.post("/admin/api/tickets/{tid}", dependencies=[Depends(admin_only)])
+@app.post("/admin/api/tickets/{tid}", dependencies=[Depends(perm("case.review"))])
 def update_ticket(tid: int, body: TicketUpdate):
     t = db.get_ticket(tid)
     if not t:
@@ -314,7 +324,7 @@ def corrections():
     return db.q("SELECT * FROM corrections ORDER BY id DESC")
 
 
-@app.post("/admin/api/corrections", dependencies=[Depends(admin_only)])
+@app.post("/admin/api/corrections", dependencies=[Depends(perm("case.review"))])
 def add_correction(body: CorrectionIn):
     wrong = ""
     if body.message_id:
@@ -425,7 +435,7 @@ def _case_or_404(cid):
 
 
 @app.post("/admin/api/cases/{cid}/approve")
-def case_approve(cid: int, body: Decision, staff: dict = Depends(admin_only)):
+def case_approve(cid: int, body: Decision, staff: dict = Depends(perm("case.review"))):
     c = _case_or_404(cid)
     if c["kind"] != "report":
         raise HTTPException(400, "只有举报可以执行处罚")
@@ -446,7 +456,7 @@ def case_approve(cid: int, body: Decision, staff: dict = Depends(admin_only)):
 
 
 @app.post("/admin/api/cases/{cid}/dismiss")
-def case_dismiss(cid: int, body: Decision, staff: dict = Depends(admin_only)):
+def case_dismiss(cid: int, body: Decision, staff: dict = Depends(perm("case.review"))):
     c = _case_or_404(cid)
     if c["kind"] != "report":
         raise HTTPException(400, "只有举报可以驳回")
@@ -466,7 +476,7 @@ def case_revoke(cid: int, body: Decision, staff: dict = Depends(require_admin)):
 
 
 @app.post("/admin/api/cases/{cid}/appeal")
-def case_appeal(cid: int, body: Decision, staff: dict = Depends(admin_only)):
+def case_appeal(cid: int, body: Decision, staff: dict = Depends(perm("case.review"))):
     c = _case_or_404(cid)
     if c["kind"] != "appeal":
         raise HTTPException(400, "不是申诉")
@@ -480,7 +490,7 @@ def case_appeal(cid: int, body: Decision, staff: dict = Depends(admin_only)):
 
 
 @app.post("/admin/api/cases/{cid}/rerun")
-def case_rerun(cid: int, staff: dict = Depends(admin_only)):
+def case_rerun(cid: int, staff: dict = Depends(perm("case.review"))):
     c = _case_or_404(cid)
     if c["kind"] != "report" or not rules.claim(cid, ("pending_review", "needs_evidence"), "received"):
         raise HTTPException(409, "只有待审核的举报可以重新研判")
@@ -496,7 +506,7 @@ class ReportIn(BaseModel):
     type: str = ""
 
 
-@app.post("/admin/api/reports", dependencies=[Depends(admin_only)])
+@app.post("/admin/api/reports", dependencies=[Depends(perm("case.review"))])
 def simulate_report(body: ReportIn):
     """后台模拟一条举报（测试用）。"""
     if not community.get_user(body.reporter):
@@ -514,7 +524,9 @@ def get_rules():
 @app.put("/admin/api/rules")
 def put_rules(cfg: dict, staff: dict = Depends(require_admin)):
     old = rules.load_cfg()
+    from . import sandbox
     try:
+        sandbox.new_rules_must_shadow(old.get("registry", []), cfg.get("registry", []))
         rules.save_cfg(cfg)
     except Exception as e:
         raise HTTPException(400, f"配置有误：{e}")
@@ -573,7 +585,7 @@ def _update_rule(rule_id: str, fn, actor_: str, note: str):
 
 
 @app.post("/admin/api/registry/{rule_id}/mode")
-def registry_mode(rule_id: str, body: RuleModeIn, staff: dict = Depends(require_admin)):
+def registry_mode(rule_id: str, body: RuleModeIn, staff: dict = Depends(perm("rules.edit"))):
     def fn(r):
         if body.execution_mode:
             if body.execution_mode not in ruleset.MODES:
@@ -586,7 +598,7 @@ def registry_mode(rule_id: str, body: RuleModeIn, staff: dict = Depends(require_
 
 
 @app.post("/admin/api/registry/{rule_id}/rollback")
-def registry_rollback(rule_id: str, body: RuleRollbackIn, staff: dict = Depends(require_admin)):
+def registry_rollback(rule_id: str, body: RuleRollbackIn, staff: dict = Depends(perm("rules.edit"))):
     v = next((x for x in ruleset.versions(rule_id) if x["rule_version"] == body.version), None)
     if not v:
         raise HTTPException(404, "没有这个版本")
@@ -594,11 +606,11 @@ def registry_rollback(rule_id: str, body: RuleRollbackIn, staff: dict = Depends(
 
 
 @app.post("/admin/api/sweep")
-def run_sweep(staff: dict = Depends(require_admin)):
+def run_sweep(staff: dict = Depends(perm("ops.run"))):
     return rules.sweep()
 
 
-@app.get("/admin/api/audit", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/audit", dependencies=[Depends(perm("audit.view"))])
 def audit_log(case_id: int | None = None, actor: str = ""):
     sql, args = "SELECT a.*, c.no FROM audit a LEFT JOIN cases c ON c.id=a.case_id WHERE 1=1", []
     if case_id is not None:
@@ -679,3 +691,9 @@ def eval_sample(name: str, sid: str):
             if str(s.get("id")) == sid:
                 return s
     raise HTTPException(404, "找不到这条样本")
+
+
+# ================= V0.4–V0.9 后台接口 =================
+from .admin_v1 import router as _v1_router  # noqa: E402
+
+app.include_router(_v1_router)
