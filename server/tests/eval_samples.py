@@ -247,11 +247,27 @@ REPLAY_FILE = ""
 CURRENT: dict = {}
 
 
-def split_of(sid: str) -> str:
-    """固定划分：按样本编号哈希，约 30% 作独立验证集（holdout），其余是开发集（dev）。
-    规则只能看 dev 调；holdout 只用来出最终数字。"""
+def split_of_id(sid: str) -> str:
+    """旧划分（V0.2–V1.0）：按样本编号哈希。问题：标准化后相同的文本会被分到两边（127 组泄露），只保留用于和旧报告对照。"""
     import hashlib
     return "holdout" if int(hashlib.sha1(("v02-holdout|" + str(sid)).encode()).hexdigest(), 16) % 10 < 3 else "dev"
+
+
+def sample_text(n: dict) -> str:
+    """划分用的文本：被举报人的发言（没有就用全部内容）。"""
+    acc = [it["text"] for it in n["items"] if it.get("author") == n["accused"] and it.get("text")]
+    return "\n".join(acc) or "\n".join(it["text"] for it in n["items"] if it.get("text"))
+
+
+def split_of(sid: str, text: str | None = None) -> str:
+    """V1.1 固定划分：按「标准化文本」分组哈希，约 30% 作独立验证集（holdout），同一文本（及其变体写法）永远在同一边。
+    规则只能看 dev 调；holdout 只用来出最终数字。没有文本时退回按编号。"""
+    import hashlib
+    from app import textnorm as tn
+    key = tn.squash(text or "")
+    if not key:
+        return split_of_id(sid)
+    return "holdout" if int(hashlib.sha1(("v11-holdout|" + key).encode()).hexdigest(), 16) % 10 < 3 else "dev"
 
 
 def run_one(s: dict, i: int, cm, db, rules) -> dict:
@@ -282,7 +298,7 @@ def run_one(s: dict, i: int, cm, db, rules) -> dict:
             "verified": ver.get("passed"), "issues": ver.get("issues", []), "penalty": c["final_penalty"],
             "key_hit": key_hit, "rule_ok": rule_ok, "priority": c["priority"], "decided_by": c.get("decided_by"),
             "hard_hits": [h["tier"] + ":" + h["id"] for h in pre.get("hard_hits", [])], "pre_next": pre.get("next"),
-            "self_disclosure": bool(pre.get("self_disclosure")), "split": split_of(n["id"]), "llm_called": CURRENT["llm"],
+            "self_disclosure": bool(pre.get("self_disclosure")), "split": split_of(n["id"], sample_text(n)), "split_id": split_of_id(n["id"]), "llm_called": CURRENT["llm"],
             "rule_hits": {st: {"applied": [h["id"] for h in v_.get("applied", [])], "shadow": [h["id"] for h in v_.get("shadow", [])],
                                "blocked": [h["id"] for h in v_.get("blocked", [])]} for st, v_ in (pre.get("stages") or {}).items()},
             "decided_rule": pre.get("rule", ""), "risk_level": (c.get("risk") or {}).get("risk_level", ""),

@@ -71,10 +71,17 @@ r = c.post("/admin/api/registry/L2-BLOCKLIST/mode", json={"execution_mode": "enf
 check(r.status_code == 403, "切换规则模式需要 admin")
 r = c.post("/admin/api/registry/L2-BLOCKLIST/mode", json={"execution_mode": "enforce", "note": "抽检通过"}, headers=ADMIN)
 check(r.status_code == 200 and r.json()["rule_version"] == 2, "admin 把规则切成生效，版本号 +1")
+add_post("P1096", "youhui_zhushou", "新款上架 加V：yh_daigou888 私聊领优惠券")
+k = report("lixing_d", "P1096", "广告")
+check(k["status"] == "pending_review" and "未授权" in (k["route_reason"] or ""),
+      "V1.1：规则生效但未授权自动处罚（默认）→ 确定性规则也只能转人工，不会自动处罚")
+_cf = rules.load_cfg()
+rules.save_cfg({**_cf, "auto_punish_authorized": True, "mode": "auto_light"})
 add_post("P1097", "youhui_zhushou", "新款到货 加V：yh_daigou888 私聊领优惠券")
 k = report("lixing_d", "P1097", "广告")
 check(k["status"] == "executed" and k["final_penalty"] == "remove_content" and k["verdict"]["source"] == "hard_rule",
-      "规则生效后：组合条件满足 → 轻处罚自动执行")
+      "管理员授权自动处罚后：组合条件满足 → 轻处罚自动执行")
+rules.save_cfg({**rules.load_cfg(), "auto_punish_authorized": False, "mode": _cf["mode"]})
 vs = c.get("/admin/api/registry/L2-BLOCKLIST/versions", headers=ADMIN).json()
 r = c.post("/admin/api/registry/L2-BLOCKLIST/rollback", json={"version": 1}, headers=ADMIN)
 check(r.status_code == 200 and r.json()["execution_mode"] == "shadow" and r.json()["rule_version"] == 3 and len(vs) == 2,
@@ -160,7 +167,15 @@ cfg["auto_enabled_scenes"] = {"copyright": 0.85}
 c.put("/admin/api/rules", json=cfg, headers=ADMIN)
 rules.process_async = lambda cid: rules.process(cid)  # 测试里同步执行
 c.post(f"/admin/api/cases/{k['id']}/rerun", headers=ADMIN)
-check(rules.get_case(k["id"])["status"] == "executed", "填入评测阈值后，该场景轻度处罚自动执行")
+check(rules.get_case(k["id"])["status"] == "pending_review" and "未授权" in rules.get_case(k["id"])["route_reason"],
+      "V1.1：场景已开放但没有打开自动处罚授权 → 研判自动执行路径同样转人工")
+cfg["auto_punish_authorized"] = True
+check(c.put("/admin/api/rules", json=cfg, headers=REVIEWER).status_code == 403, "审核员不能打开自动处罚授权")
+c.put("/admin/api/rules", json=cfg, headers=ADMIN)
+c.post(f"/admin/api/cases/{k['id']}/rerun", headers=ADMIN)
+check(rules.get_case(k["id"])["status"] == "executed", "管理员授权 + 填入评测阈值后，该场景轻度处罚自动执行")
+cfg["auto_punish_authorized"] = False
+c.put("/admin/api/rules", json=cfg, headers=ADMIN)
 
 print("— ⑤ 撤回后重算处罚 —")
 VERDICTS["M3001"] = {"decision": "violation", "rule_id": "R-HARASS", "confidence": 0.95, "summary": "", "reasoning": "",

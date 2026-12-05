@@ -34,7 +34,7 @@
 
 | 方法 | 路径 | 权限 |
 |---|---|---|
-| GET/PUT | `/rules` | 写：rules.edit（新增规则强制影子） |
+| GET/PUT | `/rules` | 写：管理员（新增规则强制影子；`auto_punish_authorized` 也在这里改，写审计） |
 | GET | `/registry` `/registry/{rule_id}/versions` | 只读 |
 | POST | `/registry/{rule_id}/mode` `/rollback` | rules.edit |
 | POST | `/registry/sandbox` | rules.sandbox，body `{rule, limit, compare_with}`，不写数据 |
@@ -50,7 +50,9 @@
 | 方法 | 路径 | 权限 |
 |---|---|---|
 | GET | `/vectors` `/vectors/{kb}` `/vectors-search?q=&mode=hybrid|bm25|vector` | 只读 |
-| POST | `/vectors`；`/vectors/item/{id}/status`；`/vectors-policy-reload` | kb.edit |
+| POST | `/vectors`；`/vectors/item/{id}/status`；`/vectors-policy-reload` | kb.edit；手动入库来源记为 human_labeled |
+| POST | `/vectors-reindex` | kb.edit；换向量化器后重算向量（V1.1） |
+| GET | `/ml-backends` | 已安装的可选库版本和当前向量化器（V1.1） |
 | GET | `/models` `/models-inferences` `/anomalies` | 只读 |
 | POST | `/models/{name}/status` `/models/{name}/rollback` | model.manage；synthetic_only 版本不能转 active |
 | GET | `/routing/{cid}` | 融合矩阵影子路径与理由 |

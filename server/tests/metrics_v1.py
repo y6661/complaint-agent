@@ -71,7 +71,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("runs", nargs="+")
     ap.add_argument("--out", default="")
+    ap.add_argument("--samples", default="data/samples/samples.jsonl", help="用样本文本做按文本分组的 holdout 划分")
     a = ap.parse_args()
+    from tests.eval_samples import normalize, sample_text, split_of
+    text_split = {}
+    if Path(a.samples).exists():
+        for i, line in enumerate(l for l in Path(a.samples).read_text(encoding="utf-8").splitlines() if l.strip()):
+            n = normalize(json.loads(line), i)
+            text_split[str(n["id"])] = split_of(n["id"], sample_text(n))
     runs = {}
     for spec in a.runs:
         nm, p = spec.split("=", 1)
@@ -82,9 +89,9 @@ def main():
     for part in ("all", "holdout"):
         sub = {}
         for nm, rows in runs.items():
-            rs = [r for r in rows if part == "all" or id_split(r["id"]) == part]
+            rs = [r for r in rows if part == "all" or text_split.get(str(r["id"]), r.get("split") or id_split(r["id"])) == part]
             sub[nm] = (metrics.funnel(rs), metrics.quality(rs))
-        L += [f"## {'全部' if part == 'all' else '独立验证集（按 id 划分，约 30%）'}", ""] + table(sub) + [""]
+        L += [f"## {'全部' if part == 'all' else '独立验证集（按标准化文本分组划分，约 30%；同一文本不跨划分）'}", ""] + table(sub) + [""]
     last = list(runs)[-1]
     fu = metrics.funnel(runs[last])
     L += [f"## 「{last}」初始分流（每案只计一次）", "", "| 去向 | 数量 |", "|---|---:|"]

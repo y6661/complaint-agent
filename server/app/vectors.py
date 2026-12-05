@@ -25,8 +25,9 @@ import os
 import re
 import threading
 from collections import Counter
+from pathlib import Path
 
-from . import db
+from . import config, db
 from . import textnorm as tn
 from .kb import tokens
 
@@ -36,7 +37,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS vec_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kb TEXT, ref TEXT DEFAULT '', text TEXT, label TEXT DEFAULT '', scene TEXT DEFAULT '', rule_id TEXT DEFAULT '',
-  data_source TEXT DEFAULT 'real', source_case INTEGER, added_by TEXT DEFAULT '', status TEXT DEFAULT 'active',
+  data_source TEXT DEFAULT '', source_case INTEGER, added_by TEXT DEFAULT '', status TEXT DEFAULT 'active',
   created_at TEXT, expires_at TEXT DEFAULT '', embedder TEXT, vector BLOB, meta TEXT DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_vec_kb ON vec_items(kb, status);
@@ -44,6 +45,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_vec_ref ON vec_items(kb, ref);
 """
 with db._lock:
     db._db.executescript(SCHEMA)
+    db._db.commit()
+    # V1.1：旧版本默认写的 data_source=real 含义不清，按出处改成明确来源（政策文档 / 人工定案）；其余保持原值，不进线上信号
+    db._db.execute("UPDATE vec_items SET data_source='policy_doc' WHERE data_source='real' AND kb='policy'")
+    db._db.execute("UPDATE vec_items SET data_source='staff_decided' WHERE data_source='real' AND source_case IS NOT NULL AND added_by LIKE 'staff:%'")
     db._db.commit()
 
 # ---------------- PII 脱敏 ----------------
@@ -88,13 +93,23 @@ class HashEmbedder:
 
 
 class STEmbedder:  # pragma: no cover - 需要可选依赖和本地模型
+    """句向量（V1.1）：sentence-transformers 本地模型，例如 EMBEDDER=st:models/bge-small-zh-v1.5。
+    相对路径按 server/data 解析；只读本地目录，不联网下载。入库前先脱敏，与哈希向量一致。"""
+
     def __init__(self, path: str):
         from sentence_transformers import SentenceTransformer
-        self.model = SentenceTransformer(path)
-        self.name = "st:" + os.path.basename(path.rstrip("/\\"))
+        p = Path(path)
+        if not p.is_absolute():
+            p = config.SERVER_DIR / "data" / p
+        self.model = SentenceTransformer(str(p), device="cpu", local_files_only=True)
+        self.name = "st:" + p.name
+        self.dim = self.model.get_sentence_embedding_dimension()
 
     def embed(self, text: str) -> list[float]:
         return [float(x) for x in self.model.encode([text], normalize_embeddings=True)[0]]
+
+    def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return [[float(x) for x in v] for v in self.model.encode(texts, normalize_embeddings=True, batch_size=64)]
 
 
 _emb = None
@@ -107,7 +122,8 @@ def embedder():
         if spec.startswith("st:"):
             try:
                 _emb = STEmbedder(spec[3:])
-            except Exception:  # 没装依赖或没有模型：退回哈希向量，不中断服务
+            except Exception as e:  # 没装依赖或没有模型：退回哈希向量，不中断服务
+                print(f"[vectors] 句向量模型加载失败，退回哈希向量：{e}")
                 _emb = HashEmbedder()
         else:
             _emb = HashEmbedder()
@@ -129,10 +145,17 @@ def cos(a: list[float], b: list[float]) -> float:
 
 
 # ---------------- 写入 ----------------
-def add(kb: str, text: str, ref: str = "", label: str = "", scene: str = "", rule_id: str = "", data_source: str = "real",
+# V1.1：数据来源必须显式给出，不再默认 real。只有 TRUSTED_SOURCES 进入线上路由信号；合成/模型推断只用于评测和展示
+DATA_SOURCES = ("staff_decided", "human_labeled", "policy_doc", "imported", "synthetic", "model_inferred")
+TRUSTED_SOURCES = ("staff_decided", "human_labeled", "policy_doc")
+
+
+def add(kb: str, text: str, ref: str = "", label: str = "", scene: str = "", rule_id: str = "", data_source: str = "",
         source_case: int | None = None, added_by: str = "system", expires_at: str = "", meta: dict | None = None) -> int:
     if kb not in KBS:
         raise ValueError(f"kb 只能是 {'/'.join(KBS)}")
+    if data_source not in DATA_SOURCES:
+        raise ValueError(f"data_source 必须显式指定，且只能是 {'/'.join(DATA_SOURCES)}")
     if data_source == "model_inferred" and kb in ("violation", "normal"):
         raise ValueError("模型推断的结论不能进违规/正常案例库")
     t = mask_pii(text)[:4000]
@@ -143,7 +166,7 @@ def add(kb: str, text: str, ref: str = "", label: str = "", scene: str = "", rul
     db.x("""INSERT INTO vec_items(kb,ref,text,label,scene,rule_id,data_source,source_case,added_by,status,created_at,expires_at,embedder,vector,meta)
             VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?,?,?)
             ON CONFLICT(kb, ref) DO UPDATE SET text=excluded.text, label=excluded.label, scene=excluded.scene, rule_id=excluded.rule_id,
-            status='active', vector=excluded.vector, embedder=excluded.embedder, meta=excluded.meta""",
+            data_source=excluded.data_source, source_case=excluded.source_case, added_by=excluded.added_by, status='active', vector=excluded.vector, embedder=excluded.embedder, meta=excluded.meta""",
          (kb, ref, t, label, scene, rule_id, data_source, source_case, added_by, db.now(), expires_at, e.name, _pack(e.embed(t)),
           json.dumps(meta or {}, ensure_ascii=False)))
     _cache.clear()
@@ -168,7 +191,11 @@ def ingest_case(case_id: int, actor: str = "system") -> list[str]:
         return []
     staff = (c["decided_by"] or "").startswith("staff:")
     out = []
-    src = c.get("data_source") or "real"
+    # 来源：合成/评测案件标 synthetic；真实案件由人工定案 → staff_decided；有双人标注定稿时以定稿标签为准 → human_labeled
+    synthetic = (c.get("data_source") or "real") == "synthetic"
+    src = "synthetic" if synthetic else "staff_decided"
+    if not staff:
+        return []  # 只有人工定案（含申诉人工复核）才入库，系统自动结论不入库
     if c["kind"] == "appeal" and c["status"] in ("revoked", "upheld"):
         add("appeal", text + "\n申诉：" + (c["reason"] or ""), ref=f"case-{c['id']}",
             label="no_violation" if c["status"] == "revoked" else "violation", scene=c["scenario"] or "", data_source=src,
@@ -179,9 +206,10 @@ def ingest_case(case_id: int, actor: str = "system") -> list[str]:
                 source_case=c["parent_case"], added_by=actor, meta={"why": "申诉改判"})
             out.append("hard")
         return out
-    if not staff:
-        return []
     lab = "violation" if c["status"] in ("executed", "upheld") else ("no_violation" if c["status"] == "dismissed" else "")
+    st = labels.state(c["id"])
+    if st["final"] in ("violation", "no_violation"):
+        lab, src = st["final"], ("synthetic" if synthetic else "human_labeled")
     if not lab:
         return []
     add("violation" if lab == "violation" else "normal", text, ref=f"case-{c['id']}", label=lab, scene=c["scenario"] or "",
@@ -201,7 +229,7 @@ def ingest_policy(knowledge_dir) -> int:
         for sec in re.split(r"\n(?=## )", p.read_text(encoding="utf-8")):
             title = sec.splitlines()[0].lstrip("# ").strip() if sec.strip() else ""
             if tn.squash(sec):
-                add("policy", sec, ref=f"{p.name}#{title}", data_source="real", added_by="system", meta={"file": p.name, "title": title})
+                add("policy", sec, ref=f"{p.name}#{title}", data_source="policy_doc", added_by="system", meta={"file": p.name, "title": title})
                 n += 1
     return n
 
@@ -230,6 +258,18 @@ def _load(kb: str, now: str) -> dict:
         return idx
 
 
+def reindex(kb: str | None = None) -> dict:
+    """换了向量化器后，把向量不是当前向量化器算的条目重新计算（文本已是脱敏后的）。"""
+    e = embedder()
+    rows = db.q("SELECT id, text FROM vec_items WHERE embedder != ?" + (" AND kb=?" if kb else ""), (e.name, kb) if kb else (e.name,))
+    many = getattr(e, "embed_many", None)
+    vecs = many([r["text"] for r in rows]) if many and rows else [e.embed(r["text"]) for r in rows]
+    for r, v in zip(rows, vecs):
+        db.x("UPDATE vec_items SET vector=?, embedder=? WHERE id=?", (_pack(v), e.name, r["id"]))
+    _cache.clear()
+    return {"embedder": e.name, "reindexed": len(rows)}
+
+
 def _bm25(idx: dict, q: list[str], k1: float = 1.5, b: float = 0.75) -> list[float]:
     N = len(idx["rows"])
     out = []
@@ -244,7 +284,7 @@ def _bm25(idx: dict, q: list[str], k1: float = 1.5, b: float = 0.75) -> list[flo
 
 
 def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "", label: str = "",
-           exclude_case: int | None = None, now: str | None = None) -> list[dict]:
+           exclude_case: int | None = None, now: str | None = None, sources: tuple | None = None) -> list[dict]:
     """mode: bm25 | vector | hybrid。返回 [{kb, id, ref, text, label, scene, score, bm25, cosine, source_case, data_source}]"""
     now = now or db.now()
     qv = embedder().embed(mask_pii(query))
@@ -259,6 +299,8 @@ def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "
             if label and r["label"] != label:
                 continue
             if exclude_case and r["source_case"] == exclude_case:
+                continue
+            if sources is not None and r["data_source"] not in sources:
                 continue
             c = cos(qv, r["vec"]) if (mode != "bm25" and r["vec"] is not None) else 0.0
             cands.append({"kb": kb, "id": r["id"], "ref": r["ref"], "text": r["text"][:300], "label": r["label"], "scene": r["scene"],
@@ -288,8 +330,10 @@ def signals(text: str, scene: str = "", exclude_case: int | None = None) -> dict
     """给决策矩阵的检索信号：与违规库/正常库的最高相似度，以及前 3 条相似案例（带出处）。"""
     if not tn.squash(text):
         return {"vec_violation_sim": 0.0, "vec_normal_sim": 0.0, "vec_top": []}
-    v = search(text, ("violation",), 3, "vector", scene=scene, exclude_case=exclude_case)
-    n = search(text, ("normal",), 3, "vector", scene=scene, exclude_case=exclude_case)
+    # 线上信号只用可信来源（人工定案/人工标注/政策文档）；合成和模型推断的条目不参与路由
+    srcs = None if os.getenv("VEC_SIGNALS_ALLOW_UNTRUSTED") == "1" else TRUSTED_SOURCES
+    v = search(text, ("violation",), 3, "vector", scene=scene, exclude_case=exclude_case, sources=srcs)
+    n = search(text, ("normal",), 3, "vector", scene=scene, exclude_case=exclude_case, sources=srcs)
     top = sorted(v + n, key=lambda c: -c["cosine"])[:3]
     return {"vec_violation_sim": v[0]["cosine"] if v else 0.0, "vec_normal_sim": n[0]["cosine"] if n else 0.0,
             "vec_top": [{"kb": c["kb"], "label": c["label"], "cosine": c["cosine"], "source_case": c["source_case"]} for c in top]}

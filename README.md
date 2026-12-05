@@ -191,6 +191,7 @@ cd server
 - 架构：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)　评估：[docs/EVALUATION.md](docs/EVALUATION.md)　已知问题：[docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md)
 - 接口：[docs/API.md](docs/API.md)　后台手册：[docs/ADMIN_MANUAL.md](docs/ADMIN_MANUAL.md)　规则/模型迭代：[docs/ITERATION.md](docs/ITERATION.md)
 - 安全：[docs/SECURITY.md](docs/SECURITY.md)　决策：[docs/DECISIONS.md](docs/DECISIONS.md)　成本性能：[docs/COST_PERF.md](docs/COST_PERF.md)
+- 模型评测（V1.1 新旧对照）：[docs/MODEL_EVAL.md](docs/MODEL_EVAL.md)　依赖清单：[docs/DEPENDENCIES.md](docs/DEPENDENCIES.md)　可选 ML 依赖：`server/requirements-ml.txt`
 - 上线清单：[docs/PROD_CHECKLIST.md](docs/PROD_CHECKLIST.md)　路线图：[docs/ROADMAP.md](docs/ROADMAP.md)　更新日志：[CHANGELOG.md](CHANGELOG.md)
 - 一键运行（Windows）：`start.bat` 正式后台、`demo.bat` 无 Key 演示、`eval.bat` 评测、`test.bat` 全部测试。
 

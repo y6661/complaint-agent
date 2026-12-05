@@ -52,6 +52,8 @@ with db._lock:
     db._db.commit()
 
 JSON_COLS = ("scenes", "variants")
+# 关键字段：改了必须重新审核（另一个人）。evidence / confidence 只是说明，可以直接改
+KEY_FIELDS = ("value", "list", "category", "scenes", "variants", "exclude_context", "expires_at")
 
 
 def norm_value(typ: str, v: str) -> str:
@@ -137,8 +139,8 @@ def update(aid: int, changes: dict, actor: str, note: str = "") -> dict:
     allowed = ("value", "list", "category", "scenes", "variants", "exclude_context", "evidence", "confidence", "expires_at")
     new = {**a, **{k: v for k, v in changes.items() if k in allowed}}
     _validate(new)
-    # 内容变了就要重新审核（LLM 来源或改了值/名单）
-    need_review = a["status"] == "approved" and any(k in changes and changes[k] != a[k] for k in ("value", "list", "variants", "exclude_context"))
+    # V1.1：任何影响「匹配什么、算什么风险、在哪生效、生效多久」的字段改动都要重新审核
+    need_review = a["status"] == "approved" and any(k in changes and changes[k] != a[k] for k in KEY_FIELDS)
     db.x("""UPDATE risk_assets SET value=?,norm_value=?,list=?,category=?,scenes=?,variants=?,exclude_context=?,evidence=?,confidence=?,
             expires_at=?,version=version+1,updated_at=?,status=? WHERE id=?""",
          (new["value"], norm_value(new["type"], new["value"]), new["list"], new["category"], json.dumps(new["scenes"], ensure_ascii=False),
@@ -156,6 +158,10 @@ def review(aid: int, approve: bool, actor: str, note: str = "") -> dict:
         raise ValueError("只有待审核的资产可以审核")
     if a["created_by"] == actor and a["source"] == "llm":
         raise ValueError("LLM 建议需要另一位人工审核")
+    # V1.1：审核人不能是创建人，也不能是最近一次修改的人（数据层强制，接口之外也绕不过去）
+    last = history(aid)
+    if actor == a["created_by"] or (last and last[0]["actor"] == actor):  # history 按时间倒序
+        raise ValueError("不能审核自己创建或最近修改的资产")
     db.x("UPDATE risk_assets SET status=?, reviewed_by=?, updated_at=? WHERE id=?",
          ("approved" if approve else "rejected", actor, db.now(), aid))
     _history(aid, actor, ("通过" if approve else "驳回") + (f"：{note}" if note else ""))

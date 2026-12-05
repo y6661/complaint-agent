@@ -6,6 +6,8 @@ LLM 没有执行权：它的结论只是 verdict，能不能执行由这里和 r
 gate 不放宽任何已有限制，只会多拦：
 - 复核清单里任何阻断级（block）项失败 → 拦截
 - 全局急停 auto_actions_paused → 拦截所有自动动作
+- 自动处罚授权（V1.1）：auto_punish_authorized 必须为 true（默认 false，只有管理员能改），且 mode 不是 human_confirm_all。
+  这一条在闸门里检查，所以确定性规则、研判自动执行、融合辅助等所有自动处罚路径都受约束，不依赖各路径自己判断 mode。
 - 自动处罚：重处罚一律拦截；同一被举报人 24 小时内自动处罚次数超过上限 → 拦截（防止规则失控连环处罚）
 - 自动驳回：初筛有生效的高风险信号、内容仍处于临时保护、疑似注入 → 拦截
 """
@@ -28,6 +30,12 @@ def gate(case: dict, verdict: dict, ver: dict, action: str, penalty: str | None 
     risk = case.get("risk") or (case.get("prescreen") or {}).get("risk") or {}
     high = [m for m in risk.get("matched_rules", []) if m.get("mode") == "enforce" and m.get("level") == "high"]
     if action == "execute":
+        checks["punish_authorized"] = cfg.get("auto_punish_authorized") is True
+        if not checks["punish_authorized"]:
+            reasons.append("自动处罚未授权（auto_punish_authorized=false），处罚一律人工确认")
+        checks["mode_allows"] = cfg.get("mode") != "human_confirm_all"
+        if not checks["mode_allows"]:
+            reasons.append("当前模式 human_confirm_all：所有处罚人工确认")
         heavy = penalty in cfg.get("heavy_penalties", [])
         checks["light_penalty"] = not heavy
         if heavy:

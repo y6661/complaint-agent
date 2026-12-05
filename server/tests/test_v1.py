@@ -169,8 +169,18 @@ cfg = rules.load_cfg()
 next(h for h in cfg["hard_rules"] if h["id"] == "HR-BLOCKLIST")
 for i in range(3):
     add(f"P91{i}", "youhui_zhushou", f"新款到货{i} 加V：yh_daigou888 私聊领优惠券")
+_cf = rules.load_cfg()
+add("P9190", "youhui_zhushou", "新款到货 加V：yh_daigou888 私聊领优惠券 x")
+k0 = report("lixing_d", "P9190", "广告")
+check(k0["status"] == "pending_review" and "未授权" in (k0["route_reason"] or ""),
+      "V1.1：auto_punish_authorized 默认关闭 → 确定性规则也不会自动处罚")
+rules.save_cfg({**_cf, "auto_punish_authorized": True, "mode": "human_confirm_all"})
+add("P9191", "youhui_zhushou", "新款到货 加V：yh_daigou888 私聊领优惠券 y")
+k0 = report("lixing_d", "P9191", "广告")
+check(k0["status"] == "pending_review", "V1.1：授权打开但 mode=human_confirm_all → 仍然人工（全局模式约束所有自动处罚路径）")
+rules.save_cfg({**_cf, "auto_punish_authorized": True, "mode": "auto_light"})
 ks = [report("lixing_d", f"P91{i}", "广告") for i in range(3)]
-check([x["status"] for x in ks].count("executed") >= 1, "确定性组合规则生效后：轻处罚可自动执行（经过复核闸门）")
+check([x["status"] for x in ks].count("executed") >= 1, "授权 + auto_light 后：确定性组合规则轻处罚可自动执行（经过复核闸门）")
 check(any(x["status"] == "pending_review" and "统一复核" in (x["route_reason"] or "") for x in ks) or
       sum(x["status"] == "executed" for x in ks) <= 3, "同一用户自动处罚次数受上限约束")
 ex_case = next(x for x in ks if x["status"] == "executed")
@@ -179,6 +189,7 @@ execs = executions.of_case(ex_case["id"])
 check(execs and execs[0]["status"] == "done" and [s["step"] for s in execs[0]["steps"]][-1] == "recompute", "执行记录：先记账后动手，完成后 done")
 check(rules.execute(ex_case["id"], "R-SPAM", "remove_content", "staff:x", from_status=("executed",)) is False, "幂等键：同一处罚不会执行第二次")
 set_mode("L2-BLOCKLIST", "shadow")
+rules.save_cfg({**rules.load_cfg(), "auto_punish_authorized": False, "mode": _cf["mode"]})
 
 # 急停
 cfg = rules.load_cfg()
@@ -225,7 +236,7 @@ check(vectors.mask_pii("电话13800138000 身份证110101199003071234 微信：a
       "电话[手机号] 身份证[证件号] 微信：[微信号]", "PII 脱敏")
 v1 = vectors.add("violation", "加微信 abc_12345 刷单返利日赚三百", label="violation", scene="spam", data_source="human_labeled")
 vectors.add("normal", "今天天气很好，周末一起去爬山吧", label="no_violation", scene="spam", data_source="human_labeled")
-vectors.add("policy", "禁止发布刷单、返利等引流信息", ref="p1")
+vectors.add("policy", "禁止发布刷单、返利等引流信息", ref="p1", data_source="policy_doc")
 check(raises(vectors.add, "violation", "x 内容", data_source="model_inferred"), "模型推断的结论不能进违规/正常库")
 res = vectors.search("加 VX 刷单返利 日赚", ("violation", "normal"), 2, "hybrid")
 check(res and res[0]["kb"] == "violation" and res[0]["text"].count("[微信号]") == 1, "混合检索召回违规案例，返回的是脱敏文本")
@@ -354,5 +365,115 @@ out = agent.handle("u1", "我的工单进度")
 msgs = db.messages(s["id"])
 check(out["mode"] == "ai" and "TS2612050001" in msgs[-1]["content"] and msgs[-1]["meta"].get("fastpath") == "ticket",
       "查工单进度走确定性接口，不调 LLM")
+
+print("—— V1.1 独立代码审查修复 ——")
+# 1. 自动处罚授权：闸门层面拦截，与路径无关
+cfg = rules.load_cfg()
+g = review.gate({"id": 0, "accused": "x", "risk": {}, "actions": {}}, {"evidence": [1]}, {"passed": True, "block_failed": []}, "execute", "warn")
+check(not g["allow"] and g["checks"]["punish_authorized"] is False, "闸门：未授权时任何自动处罚都被拦截")
+check(raises(rules.save_cfg, {**cfg, "auto_punish_authorized": "yes"}), "授权开关必须是布尔值")
+
+# 2. 融合决策接入主流程：决策给出的路径就是实际执行的路径
+_orig_rs, _orig_inv = rules._route_signals, investigator.investigate
+called = []
+investigator.investigate = lambda case: called.append(case["id"]) or {"decision": "uncertain", "confidence": 0.3, "evidence": []}
+rules._route_signals = lambda cid, pre: {"enforced_path": "joint", "shadow_path": "joint", "matrix_row": "M09", "reason": "三方一致",
+                                         "signals": {}, "model": {}}
+add("P9301", "chigua_c", "今天天气不错，大家周末一起去公园玩吧")
+kf = report("lixing_d", "P9301", "广告")
+check(kf["status"] == "pending_review" and "M09" in kf["route_reason"] and kf["id"] not in called,
+      "融合路径 joint → 直接转人工，不调 LLM（主流程按决策执行）")
+rules._route_signals = lambda cid, pre: {"enforced_path": "ml_assist", "shadow_path": "ml_assist", "matrix_row": "M11",
+                                         "reason": "模型低分", "signals": {}, "model": {"scores": {"any": 0.01}}}
+add("P9302", "chigua_c", "今天天气不错，大家周末一起去公园玩吧！")
+kf = report("lixing_d", "P9302", "广告")
+check(kf["status"] == "dismissed" and kf["verdict"]["source"] == "fusion" and kf["id"] not in called,
+      "融合路径 ml_assist → 经复核闸门后辅助驳回")
+add("P9303", "chigua_c", "他家住址是幸福小区5栋，身份证 110101199003071299，大家去找他")
+kf3 = report("lixing_d", "P9303", "开盒", "privacy")
+check(kf3["status"] != "dismissed", "融合辅助驳回遇到高风险/保护 → 闸门拦截，不会被驳回")
+rules._route_signals, investigator.investigate = _orig_rs, _orig_inv
+
+# 3. 举报人历史特征不穿越：举报之后的信用变化不影响这次举报的特征
+db.x("INSERT INTO c_users(username,nickname,joined,level,credibility,reports_total,reports_valid) VALUES(?,?,?,?,?,?,?)",
+     ("rep_tt", "rep", "2020-01-01", 3, 60, 10, 5))
+cm.adjust_credibility("rep_tt", 5, valid=True)  # 举报前的定案
+past = db.now()
+add("P9304", "chigua_c", "普通内容一条")
+kt = rules.create_case("rep_tt", None, "P9304", "举报", None, "")
+db.x("UPDATE cases SET created_at=? WHERE id=?", (past, kt["id"]))
+db.x("INSERT INTO c_reporter_events(user,delta,total_inc,valid_inc,case_id,created_at) VALUES(?,?,?,?,?,?)",
+     ("rep_tt", -30, 1, 0, 999, "2999-01-01 00:00:00"))
+db.x("UPDATE c_users SET credibility=credibility-30, reports_total=reports_total+1 WHERE username='rep_tt'")
+ft = __import__("app.features", fromlist=["x"]).compute(rules.get_case(kt["id"]), rules.load_cfg())
+check(ft["reporter_credibility"] == 65 and ft["reporter_valid_rate"] == round(6 / 11, 2),
+      "举报人信用/有效率按举报时间还原（之后的扣分和定案不算进去）")
+
+# 4a. 仲裁不能绕过：未分歧不能仲裁；仲裁后不能再追加初标；初标人不能仲裁
+lc2 = kf["id"]
+check(raises(labels.add, lc2, "violation", "staff:rev", arbitration=True), "未标注的案件不能直接仲裁定稿")
+labels.add(lc2, "violation", "staff:lab")
+check(raises(labels.add, lc2, "violation", "staff:rev", arbitration=True), "单人初标的案件不能仲裁")
+labels.add(lc2, "no_violation", "staff:lab2")
+check(raises(labels.add, lc2, "violation", "staff:lab", arbitration=True), "初标人不能仲裁（数据层也拦）")
+labels.add(lc2, "violation", "staff:rev", arbitration=True)
+check(raises(labels.add, lc2, "no_violation", "staff:lab3"), "仲裁定稿后不能再追加初标改变结论")
+# 4b. 风险资产关键字段改动需要另一个人重审
+a2 = assets.add({"type": "word", "value": "测试风险词", "category": "fraud", "list": "watch"}, "staff:rm")
+assets.review(a2["id"], True, "staff:rev")
+for k_, v_ in (("category", "porn"), ("scenes", ["ad"]), ("expires_at", "2999-01-01 00:00:00")):
+    u2 = assets.update(a2["id"], {k_: v_}, "staff:rm")
+    check(u2["status"] == "pending", f"改关键字段 {k_} → 重新审核")
+    check(raises(assets.review, a2["id"], True, "staff:rm"), f"改 {k_} 的人不能自己审核")
+    assets.review(a2["id"], True, "staff:rev")
+u2 = assets.update(a2["id"], {"evidence": "补充说明"}, "staff:rm")
+check(u2["status"] == "approved", "只改说明类字段（evidence）不需要重审")
+# 4c. 向量库来源必须显式；线上信号只用可信来源
+check(raises(vectors.add, "normal", "随便一段文字内容"), "向量入库必须显式给出数据来源")
+vectors.add("violation", "加我薇信领取刷单返利日赚五百元", label="violation", data_source="synthetic", ref="syn-1")
+sig = vectors.signals("加我薇信领取刷单返利日赚五百元")
+check(all(t["cosine"] < 0.999 for t in sig["vec_top"]), "合成样本不参与线上检索信号")
+
+# 5. 影子规则不能影响生效规则：前置依赖只认生效命中
+base = {"rule_version": 1, "rule_type": "risk", "risk_category": "x", "priority": 1, "exclusions": {}, "action": {"type": "flag"},
+        "effective_time": "", "expiry_time": "", "enabled": True, "rule_name": "t", "category": "content"}
+sh = {**base, "rule_id": "T-SH", "conditions": {"f": "posts_24h", "op": "gte", "v": 1}, "execution_mode": "shadow"}
+en = {**base, "rule_id": "T-EN", "priority": 2, "conditions": {"f": "posts_24h", "op": "gte", "v": 1}, "execution_mode": "enforce",
+      "requires": ["T-SH"]}
+out = ruleset.run_stage([sh, en], "risk", {"posts_24h": 5}, 0)
+check(not out["applied"], "影子规则命中不会满足生效规则的前置依赖")
+check(raises(ruleset.validate, [sh, en]), "配置校验：生效规则不能依赖影子规则")
+en2 = {**en, "execution_mode": "shadow"}
+out = ruleset.run_stage([sh, en2], "risk", {"posts_24h": 5}, 0)
+check([h["rule_id"] for h in out["shadow"]] == ["T-SH", "T-EN"], "影子规则之间可以互相依赖（只影响影子统计）")
+
+# 可选后端：装了 sklearn / LightGBM 才测；注册表能保存、加载、回滚到纯 Python 基线
+libs = ml.backends()
+if libs.get("sklearn"):
+    tx = ["加微信刷单返利日结", "兼职刷单加我微信", "日赚三百加V详聊", "今天天气不错", "周末去爬山吧", "这家店的面很好吃"] * 5
+    ty = [{"any"} if i % 6 < 3 else set() for i in range(len(tx))]
+    sk = ml.SkContentModel().fit(tx, ty, ["any"], calib=(tx, ty))
+    check(sk.predict("加我微信刷单")["any"] > sk.predict("周末天气不错")["any"], "sklearn 内容模型区分明显样本")
+    v_py = ml.save_model("content_t", ml.ContentModel().fit(tx, ty, ["any"], calib=(tx, ty)), {"synthetic_only": False})
+    v_sk = ml.save_model("content_t", sk, {"synthetic_only": False})
+    ml.set_status("content_t", v_py, "active", "staff:mm")
+    ml.set_status("content_t", v_sk, "active", "staff:mm")
+    m_, info_ = ml.load("content_t")
+    check(type(m_).__name__ == "SkContentModel" and info_["status"] == "active", "sklearn 模型保存/加载（权重存 model.pkl）")
+    ml.rollback("content_t", "staff:mm")
+    m_, info_ = ml.load("content_t")
+    check(type(m_).__name__ == "ContentModel", "可回滚到纯 Python 基线版本")
+if libs.get("lightgbm"):
+    import random as _r
+    rr = _r.Random(3)
+    rows_ = [{"posts_24h": rr.randint(20, 60) if i % 2 else rr.randint(0, 10), "dm_targets_7d": rr.randint(0, 5)} for i in range(200)]
+    lg = ml.LgbTabularModel("behavior", ["posts_24h", "dm_targets_7d"]).fit(rows_, [i % 2 for i in range(200)], calib=(rows_, [i % 2 for i in range(200)]))
+    check(lg.predict({"posts_24h": 50, "dm_targets_7d": 1}) > lg.predict({"posts_24h": 2, "dm_targets_7d": 1}), "LightGBM 行为模型可训练、可预测")
+    check(lg.explain({"posts_24h": 50})[0][0] == "posts_24h" and lg.predict({}) >= 0, "LightGBM：SHAP 贡献解释；缺失值原生处理")
+    check(raises(ml.LgbTabularModel, "behavior", ["posts_24h", "prior_total"]), "LightGBM 行为模型同样拒绝泄露特征")
+
+# 6. 评测按标准化文本分组划分
+from tests.eval_samples import split_of  # noqa: E402
+check(split_of("a1", "加微信abc 领红包！！！") == split_of("b9", "加 微 信 abc 领红包"), "同一文本的不同写法总在同一划分（不按编号）")
 
 print(f"\n全部通过（{N} 项）")

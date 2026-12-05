@@ -42,6 +42,15 @@ def add(case_id: int, label: str, labeler: str, scene: str = "", rule_id: str = 
         raise ValueError("模型推断不能作为仲裁结论")
     if not arbitration and db.one("SELECT id FROM labels WHERE case_id=? AND labeler=? AND round='first'", (case_id, labeler)):
         raise ValueError("同一标注员对同一案件只能初标一次（双人复核需要两个人）")
+    # V1.1 防仲裁绕过：校验放在数据层，任何入口（接口、脚本）都绕不过去
+    st = state(case_id)
+    if arbitration:
+        if st["status"] != "disputed":
+            raise ValueError(f"只有两名标注员意见不一致的案件才能仲裁（当前：{st['status']}）")
+        if any(r["labeler"] == labeler and r["round"] == "first" for r in st["labels"]):
+            raise ValueError("参与过初标的人不能仲裁同一案件")
+    elif st["status"] == "arbitrated":
+        raise ValueError("案件已仲裁定稿，不能再追加初标")
     db.x("INSERT INTO labels(case_id,label,scene,rule_id,data_source,labeler,round,note,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
          (case_id, label, scene, rule_id, data_source, labeler, "arbitration" if arbitration else "first", note, db.now()))
     return state(case_id)

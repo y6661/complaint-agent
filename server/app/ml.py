@@ -279,6 +279,174 @@ class TabularModel:
         return m
 
 
+# ---------------- 可选后端：scikit-learn / LightGBM（V1.1，装了 requirements-ml.txt 才可用） ----------------
+def backends() -> dict:
+    """已安装的可选库版本（读包元数据，不导入，避免为了查版本把 torch 加载进内存）。"""
+    from importlib import metadata
+    out = {}
+    for mod, dist in (("sklearn", "scikit-learn"), ("lightgbm", "lightgbm"), ("sentence_transformers", "sentence-transformers"),
+                      ("torch", "torch")):
+        try:
+            out[mod] = metadata.version(dist)
+        except metadata.PackageNotFoundError:
+            out[mod] = None
+    return out
+
+
+class _Platt:
+    """在校准集上把原始分数映射成概率（sigmoid 校准）。"""
+
+    def __init__(self):
+        self.a, self.b = 1.0, 0.0
+
+    def fit(self, raw, y):
+        from sklearn.linear_model import LogisticRegression
+        if len(set(y)) < 2:
+            return self
+        lr = LogisticRegression(C=1e4).fit([[r] for r in raw], y)
+        self.a, self.b = float(lr.coef_[0][0]), float(lr.intercept_[0])
+        return self
+
+    def __call__(self, r: float) -> float:
+        return _sig(self.a * r + self.b)
+
+
+class SkContentModel:
+    """内容模型 sklearn 版：字符 1-3 gram TF-IDF（标准化文本）+ 每个头一个类别加权的逻辑回归 + Platt 校准。
+    接口与 ContentModel 相同（fit / predict / explain / dump / load）。权重存 model.pkl（joblib），元数据存 model.json。"""
+    kind = "content_sk"
+
+    def __init__(self, use_emb: bool = False):
+        self.vec, self.heads, self.platt = None, {}, {}
+        self.emb_name = None
+        if use_emb:
+            from . import vectors
+            self.emb_name = vectors.embedder().name
+            if not self.emb_name.startswith("st:"):
+                raise ValueError("没有可用的句向量模型（设置 EMBEDDER=st:<模型目录>）")
+
+    def _X(self, texts, fit: bool = False):
+        X = self.vec.fit_transform(texts) if fit else self.vec.transform(texts)
+        if not self.emb_name:
+            return X
+        from scipy.sparse import csr_matrix, hstack
+        from . import vectors
+        e = vectors.embedder()
+        if e.name != self.emb_name:
+            raise ValueError(f"模型需要向量化器 {self.emb_name}，当前是 {e.name}")
+        clean = [vectors.mask_pii(t) for t in texts]
+        E = e.embed_many(clean) if hasattr(e, "embed_many") else [e.embed(t) for t in clean]
+        return hstack([X, csr_matrix(E)]).tocsr()
+
+    def fit(self, texts, labels, heads, calib=None):
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        from sklearn.linear_model import LogisticRegression
+        self.vec = TfidfVectorizer(analyzer="char", ngram_range=(1, 3), min_df=2, sublinear_tf=True, preprocessor=tn.squash,
+                                   max_features=50000)
+        X = self._X(texts, fit=True)
+        Xc = self._X(calib[0]) if calib else None
+        for h in heads:
+            y = [int(h in ls) for ls in labels]
+            if len(set(y)) < 2:
+                continue
+            m = LogisticRegression(C=4.0, class_weight="balanced", max_iter=2000).fit(X, y)
+            self.heads[h] = m
+            p = _Platt()
+            if calib:
+                p.fit(list(m.decision_function(Xc)), [int(h in ls) for ls in calib[1]])
+            self.platt[h] = p
+        return self
+
+    def predict(self, text: str) -> dict[str, float]:
+        x = self._X([text])
+        return {h: round(self.platt[h](float(m.decision_function(x)[0])), 4) for h, m in self.heads.items()}
+
+    def predict_many(self, texts: list[str]) -> list[dict[str, float]]:
+        X = self._X(texts)
+        raw = {h: m.decision_function(X) for h, m in self.heads.items()}
+        return [{h: round(self.platt[h](float(raw[h][i])), 4) for h in self.heads} for i in range(len(texts))]
+
+    def explain(self, text: str, head: str = "any", n: int = 8):
+        x = self.vec.transform([text]).tocoo()  # 只解释 n-gram 部分（句向量维度没有可读含义）
+        names = self.vec.get_feature_names_out()
+        w = self.heads[head].coef_[0]
+        contrib = sorted(((names[j], float(w[j] * v)) for j, v in zip(x.col, x.data)), key=lambda t: -abs(t[1]))
+        return [(g, round(c, 4)) for g, c in contrib[:n]]
+
+    def dump(self):
+        return {"kind": self.kind, "heads": list(self.heads), "embedder": self.emb_name, "backend": backends()}
+
+    def save_bin(self, d: Path):
+        import joblib
+        joblib.dump({"vec": self.vec, "heads": self.heads, "platt": {h: (p.a, p.b) for h, p in self.platt.items()}}, d / "model.pkl")
+
+    @classmethod
+    def load(cls, d, path: Path):
+        import joblib
+        b = joblib.load(path / "model.pkl")  # 只加载本系统自己训练写入的文件
+        m = cls()
+        m.vec, m.heads, m.emb_name = b["vec"], b["heads"], d.get("embedder")
+        for h, (a, c) in b["platt"].items():
+            p = _Platt()
+            p.a, p.b = a, c
+            m.platt[h] = p
+        return m
+
+
+class LgbTabularModel:
+    """行为 / 恶意举报模型 LightGBM 版：缺失值原生处理，SHAP 贡献做解释，Platt 校准。同样拒绝泄露特征。"""
+
+    def __init__(self, kind: str, features: list[str]):
+        bad = LEAKY & set(features)
+        if bad:
+            raise ValueError(f"禁止使用泄露特征：{sorted(bad)}")
+        self.kind, self.features, self.booster, self.platt = kind, features, None, _Platt()
+
+    def _row(self, f: dict) -> list:
+        return [float(f[k]) if isinstance(f.get(k), (int, float, bool)) else float("nan") for k in self.features]
+
+    def fit(self, rows, y, calib=None):
+        import lightgbm as lgb
+        pos = max(1, sum(y))
+        self.booster = lgb.train({"objective": "binary", "learning_rate": 0.05, "num_leaves": 15, "min_data_in_leaf": 10,
+                                  "scale_pos_weight": (len(y) - pos) / pos, "verbose": -1, "seed": 7},
+                                 lgb.Dataset(__import__("numpy").array([self._row(r) for r in rows], dtype=float), label=y,
+                                             feature_name=self.features),
+                                 num_boost_round=200)
+        if calib:
+            self.platt.fit([self._raw(r) for r in calib[0]], calib[1])
+        return self
+
+    def _raw(self, f: dict) -> float:
+        return float(self.booster.predict(__import__("numpy").array([self._row(f)], dtype=float), raw_score=True)[0])
+
+    def predict(self, f: dict) -> float:
+        return round(self.platt(self._raw(f)), 4)
+
+    def explain(self, f: dict):
+        c = self.booster.predict(__import__("numpy").array([self._row(f)], dtype=float), pred_contrib=True)[0][:-1]
+        return sorted(((k, round(float(v), 4)) for k, v in zip(self.features, c)), key=lambda t: -abs(t[1]))
+
+    def importance(self):
+        g = self.booster.feature_importance("gain")
+        return sorted(((k, round(float(v), 2)) for k, v in zip(self.features, g)), key=lambda t: -abs(t[1]))
+
+    def dump(self):
+        return {"kind": "tabular_lgb", "model_kind": self.kind, "features": self.features, "platt": [self.platt.a, self.platt.b],
+                "backend": backends()}
+
+    def save_bin(self, d: Path):
+        self.booster.save_model(str(d / "model.lgb"))
+
+    @classmethod
+    def load(cls, d, path: Path):
+        import lightgbm as lgb
+        m = cls(d["model_kind"], d["features"])
+        m.booster = lgb.Booster(model_file=str(path / "model.lgb"))
+        m.platt.a, m.platt.b = d["platt"]
+        return m
+
+
 BEHAVIOR_FEATURES = ["acct_age_days", "posts_5m", "posts_1h", "posts_24h", "posts_7d", "boards_24h", "dup_rate_24h",
                      "ext_link_posts_7d", "burst_ratio_24h", "dm_targets_7d", "entity_shared_accounts", "repeat_posts", "has_contact"]
 REPORT_FEATURES = ["reporter_reports_24h", "reporter_valid_rate", "reporter_malicious", "reporter_target_concentration",
@@ -362,6 +530,8 @@ def save_model(name: str, model, meta: dict) -> str:
     d = MODEL_DIR / name / ver
     d.mkdir(parents=True, exist_ok=True)
     (d / "model.json").write_text(body, encoding="utf-8")
+    if hasattr(model, "save_bin"):
+        model.save_bin(d)
     (d / "meta.json").write_text(json.dumps({**meta, "version": ver, "created_at": db.now()}, ensure_ascii=False, indent=1), encoding="utf-8")
     r = registry()
     m = r["models"].setdefault(name, {"active": None, "versions": []})
@@ -417,8 +587,14 @@ def load(name: str, version: str | None = None):
     version = version or m.get("active") or m["versions"][-1]["version"]
     key = (name, version)
     if key not in _loaded:
-        d = json.loads((MODEL_DIR / name / version / "model.json").read_text(encoding="utf-8"))
-        _loaded[key] = ContentModel.load(d) if d["kind"] == "content" else TabularModel.load(d)
+        path = MODEL_DIR / name / version
+        d = json.loads((path / "model.json").read_text(encoding="utf-8"))
+        if d["kind"] == "content_sk":
+            _loaded[key] = SkContentModel.load(d, path)
+        elif d["kind"] == "tabular_lgb":
+            _loaded[key] = LgbTabularModel.load(d, path)
+        else:
+            _loaded[key] = ContentModel.load(d) if d["kind"] == "content" else TabularModel.load(d)
     st = next(x["status"] for x in m["versions"] if x["version"] == version)
     return _loaded[key], {"version": version, "status": st}
 
