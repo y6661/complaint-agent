@@ -1,5 +1,14 @@
 # 更新日志
 
+## 交接（2026-12-05，V1.1 不变）
+
+正式工程交接，不含新功能。
+
+- 新增交接文档：`docs/AGENT_ENTRYPOINT.md`（不可变更约束、接手检查、已否决方案）、`docs/01_PROJECT_HANDOVER.md`（含历史与决策原因）、`02_ARCHITECTURE.md`（Mermaid 架构图与流程图）、`03_MODEL_AND_EVALUATION.md`（数据来源分类与全部指标）、`04_SETUP_AND_OPERATIONS.md`（从零安装到回滚）、`05_KNOWN_ISSUES_AND_ROADMAP.md`（P0/P1/P2）。
+- 新增 `server/requirements-lock.txt`（开发机完整依赖锁定）；`server/.env.example` 补全全部可选变量（只有注释，不含凭据）。
+- 修复：`server/requirements-ml.txt` 注释里的中文导致中文 Windows 上 `pip install -r` 报 `UnicodeDecodeError`，改为纯 ASCII（从零安装验证时发现）。
+- README 增加交接入口，更新测试项数。
+
 ## V1.1（2026-12-05）
 
 经你同意安装 scikit-learn、LightGBM、PyTorch(CPU)、sentence-transformers 和中文句向量模型 bge-small-zh-v1.5；同时修复独立代码审查提出的 6 个问题。真实自动处罚仍然关闭，所有模型仍然只影子运行。
