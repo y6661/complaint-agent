@@ -49,7 +49,7 @@ git log --oneline -10 origin/main
 git diff HEAD origin/main --stat
 ```
 
-然后按 [04_SETUP_AND_OPERATIONS.md](04_SETUP_AND_OPERATIONS.md) 安装环境并运行根目录 `test.bat`。该脚本当前依次执行 **9 套测试**：`test_v1`（装 sklearn + LightGBM 为 129 项，不装为 123 项）、`test_rules_v02`（文档记录 60 项，早期 main 记录 59 项）、`test_pipeline`（55 项）、`test_flow`（17 项）、`test_batch1_security`（22 项）、`test_batch2_data`（9 项）、`test_batch3_governance`（16 项）、`test_batch4_strategy`（19 项）、`test_batch5_models`（15 项）。Batch 5 合并记录注明 9 套测试全过；接手时仍须在当前环境重新跑，不要把历史通过记录当成本机验证。测试不过先查原因，不要在失败的基线上开发。
+然后按 [04_SETUP_AND_OPERATIONS.md](04_SETUP_AND_OPERATIONS.md) 安装环境并运行根目录 `test.bat`。该脚本当前依次执行 **9 套测试**：`test_v1`（装 sklearn + LightGBM 为 129 项，不装为 123 项）、`test_rules_v02`（main 当前文档基线 59 项；旧交接记录为 60 项）、`test_pipeline`（55 项）、`test_flow`（17 项）、`test_batch1_security`（22 项）、`test_batch2_data`（9 项）、`test_batch3_governance`（16 项）、`test_batch4_strategy`（19 项）、`test_batch5_models`（15 项）。Batch 5 合并记录注明 9 套测试全过；接手时仍须在当前环境重新跑，不要把历史通过记录当成本机验证。测试不过先查原因，不要在失败的基线上开发。
 
 Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_SECRET` 和至少 16 位的 `ADMIN_TOKEN`。本机开发、测试、演示要显式设 `APP_ENV=development`（测试文件自己会设）。
 
