@@ -198,6 +198,7 @@
 | `POST /admin/api/alerts/dispatch` | alert.manage | 立即比较告警并按通道配置外发；通道没开启时只记 disabled |
 | `POST /admin/api/dr/{name}/offsite` | dr.run | 写异地加密副本；未配置或不可用时返回 400 |
 | `POST /admin/api/dr/{name}/offsite/verify` | dr.run | 解密异地副本，核对哈希 |
+| `POST /admin/api/dr/{name}/offsite/drill` | dr.run | 从异地加密副本做恢复演练（临时目录，不碰线上数据） |
 
 接口变化：
 

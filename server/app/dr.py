@@ -126,6 +126,22 @@ def verify(name: str) -> dict:
     return {"name": name, "ok": not bad, "checked": len(m["files"]), "mismatched": bad}
 
 
+def _restore_checks(target: Path, m: dict) -> dict:
+    detail: dict = {}
+    conn = sqlite3.connect(target / "complaint.db")
+    try:
+        detail["integrity"] = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        counts = _counts(conn)
+        detail["row_counts_ok"] = counts == m["row_counts"]
+        detail["governance_objects"] = conn.execute("SELECT COUNT(*) FROM gov_objects").fetchone()[0] \
+            if "gov_objects" in counts else 0
+    finally:
+        conn.close()
+    cfg = target / "config" / "rules.json"
+    detail["rules_json_ok"] = (not cfg.exists()) or bool(json.loads(cfg.read_text(encoding="utf-8")).get("rules"))
+    return detail
+
+
 def drill(name: str, actor: str) -> dict:
     """恢复演练：复制到临时目录 → 打开数据库 → 完整性检查 → 核对行数和配置。不覆盖线上数据。"""
     t0 = time.time()
@@ -136,17 +152,7 @@ def drill(name: str, actor: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / "restore"
         shutil.copytree(base, target)
-        conn = sqlite3.connect(target / "complaint.db")
-        try:
-            detail["integrity"] = conn.execute("PRAGMA integrity_check").fetchone()[0]
-            counts = _counts(conn)
-            detail["row_counts_ok"] = counts == m["row_counts"]
-            detail["governance_objects"] = conn.execute("SELECT COUNT(*) FROM gov_objects").fetchone()[0] \
-                if "gov_objects" in counts else 0
-        finally:
-            conn.close()
-        cfg = target / "config" / "rules.json"
-        detail["rules_json_ok"] = (not cfg.exists()) or bool(json.loads(cfg.read_text(encoding="utf-8")).get("rules"))
+        detail.update(_restore_checks(target, m))
     ok = v["ok"] and detail["integrity"] == "ok" and detail["row_counts_ok"] and detail["rules_json_ok"]
     secs = round(time.time() - t0, 3)
     db.x("INSERT INTO dr_drills(backup,ok,seconds,detail,actor,created_at) VALUES(?,?,?,?,?,?)",
@@ -239,8 +245,54 @@ def offsite_verify(name: str) -> dict:
     rec = db.one("SELECT sha256 FROM dr_offsite_copies WHERE backup=? ORDER BY id DESC LIMIT 1", (name,))
     if not p.exists() or not rec:
         raise ValueError("没有这份异地副本")
-    ok = hashlib.sha256(_cipher(o["key_env"]).decrypt(p.read_bytes())).hexdigest() == rec["sha256"]
+    try:
+        ok = hashlib.sha256(_cipher(o["key_env"]).decrypt(p.read_bytes())).hexdigest() == rec["sha256"]
+    except Exception:  # noqa: BLE001 — Fernet 对被篡改的密文抛 InvalidToken
+        ok = False
     return {"backup": name, "ok": ok}
+
+
+def offsite_drill(name: str, actor: str) -> dict:
+    """从异地加密副本恢复演练：解密 → 核对打包哈希 → 解压到临时目录 → 逐文件核对清单哈希 → 打开数据库做完整性检查、核对行数。
+    不碰线上数据。结果记入 dr_drills（备份名前缀 offsite:）。"""
+    import io
+    import zipfile
+    from . import opsconfig, rules
+    st = offsite_state()
+    if not st["ready"]:
+        raise ValueError(f"异地加密备份{st['status']}")
+    o = opsconfig.get("dr_offsite")
+    p = Path(o["target_dir"]) / f"{name}.zip.enc"
+    rec = db.one("SELECT sha256 FROM dr_offsite_copies WHERE backup=? ORDER BY id DESC LIMIT 1", (name,))
+    if not p.exists() or not rec:
+        raise ValueError("没有这份异地副本")
+    t0 = time.time()
+    detail: dict = {}
+    try:
+        plain = _cipher(o["key_env"]).decrypt(p.read_bytes())
+        detail["decrypt_ok"] = True
+    except Exception as e:  # noqa: BLE001 — 密钥不对或密文被改都会到这里
+        plain, detail["decrypt_ok"], detail["error"] = b"", False, type(e).__name__
+    detail["package_hash_ok"] = bool(plain) and hashlib.sha256(plain).hexdigest() == rec["sha256"]
+    ok = detail["decrypt_ok"] and detail["package_hash_ok"]
+    if ok:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "restore"
+            with zipfile.ZipFile(io.BytesIO(plain)) as z:
+                for n in z.namelist():
+                    if n.startswith(("/", "\\")) or ".." in Path(n).parts or ":" in n:
+                        raise ValueError("异地副本里有非法路径")
+                z.extractall(target)
+            m = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+            bad = [f for f, info in m["files"].items() if not (target / f).exists() or _sha(target / f) != info["sha256"]]
+            detail["files_ok"], detail["mismatched"] = not bad, bad
+            detail.update(_restore_checks(target, m))
+        ok = detail["files_ok"] and detail["integrity"] == "ok" and detail["row_counts_ok"] and detail["rules_json_ok"]
+    secs = round(time.time() - t0, 3)
+    db.x("INSERT INTO dr_drills(backup,ok,seconds,detail,actor,created_at) VALUES(?,?,?,?,?,?)",
+         (f"offsite:{name}", int(ok), secs, json.dumps(detail, ensure_ascii=False), actor, db.now()))
+    rules.audit(0, actor, "异地副本恢复演练", {"backup": name, "ok": ok, "seconds": secs})
+    return {"backup": name, "ok": ok, "seconds": secs, **detail}
 
 
 def _age_hours(ts: str | None):

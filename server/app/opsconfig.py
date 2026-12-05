@@ -33,7 +33,7 @@ DEFAULTS = {
         "urgent_scenarios": ["threat", "privacy"],
     },
     "dr_targets": {"rpo_hours": 1, "rto_minutes": 120},
-    "dr_schedule": {"enabled": False, "interval_minutes": 60},
+    "dr_schedule": {"enabled": False, "interval_minutes": 30},
     "dr_offsite": {"enabled": False, "target_dir": "", "key_env": "DR_BACKUP_KEY"},
     "alert_channels": {
         "wecom": {"enabled": False, "webhook_env": "ALERT_WECOM_WEBHOOK", "min_level": "warning"},
@@ -93,7 +93,7 @@ def validate(key: str, v: dict):
     elif key == "dr_schedule":
         if not isinstance(v.get("enabled", False), bool):
             raise ValueError("enabled 须为布尔值")
-        _int(v.get("interval_minutes", 60), 15, 1440, "备份间隔（分钟）")
+        _int(v.get("interval_minutes", 30), 15, 1440, "备份间隔（分钟）")
     elif key == "dr_offsite":
         if not isinstance(v.get("enabled", False), bool):
             raise ValueError("enabled 须为布尔值")
