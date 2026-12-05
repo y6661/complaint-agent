@@ -11,7 +11,7 @@
 4. **真实自动处罚必须保持关闭，未经 Aris 明确授权不得开启。** 即：`auto_punish_authorized` 保持 `false`、`mode` 保持 `human_confirm_all`、`auto_enabled_scenes` 保持空、`fusion.shadow_signals` 保持 `true`。不得以任何方式绕过 `review.gate()`。
 5. **行为模型和恶意举报模型目前缺乏真实标注案件数据，不得把模拟数据训练结果当作真实业务效果。** synthetic-demo 的数字只证明流程能跑通；合成样本上的任何数字都不代表线上效果。
 6. **新增模型必须经过同数据集对照评测**：与纯 Python 基线同数据、同划分（按标准化文本分组；表格模型按账号分组），报告各场景指标、误杀率、漏放率、P95 延迟和资源占用（`tools/compare_content.py`、`tools/train_tabular.py`）。
-7. **修改主决策流程必须经过端到端测试。** 主决策流程指 `rules.process / prescreen / verify / route / execute / dismiss`、`review.gate`、`decision.py`、`ruleset.run_stage`、`executions.py`。改动后四套测试全过，并跑一次免费回放（`eval.bat ... --replay ...` + `tests.metrics_v1`）确认结果无意外变化。
+7. **修改主决策流程必须经过端到端测试。** 主决策流程指 `rules.process / prescreen / verify / route / execute / dismiss`、`review.gate`、`decision.py`、`ruleset.run_stage`、`executions.py`。改动后完整 9 套测试全过，并跑一次免费回放（`eval.bat ... --replay ...` + `tests.metrics_v1`）确认结果无意外变化。
 8. **所有重要架构修改必须记录决策原因**：写进 `docs/DECISIONS.md`（编号续 D20 起）和 `CHANGELOG.md`，写清「为什么」和「何时重新考虑」，不只写结果。
 9. **每次接手先检查 GitHub 最新 Commit 和工作区状态**（第 2 节命令），不要基于过期代码工作。
 10. **交接完成后不得自行继续开发新功能。** 只做 Aris 明确安排的任务；没有安排时停下来等待。
@@ -30,14 +30,15 @@
 
 ## 2. 当前代码版本与接手检查
 
-- 版本：`main` 上是 **V1.1** + 交接文档（合并 `541e527`），仓库 https://github.com/y6661/complaint-agent
-- V2.0 开发进行中（Aris 授权，2026-12-05；产品设计 16 项决策全部选 C，Aris 授权按批次在测试通过后合并到 `main`）：
-  - **Batch 1 安全加固**（已合并，PR #1，Codex 开发）：会话登录、对象级授权、GET 权限矩阵、闸门与急停、执行补偿事务、模型生效资格。见 [BATCH1_SECURITY.md](BATCH1_SECURITY.md)。
-  - **Batch 2 真实数据准备链路**（已合并）：只读接入、标准化、脱敏、样本标注、数据集、评测、质量报告。见 [BATCH2_DATA.md](BATCH2_DATA.md)。
-  - **Batch 3 治理底座**（已合并）：统一版本生命周期与发布审批、8 类角色、临时授权与二次验证、变更审计、接口注册中心、风险事件中心。见 [BATCH3_GOVERNANCE.md](BATCH3_GOVERNANCE.md)。
-  - **Batch 4 初筛与策略**：多标签初筛与调度建议、衍生特征、规则走生命周期（可视化编排、回放、灰度）、风险资产生命周期。见 [BATCH4_STRATEGY.md](BATCH4_STRATEGY.md)。
-  - **Batch 5 模型与大模型治理**：训练任务与模型生命周期、知识库检索配置与评测、大模型分层登记 / Prompt 版本 / 分级调度 / 成本统计。见 [BATCH5_MODELS.md](BATCH5_MODELS.md)。
-  - 后续批次计划：B5 训练任务 / 知识库配置 / Prompt 与 LLM 分级调度；B6 工作流 / 证据分级与冲突协调 / 处罚矩阵与执行计划；B7 审核调度与 SLA / 质检纠错 / 金标集与实验 / 驾驶舱。
+- 当前基准：`main` 上为 **V2.0 Batch 5**，最新主线提交 `0d281db53a73efe1ce70a54a66e7c3d8e70d73cd`（2026-12-05）；仓库 https://github.com/y6661/complaint-agent。
+- **V2.0 Batch 1–5 均已合并到 `main`**：
+  - **Batch 1 安全加固**：PR #1 已合并，合并提交 `a94ad5e`（最后修复 `dc7b1a3`）；会话登录、对象级授权、GET 权限矩阵、统一闸门与急停、执行补偿事务、模型生效资格。见 [BATCH1_SECURITY.md](BATCH1_SECURITY.md)。
+  - **Batch 2 真实数据准备链路**：合并提交 `24df0ee`；只读导入连接器、标准化、脱敏、双人标注、数据集冻结、时间外划分、评测和质量报告。见 [BATCH2_DATA.md](BATCH2_DATA.md)。
+  - **Batch 3 治理底座**：合并提交 `3d5d2fc`；统一生命周期、8 类产品角色（`labeler` 是审核员初标子角色）、临时授权、二次验证、审计、接口注册和风险事件。见 [BATCH3_GOVERNANCE.md](BATCH3_GOVERNANCE.md)。
+  - **Batch 4 初筛与策略**：合并提交 `fbe1687`；多标签初筛建议、衍生特征、规则生命周期 / 可视化编排 / 回放 / 灰度、风险资产生命周期。见 [BATCH4_STRATEGY.md](BATCH4_STRATEGY.md)。
+  - **Batch 5 模型与大模型治理**：合并提交 `0d281db`；训练任务与模型生命周期、知识库配置和检索评测、LLM 分层登记、Prompt 版本、分级调度、成本与质量统计。见 [BATCH5_MODELS.md](BATCH5_MODELS.md)。
+- 16 项产品决策的批次覆盖：Batch 3 对应 No.001/003/016，Batch 4 对应 No.002/004/005/006，Batch 5 对应 No.007/008/009；No.010–012 计划在 Batch 6，No.013–015 计划在 Batch 7。已有基础能力不等于这些后续模块已完整交付。
+- **下一阶段**：Batch 6（工作流 DAG、证据分级与冲突协调、处罚矩阵与执行计划）；Batch 7（审核调度与 SLA、质检纠错、金标集与策略实验、治理驾驶舱）。真实论坛接口、真实标注数据和生产部署是独立外部依赖，不能用模拟数据验收替代。
 
 接手第一步：
 
