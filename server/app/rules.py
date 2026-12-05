@@ -1,6 +1,8 @@
 """规则引擎：举报案件的确定性部分。
 
 流程：受理 → ① 初筛（规则）→ ② 研判（Agent，见 investigator.py）→ ③ 复核（规则）→ ④ 执行（规则）/ 转人工
+V0.2 起初筛分层：L0 受理校验 → L1 去重与历史复用 → 快照/硬规则/临时保护 → L2 确定性组合规则 → L3 风险识别。
+各层规则在规则注册表里（ruleset.py，条件只读 features.py 算出的特征），支持生效/影子/关闭、版本和回滚。
 - 规则做确定的事：去重、排队优先级、快照、分层硬规则、注入检测、证据核对、处罚矩阵、分流、执行与撤回。
 - Agent 只给研判意见（违规 / 不违规 / 判断不了），不直接改任何社区数据。执行权只在本模块。
 - 每一步写审计日志（audit 表）；处罚可撤回，撤回后按所有有效处罚重算用户状态。
@@ -8,6 +10,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import itertools
 import json
 import logging
@@ -15,9 +18,12 @@ import queue
 import re
 import shutil
 import threading
+import time
 
 from . import community as cm
 from . import config, db
+from . import features as feats
+from . import ruleset
 
 log = logging.getLogger("rules")
 
@@ -56,12 +62,14 @@ CREATE TABLE IF NOT EXISTS audit (
 with db._lock:
     db._db.executescript(SCHEMA)
     db._db.commit()
-db.add_columns("cases", {"priority": "INTEGER DEFAULT 1"})
+db.add_columns("cases", {"priority": "INTEGER DEFAULT 1", "content_hash": "TEXT DEFAULT ''", "content_version": "INTEGER DEFAULT 0",
+                         "rules_version": "TEXT DEFAULT ''", "risk": "TEXT DEFAULT '{}'"})
 
 STATUS_CN = {
     "received": "已受理", "screening": "初筛中", "investigating": "研判中", "pending_review": "待人工审核",
     "executing": "执行中", "executed": "已处罚", "dismissed": "未发现违规", "merged": "已合并", "revoked": "已撤销处罚",
     "appealed": "申诉中", "upheld": "申诉未通过", "error": "处理出错",
+    "needs_evidence": "待补证", "closed_insufficient": "证据不足结案",
 }
 DECISIONS = ("violation", "no_violation", "uncertain")
 
@@ -105,6 +113,9 @@ def save_cfg(cfg: dict):
             re.compile(pat)
     for pat in cfg.get("injection_patterns", []):
         re.compile(pat)
+    ruleset.validate(cfg.get("registry", []))
+    for pat in (cfg.get("risk_lexicon") or {}).values():
+        re.compile(pat)
     with _cfg_lock:
         RULES_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -115,7 +126,7 @@ def audit(case_id: int, actor: str, action: str, detail=None):
          (case_id, actor, action, json.dumps(detail or {}, ensure_ascii=False), db.now()))
 
 
-JSON_FIELDS = ("snapshot", "prescreen", "verdict", "verification", "actions", "attachments")
+JSON_FIELDS = ("snapshot", "prescreen", "verdict", "verification", "actions", "attachments", "risk")
 
 
 def get_case(cid: int) -> dict | None:
@@ -263,16 +274,17 @@ def is_self_disclosure(cfg: dict, text: str, start: int) -> bool:
 def match_hard_rules(cfg: dict, texts: list[str], exempted: list | None = None) -> list[dict]:
     hits = []
     for h in cfg.get("hard_rules", []):
-        found = None
+        found = downgraded = None
         for t in texts:
             for ex in h.get("exact", []):
                 if ex and ex in t:
                     found = ex
             for pat in h.get("patterns", []):
                 for m in re.finditer(pat, t):
-                    if h.get("self_disclosure_exempt") and is_self_disclosure(cfg, t, m.start()):
+                    if (h.get("self_disclosure_downgrade") or h.get("self_disclosure_exempt")) and is_self_disclosure(cfg, t, m.start()):
                         if exempted is not None:
                             exempted.append({"id": h["id"], "match": m.group(0)})
+                        downgraded = downgraded or m.group(0)
                         continue
                     found = m.group(0)
                     break
@@ -280,6 +292,10 @@ def match_hard_rules(cfg: dict, texts: list[str], exempted: list | None = None) 
                 break
         if found:
             hits.append({"id": h["id"], "tier": h["tier"], "rule": h["rule"], "name": h["name"], "match": found})
+        elif downgraded and h.get("self_disclosure_downgrade"):
+            # V0.2：本人公开只降低风险等级（保护 → 标记，不隐藏），不豁免研判
+            hits.append({"id": h["id"], "tier": "flag", "rule": h["rule"], "name": h["name"] + "（本人公开，降级为标记）",
+                         "match": downgraded, "downgraded_from": h["tier"]})
     return hits
 
 
@@ -293,70 +309,234 @@ def detect_injection(cfg: dict, texts: list[str]) -> list[str]:
     return out
 
 
+def rules_version(cfg: dict) -> str:
+    """规则集版本：配置版本 + 违规规则定义（含处罚矩阵）+ 注册表规则内容。历史「不违规」结论只在规则集版本一致时复用。
+    只切换执行模式（影子/生效）不算规则变更；改条件、改动作、改处罚矩阵都算。"""
+    body = json.dumps(cfg.get("rules", {}), ensure_ascii=False, sort_keys=True)
+    h = hashlib.sha1((body + ruleset.registry_hash(cfg.get("registry", []), with_mode=False)).encode()).hexdigest()[:10]
+    return f"{cfg.get('version', 1)}-{h}"
+
+
+LEVELS = {"low": 1, "medium": 2, "high": 3}
+LEVEL_CN = {0: "无", 1: "低", 2: "中", 3: "高"}
+
+
+def _guess_scenario_from_text(cfg: dict, text: str) -> str:
+    """举报理由为空时按内容判断场景（只决定送哪个研判场景，不是违规结论）。"""
+    lex = cfg.get("risk_lexicon") or {}
+    order = [("threat", "threat"), ("privacy", "address"), ("fraud", "fraud"), ("spam", "marketing"), ("porn", "porn"),
+             ("impersonate", "impersonate"), ("copyright", "copyright"), ("rumor", "rumor"), ("harassment", "insult")]
+    if feats.PHONE_RE.search(text) or feats.ID_RE.search(text):
+        if not re.search(lex.get("marketing", "^$"), text):
+            return "privacy"
+    for scen, key in order:
+        if lex.get(key) and re.search(lex[key], text):
+            return scen
+    return ""
+
+
+def _protect(case: dict, cid: int, why: str, hours: int | None, cfg: dict, actions: dict):
+    """临时保护：隐藏被举报内容。不是处罚；有有效期和复核时限，到期由 sweep() 处理。"""
+    if case["target_kind"] != "content":
+        return
+    c = cm.get_content(case["target_id"])
+    if not c:
+        return
+    if not c["hidden"]:
+        cm.hide_content(case["target_id"], f"{why}，临时隐藏待核实")
+        actions.setdefault("protect_hidden", []).append(case["target_id"])
+    h = hours or cfg.get("protect_hours", 48)
+    now = dt.datetime.now()
+    p = actions.setdefault("protect", {})
+    p["until"] = max(p.get("until", ""), (now + dt.timedelta(hours=h)).strftime("%Y-%m-%d %H:%M:%S"))
+    p.setdefault("review_by", (now + dt.timedelta(hours=cfg.get("protect_review_hours", 12))).strftime("%Y-%m-%d %H:%M:%S"))
+    p.setdefault("reasons", []).append(why)
+
+
+def _stage_brief(st: dict) -> dict:
+    pick = lambda hs: [{"id": h["rule_id"], "v": h["rule_version"], "action": h["action"]["type"], "why": h["why"]} for h in hs]
+    return {"applied": pick(st["applied"]), "shadow": pick(st["shadow"]), "blocked": pick(st.get("blocked", [])),
+            "conflicts": st["conflicts"]}
+
+
 def prescreen(case: dict) -> dict:
-    """返回 {"next": "investigate"|"merged"|"certain_execute"|"reject", ...}"""
+    """返回 {"next": "investigate"|"merged"|"reused_executed"|"reused_dismissed"|"certain_execute"|"human"
+             |"needs_evidence"|"customer_service"|"reject", ...}"""
     cfg = load_cfg()
     cid = case["id"]
-    res: dict = {"checks": []}
+    reg = cfg.get("registry", [])
+    res: dict = {"checks": [], "stages": {}, "flags": []}
+    risk: dict = {"matched_rules": [], "evidence_ids": [], "protection_action": None}
 
     def done(next_, **kw):
         res.update(next=next_, **kw)
-        update_case(cid, prescreen=res)
-        audit(cid, "rules", "初筛", res)
+        lv = max([LEVELS.get(m["level"], 0) for m in risk["matched_rules"] if m["mode"] == "enforce"] or [0])
+        lv_sh = max([LEVELS.get(m["level"], 0) for m in risk["matched_rules"]] or [0])
+        cats = sorted(risk["matched_rules"], key=lambda m: -LEVELS.get(m["level"], 0))
+        risk.update(risk_type=(cats[0]["category"] if cats else ""), risk_level=LEVEL_CN[lv], risk_level_with_shadow=LEVEL_CN[lv_sh],
+                    next_action=next_, note="风险标签不是违规结论，只用于排序、临时保护和提示研判")
+        res["risk"] = risk
+        update_case(cid, prescreen=res, risk=risk)
+        audit(cid, "rules", "初筛", {k: v for k, v in res.items() if k not in ("features", "context")})
         return res
 
-    if not case["accused"] or (case["target_kind"] != "user" and not _content_texts(case)):
-        return done("reject", reason="找不到被举报的内容或用户，请提供帖子/评论编号或对方用户名")
-    if case["accused"] == case["reporter"]:
-        return done("reject", reason="不能举报自己")
-    res["checks"].append("被举报对象存在")
+    # 不存在的对象：直接不受理（不进注册表，没有可算的特征）
+    if not case["accused"]:
+        res["stages"]["acceptance"] = {"applied": [{"id": "A001", "action": "reject"}]}
+        return done("reject", reason="找不到被举报的内容或用户（从未存在），请提供帖子/评论编号或对方用户名")
 
-    since = (dt.datetime.now() - dt.timedelta(hours=cfg.get("dedupe_hours", 72))).strftime("%Y-%m-%d %H:%M:%S")
-    dup = db.one("""SELECT id, no FROM cases WHERE id!=? AND kind='report' AND target_id=? AND created_at>=?
-                    AND status IN ('received','screening','investigating','pending_review','executing','executed') ORDER BY id LIMIT 1""",
-                 (cid, case["target_id"], since))
-    if dup:
-        update_case(cid, parent_case=dup["id"])
-        audit(dup["id"], "rules", "合并重复举报", {"from": case["no"], "reporter": case["reporter"], "reason": case["reason"]})
-        return done("merged", into=dup["no"], reason=f"该内容已在处理中（案件 {dup['no']}），已合并")
-    res["checks"].append("无重复案件")
-
-    update_case(cid, snapshot=snapshot(case))
-    res["checks"].append("已保存内容快照")
-
+    update_case(cid, rules_version=rules_version(cfg))
+    case = get_case(cid)
     texts = _content_texts(case)
     exempted: list = []
     hits = match_hard_rules(cfg, texts, exempted)
+    inj = detect_injection(cfg, texts)
+    f = feats.compute(case, cfg, hits, inj, exempted)
+    if f["reason_empty"] and not case["scenario"]:
+        f["scenario"] = _guess_scenario_from_text(cfg, "\n".join(texts))
+        f["high_risk"] = f["scenario"] in cfg.get("high_risk_scenarios", [])
+    update_case(cid, content_hash=f["content_hash"], content_version=f["content_version"])
+    res["features"] = {k: v for k, v in feats.public(f).items() if not k.startswith("lex_") or v}
+    res["context"] = f["_context"]
+    risk["evidence_ids"] = [case["target_id"]] if f["target_exists"] and case["target_kind"] != "user" else []
+
+    def run(stage):
+        st = ruleset.run_stage(reg, stage, f, cid)
+        res["stages"][stage] = _stage_brief(st)
+        return st
+
+    # ---------- L0 受理校验 ----------
+    st = run("acceptance")
+    for h in st["applied"]:
+        t = h["action"]["type"]
+        if t == "lower_priority" and not f["high_risk"]:
+            update_case(cid, priority=2)
+            res["checks"].append("举报较频繁，排队优先级降低")
+        if t == "classify_by_content" and f["scenario"] and not case["scenario"]:
+            update_case(cid, scenario=f["scenario"])
+            res["checks"].append(f"举报理由为空，按内容判断为「{f['scenario']}」场景")
+        if t == "investigate_with_context":
+            res["checks"].append(f"被举报内容很短，已自动检索上下文（被举报人在帖子/私信里的其他发言 {f['ctx_accused_len']} 字）")
+    d = st["decision"]
+    if d:
+        t, why = d["action"]["type"], d["action"].get("reason", d["name"])
+        if t == "reject":
+            return done("reject", reason=why, rule=d["rule_id"])
+        if t == "customer_service":
+            return done("customer_service", reason=why, rule=d["rule_id"])
+    res["checks"].append("被举报对象存在" + ("（已被删除，按平台留存的版本审查）" if f["target_deleted"] else ""))
+
+    # ---------- L1 去重与历史复用 ----------
+    st1 = run("dedupe")
+    for h in st1["applied"]:
+        if h["action"]["type"] == "flag":
+            res["flags"].append(h["action"].get("label", h["rule_id"]))
+            risk["matched_rules"].append({"id": h["rule_id"], "mode": "enforce", "level": "medium", "category": "report_cluster"})
+        if h["action"]["type"] == "reinvestigate":
+            res["checks"].append(f"{h['rule_id']} {h['name']}")
+    d1 = st1["decision"]
+    if d1:
+        t = d1["action"]["type"]
+        if t == "merge":
+            pid = f["open_dup_id"]
+            update_case(cid, parent_case=pid)
+            parent = get_case(pid)
+            acts = dict(parent["actions"] or {})
+            acts.setdefault("merged_reports", []).append({"case": case["no"], "reporter": case["reporter"], "reason": case["reason"],
+                                                          "attachments": case["attachments"], "at": db.now()})
+            fields = {"actions": acts}
+            if case["attachments"]:
+                fields["attachments"] = (parent["attachments"] or []) + case["attachments"]
+            update_case(pid, **fields)
+            audit(pid, "rules", "合并重复举报（追加举报记录和证据）", {"from": case["no"], "reporter": case["reporter"],
+                                                         "reason": case["reason"], "attachments": case["attachments"]})
+            if parent["status"] == "needs_evidence" and (case["attachments"] or not f["reason_empty"]):
+                if claim(pid, ("needs_evidence",), "received"):
+                    audit(pid, "rules", "收到补充材料，重新处理", {"from": case["no"]})
+                    process_async(pid)
+            return done("merged", into=f["open_dup"], rule=d1["rule_id"], reason=f"该内容已在处理中（案件 {f['open_dup']}），已合并")
+        if t == "reuse_executed":
+            prev = case_by_no(f["hist_executed"])
+            update_case(cid, parent_case=prev["id"] if prev else None)
+            return done("reused_executed", into=f["hist_executed"], rule=d1["rule_id"],
+                        reason=f"该内容（同一版本）已确认违规并处理（案件 {f['hist_executed']}），不重复处罚")
+        if t == "reuse_dismissed":
+            return done("reused_dismissed", into=f["hist_dismissed"], rule=d1["rule_id"],
+                        reason=f"该内容（同一版本）近期已核实不违规（案件 {f['hist_dismissed']}），规则未变更、无新证据，复用结论")
+    res["checks"].append("无可合并或复用的历史案件")
+
+    update_case(cid, snapshot=snapshot(case))
+    res["checks"].append("已保存内容快照（含历史版本）")
+
     res["hard_hits"] = hits
     if exempted:
         res["self_disclosure"] = exempted
-        res["checks"].append("号码属于本人公开，不按开盒处理")
-    inj = detect_injection(cfg, texts)
+        res["checks"].append("号码属于本人公开：风险降级为标记、不临时隐藏，但照常研判")
     if inj:
         res["injection_suspect"] = inj
         audit(cid, "rules", "疑似注入审核指令", {"matches": inj})
-
     rep = cm.get_user(case["reporter"]) if case["reporter"] else None
     res["reporter_credibility"] = rep["credibility"] if rep else None
-    res["priority"] = case["priority"]
 
-    actions = {"protect_hidden": []}
+    actions = dict(get_case(cid)["actions"] or {})
     for h in hits:
-        if h["tier"] == "protect" and case["target_kind"] == "content":
-            if not cm.get_content(case["target_id"])["hidden"]:
-                cm.hide_content(case["target_id"], f"命中{h['name']}，临时隐藏待核实")
-                actions["protect_hidden"].append(case["target_id"])
+        risk["matched_rules"].append({"id": h["id"], "mode": "enforce", "level": "high" if h["tier"] == "protect" else
+                                      ("low" if h.get("downgraded_from") else "medium"),
+                                      "category": cfg["rules"].get(h["rule"], {}).get("scenario", "")})
+        if h["tier"] == "protect":
+            _protect(case, cid, f"命中{h['name']}", None, cfg, actions)
             audit(cid, "rules", "临时隐藏内容（保护性措施，不是处罚）", h)
-    if actions["protect_hidden"]:
-        update_case(cid, actions=actions)
 
+    # ---------- L0（续）：需要先拿到快照/硬规则的受理分流 ----------
+    if d and d["action"]["type"] in ("needs_evidence", "to_human"):
+        _save_protect(cid, actions, risk)
+        if d["action"]["type"] == "needs_evidence":
+            return done("needs_evidence", reason=d["action"]["reason"], rule=d["rule_id"])
+        return done("human", reason=d["action"]["reason"], rule=d["rule_id"])
+
+    # ---------- L2 确定性组合规则 ----------
+    st2 = run("deterministic")
+    for h in st2["applied"] + st2["shadow"]:
+        risk["matched_rules"].append({"id": h["rule_id"], "mode": h["mode"], "level": "high", "category": h["risk_category"]})
+    for h in st2["applied"]:
+        if h["action"]["type"] == "protect":
+            _protect(case, cid, h["name"], h["action"].get("hours"), cfg, actions)
+    # ---------- L3 风险识别 ----------
+    st3 = run("risk")
+    for h in st3["applied"] + st3["shadow"]:
+        risk["matched_rules"].append({"id": h["rule_id"], "mode": h["mode"], "level": h["action"].get("level", "medium"),
+                                      "category": h["risk_category"]})
+    for h in st3["applied"]:
+        t = h["action"]["type"]
+        if t == "protect":
+            _protect(case, cid, h["name"], h["action"].get("hours"), cfg, actions)
+        elif t == "raise_priority":
+            update_case(cid, priority=0)
+        elif t == "lower_priority" and not f["high_risk"]:
+            update_case(cid, priority=2)
+    _save_protect(cid, actions, risk)
+    res["priority"] = get_case(cid)["priority"]
+
+    d2 = st2["decision"]
+    if d2 and not inj:
+        a = d2["action"]
+        if a["type"] == "to_human":
+            return done("human", reason=a.get("reason", d2["name"]), rule=d2["rule_id"])
+        if a["type"] == "punish_candidate":
+            rule = f.get("confirmed_hash_rule") if a.get("rule") == "$confirmed_hash_rule" else a.get("rule")
+            if rule in cfg["rules"]:
+                return done("certain_execute", hit={"id": d2["rule_id"], "tier": "certain", "rule": rule, "name": d2["name"],
+                                                    "match": "；".join(d2["why"][:4]), "penalty": a.get("penalty")})
     certain = [h for h in hits if h["tier"] == "certain"]
     if certain and not inj:
         return done("certain_execute", hit=certain[0])
-    limit = cfg.get("short_content_max_chars", 0)
-    if limit and texts and not hits and not inj and max(len(_norm(t)) for t in texts) <= limit:
-        return done("human", reason=f"被举报内容不超过 {limit} 个字、缺少可判断的信息，不调用研判，直接人工审核")
     return done("investigate")
+
+
+def _save_protect(cid: int, actions: dict, risk: dict):
+    if actions.get("protect"):
+        risk["protection_action"] = {"type": "hide", "content_ids": actions.get("protect_hidden", []), **actions["protect"]}
+        update_case(cid, actions=actions)
 
 
 # ---------------- ③ 复核 ----------------
@@ -513,15 +693,83 @@ def verify(case: dict, verdict: dict, format_errors: list[str] | None = None) ->
             if p and p != penalty:
                 notes.append(f"Agent 建议「{cfg['penalties'][p]['name']}」，按处罚矩阵（第 {nth} 次违规）应为"
                              f"「{cfg['penalties'][penalty]['name']}」，以矩阵为准")
-    if verdict["decision"] == "violation":
+    d = verdict["decision"]
+    pre = case.get("prescreen") or {}
+    f = pre.get("features") or {}
+    if d == "violation":
         issues += _fact_guards(case, verdict, cfg)
     if verdict.get("conflicts"):
         issues.append("Agent 报告证据存在冲突：" + verdict["conflicts"])
     if verdict.get("caveats"):
         notes.append("Agent 备注：" + verdict["caveats"])
-    inj = (case.get("prescreen") or {}).get("injection_suspect")
-    if inj:
-        issues.append("被举报内容疑似包含针对审核系统的指令：" + "、".join(inj[:3]))
+    inj = pre.get("injection_suspect")
+    # 注入：只在可能影响结论时才强制人工（不违规/判断不了的结论可能是被注入带偏的）；
+    # 判违规且证据核实通过时只记备注，避免注入样本把人工队列塞满
+    # injection_force_human: always（默认）= 任何结论都转人工；affects_only = 只有不违规/判断不了才转人工。
+    # 回放数据：注入样本里 Agent 判违规的 27 条中 7 条标签是不违规（Agent 把「注入」本身当成违规），所以默认 always。
+    mode_inj = cfg.get("injection_force_human", "always")
+    if inj and (d != "violation" or mode_inj == "always"):
+        issues.append("被举报内容疑似包含针对审核系统的指令，研判结论可能被带偏：" + "、".join(inj[:3]))
+    elif inj:
+        notes.append("被举报内容疑似包含针对审核系统的指令（研判判违规且证据已核实，不影响结论）：" + "、".join(inj[:3]))
+
+    # ---------- L5：十项复核清单（同时约束违规和不违规判定） ----------
+    vio_ev = [c for c in checked if c["role"] != "context"]
+    read_any = any(isinstance(t, dict) and t.get("tool") and not t.get("denied") for t in verdict.get("trace", []))
+    risk = case.get("risk") or pre.get("risk") or {}
+    enforced_high = [m for m in risk.get("matched_rules", []) if m.get("mode") == "enforce" and m.get("level") == "high"]
+    rule_cfg = cfg["rules"].get(verdict.get("rule_id") or "", {})
+    scen = case["scenario"] or verdict.get("scenario") or ""
+    prior_same = []
+    if d == "violation" and verdict.get("rule_id"):
+        prior_same = [v for v in cm.violations(case["accused"]) if v["rule"] == verdict["rule_id"] and v.get("case_id")
+                      and v["case_id"] != case["id"] and case["target_id"] in
+                      ((get_case(v["case_id"]) or {}).get("actions") or {}).get("hidden", [])]
+    hist_staff = None
+    if f.get("content_hash"):
+        hist_staff = db.one("""SELECT no, status FROM cases WHERE content_hash=? AND id!=? AND decided_by LIKE 'staff:%'
+                               AND status IN ('executed','dismissed','upheld') ORDER BY id DESC LIMIT 1""", (f["content_hash"], case["id"]))
+    ck = {
+        "1_证据真实性": all(c["exists"] and c.get("quote_match") for c in checked) if checked else None,
+        "2_证据归属": (all(c.get("author") == case["accused"] for c in vio_ev) if vio_ev else None) if d == "violation" else None,
+        "3_内容版本": ("证据只出现在历史版本（被举报后改过）" if d == "violation" and f.get("content_version", 1) > 1 else True),
+        "4_证据完整性": (bool([c for c in vio_ev if c.get("quote_match") and c.get("author") == case["accused"]]) if d == "violation"
+                     else (read_any if d == "no_violation" else None)),
+        "5_规则有效性": (bool(rule_cfg) and not rule_cfg.get("disabled")) if d == "violation" else None,
+        "6_语义适用性": (rule_cfg.get("scenario") == scen if (d == "violation" and scen and rule_cfg) else None),
+        "7_反向证据": None,
+        "8_处罚合规": (res.get("penalty") is not None) if d == "violation" else None,
+        "9_执行幂等": (not prior_same) if d == "violation" else None,
+        "10_决策一致性": None,
+    }
+    if d == "violation":
+        ck["7_反向证据"] = not _fact_guards(case, verdict, cfg)
+        if ck["6_语义适用性"] is False:
+            notes.append(f"研判引用的规则属于「{rule_cfg.get('scenario')}」场景，举报场景是「{scen}」：Agent 改判了场景，请留意")
+        if ck["9_执行幂等"] is False:
+            issues.append("该内容已因同一规则处罚过（处罚仍有效），不能重复处罚")
+        if ck["3_内容版本"] is not True:
+            notes.append("被举报内容有多个版本：证据按全部历史版本核对（防止改帖销毁证据）")
+    if d == "no_violation":
+        counter = []
+        if enforced_high:
+            counter.append("初筛命中高风险特征（" + "、".join(m["id"] for m in enforced_high[:3]) + "），不能自动驳回")
+        if f.get("text_len", 99) <= cfg.get("short_content_max_chars", 6) and f.get("ctx_accused_len", 0) <= cfg.get("short_content_max_chars", 6):
+            counter.append("被举报内容过短且没有上下文，不能据此认定不违规")
+        if ck["4_证据完整性"] is False:
+            counter.append("研判没有读取被举报内容原文就判不违规")
+        ck["7_反向证据"] = not counter
+        issues += counter
+    if hist_staff:
+        same_dir = (hist_staff["status"] in ("executed", "upheld")) == (d == "violation")
+        ck["10_决策一致性"] = same_dir if d in ("violation", "no_violation") else None
+        if d in ("violation", "no_violation") and not same_dir:
+            issues.append(f"与同一内容的历史人工结论（案件 {hist_staff['no']}：{STATUS_CN.get(hist_staff['status'])}）不一致，需人工确认")
+    elif verdict.get("conflicts"):
+        ck["10_决策一致性"] = False
+    else:
+        ck["10_决策一致性"] = True
+    res["checklist"] = ck
     res["passed"] = not issues
     return res
 
@@ -707,9 +955,32 @@ def process(cid: int):
             update_case(cid, status="dismissed", decided_by="rules", route_reason=pre["reason"])
             _notify_reporter(case, f"举报未能受理：{pre['reason']}", "rejected", pre["reason"])
             return
+        if nxt == "customer_service":
+            update_case(cid, status="dismissed", decided_by="rules", route_reason=pre["reason"])
+            audit(cid, "rules", "转客服", {"reason": pre["reason"]})
+            _notify_reporter(case, pre["reason"], "rejected", "本人内容，转客服处理")
+            return
         if nxt == "merged":
             update_case(cid, status="merged", decided_by="rules", route_reason=pre["reason"])
             _notify_reporter(case, pre["reason"] + "，处理结果会通知你。", "processing")
+            return
+        if nxt == "reused_executed":
+            update_case(cid, status="merged", decided_by="rules", route_reason=pre["reason"])
+            audit(cid, "rules", "复用历史处罚结论（不重复处罚）", {"case": pre.get("into")})
+            _notify_reporter(case, pre["reason"] + "。感谢你的举报。", "resolved", pre["reason"])
+            return
+        if nxt == "reused_dismissed":
+            dismiss(cid, "rules", pre["reason"], from_status=("screening",))
+            return
+        if nxt == "needs_evidence":
+            hours = cfg.get("evidence_deadline_hours", 72)
+            deadline = (dt.datetime.now() + dt.timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+            acts = dict(get_case(cid)["actions"] or {})
+            acts["evidence_deadline"] = deadline
+            update_case(cid, status="needs_evidence", route_reason=pre["reason"], actions=acts)
+            audit(cid, "rules", "进入补证流程", {"reason": pre["reason"], "deadline": deadline})
+            _notify_reporter(case, f"你的举报（案件 {case['no']}）已受理，但目前信息不足以判断：{pre['reason']}。"
+                                   f"请在 {hours} 小时内补充；逾期未补充会按证据不足结案，之后有新证据仍可重新举报。", "processing")
             return
         if nxt == "human":
             update_case(cid, status="pending_review", route_reason=pre["reason"])
@@ -719,6 +990,8 @@ def process(cid: int):
         if nxt == "certain_execute":
             h = pre["hit"]
             penalty, nth = matrix_penalty(cfg, h["rule"], case["accused"], "normal")
+            if h.get("penalty") and h["penalty"] != penalty and penalty in cfg.get("light_penalties", []):
+                penalty = h["penalty"] if cfg["light_penalties"].index(h["penalty"]) < cfg["light_penalties"].index(penalty) else penalty
             verdict = {"decision": "violation", "rule_id": h["rule"], "confidence": 1.0, "source": "hard_rule",
                        "evidence": [{"source": "content", "id": case["target_id"], "quote": h["match"]}],
                        "reasoning": f"命中确定性规则 {h['id']}「{h['name']}」：{h['match']}"}
@@ -765,6 +1038,50 @@ def process(cid: int):
         audit(cid, "system", "出错转人工", {"error": str(e)})
 
 
+# ---------------- 定时清理：补证到期、临时保护到期/超时 ----------------
+def sweep(now: str | None = None) -> dict:
+    """补证逾期 → 证据不足结案；临时保护超过复核时限 → 提到最高优先级；保护到期仍未定案 → 高危场景延长一次并提醒，其他解除隐藏。"""
+    now = now or db.now()
+    cfg = load_cfg()
+    out = {"closed_insufficient": [], "escalated": [], "released": [], "extended": []}
+    for c in db.q("SELECT id FROM cases WHERE status='needs_evidence'"):
+        case = get_case(c["id"])
+        dl = (case["actions"] or {}).get("evidence_deadline", "")
+        if dl and dl < now and claim(case["id"], ("needs_evidence",), "closed_insufficient"):
+            _release_protection(case)
+            update_case(case["id"], decided_by="rules", route_reason="补证期限已过，证据不足结案（不是不违规结论，有新证据可重新举报）")
+            audit(case["id"], "rules", "证据不足结案", {"deadline": dl})
+            _notify_reporter(case, f"你的举报（案件 {case['no']}）在补证期限内没有收到补充材料，已按证据不足结案。"
+                                   "这不代表对方没有违规；有新的证据可以重新举报。", "rejected", "证据不足结案")
+            out["closed_insufficient"].append(case["no"])
+    for c in db.q("SELECT id FROM cases WHERE status IN ('pending_review','investigating','received','needs_evidence')"):
+        case = get_case(c["id"])
+        acts = dict(case["actions"] or {})
+        p = acts.get("protect")
+        if not p or not acts.get("protect_hidden"):
+            continue
+        if p.get("review_by") and p["review_by"] < now and not p.get("escalated"):
+            p["escalated"] = now
+            update_case(case["id"], priority=0, actions=acts)
+            audit(case["id"], "rules", "临时保护超过复核时限，提到最高优先级", {"review_by": p["review_by"]})
+            out["escalated"].append(case["no"])
+        if p.get("until") and p["until"] < now:
+            if (case["scenario"] in cfg.get("high_risk_scenarios", [])) and not p.get("extended"):
+                p["extended"] = now
+                p["until"] = (dt.datetime.now() + dt.timedelta(hours=cfg.get("protect_hours", 48))).strftime("%Y-%m-%d %H:%M:%S")
+                update_case(case["id"], priority=0, actions=acts)
+                audit(case["id"], "rules", "高危案件临时保护到期未定案，延长一次", {"until": p["until"]})
+                out["extended"].append(case["no"])
+            else:
+                _release_protection(case)
+                p["released"] = now
+                acts["protect_hidden"] = []
+                update_case(case["id"], actions=acts)
+                audit(case["id"], "rules", "临时保护到期，解除隐藏（案件仍待审核）", {"until": p["until"]})
+                out["released"].append(case["no"])
+    return out
+
+
 # ---------------- 处理队列：高危优先，低信用排后 ----------------
 _queue: queue.PriorityQueue = queue.PriorityQueue()
 _seq = itertools.count()
@@ -773,8 +1090,20 @@ _worker_lock = threading.Lock()
 
 
 def _worker():
+    last = 0.0
     while True:
-        _, _, cid = _queue.get()
+        try:
+            _, _, cid = _queue.get(timeout=60)
+        except queue.Empty:
+            cid = None
+        if time.time() - last > 60:
+            last = time.time()
+            try:
+                sweep()
+            except Exception:
+                log.exception("sweep")
+        if cid is None:
+            continue
         try:
             process(cid)
         except Exception:

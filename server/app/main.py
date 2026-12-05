@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import agent, community, config, db, rules
+from . import agent, community, config, db, rules, ruleset
 from .kb import INDEX
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -440,7 +440,7 @@ def case_approve(cid: int, body: Decision, staff: dict = Depends(admin_only)):
     who = actor(staff)
     if (rule, pen) != (c["final_rule"], c["final_penalty"]):
         rules.audit(cid, who, "人工改判", {"from": [c["final_rule"], c["final_penalty"]], "to": [rule, pen], "reason": body.reason})
-    if not rules.execute(cid, rule, pen, who, body.reason or "人工确认", from_status=("pending_review",)):
+    if not rules.execute(cid, rule, pen, who, body.reason or "人工确认", from_status=("pending_review", "needs_evidence")):
         raise HTTPException(409, "案件已被处理，请刷新")
     return {"ok": True}
 
@@ -450,7 +450,7 @@ def case_dismiss(cid: int, body: Decision, staff: dict = Depends(admin_only)):
     c = _case_or_404(cid)
     if c["kind"] != "report":
         raise HTTPException(400, "只有举报可以驳回")
-    if not rules.dismiss(cid, actor(staff), body.reason or "经人工复核未发现违规", body.malicious, from_status=("pending_review",)):
+    if not rules.dismiss(cid, actor(staff), body.reason or "经人工复核未发现违规", body.malicious, from_status=("pending_review", "needs_evidence")):
         raise HTTPException(409, "案件不在待审核状态，请刷新")
     return {"ok": True}
 
@@ -482,7 +482,7 @@ def case_appeal(cid: int, body: Decision, staff: dict = Depends(admin_only)):
 @app.post("/admin/api/cases/{cid}/rerun")
 def case_rerun(cid: int, staff: dict = Depends(admin_only)):
     c = _case_or_404(cid)
-    if c["kind"] != "report" or not rules.claim(cid, ("pending_review",), "received"):
+    if c["kind"] != "report" or not rules.claim(cid, ("pending_review", "needs_evidence"), "received"):
         raise HTTPException(409, "只有待审核的举报可以重新研判")
     rules.audit(cid, actor(staff), "重新研判")
     rules.process_async(cid)
@@ -522,6 +522,80 @@ def put_rules(cfg: dict, staff: dict = Depends(require_admin)):
     rules.audit(0, actor(staff), "修改规则配置", {"changed": changed, "mode": cfg.get("mode"),
                                                  "auto_enabled_scenes": cfg.get("auto_enabled_scenes")})
     return {"ok": True}
+
+
+# ---------------- 规则管理中心（V0.2 注册表） ----------------
+class RuleModeIn(BaseModel):
+    execution_mode: str = ""
+    enabled: bool | None = None
+    note: str = ""
+
+
+class RuleRollbackIn(BaseModel):
+    version: int
+    note: str = ""
+
+
+@app.get("/admin/api/registry", dependencies=[Depends(admin_only)])
+def registry(days: int = 30):
+    cfg = rules.load_cfg()
+    reg = cfg.get("registry", [])
+    st = ruleset.hit_stats(days)
+    out = []
+    for r in reg:
+        s = st.get(r["rule_id"], {})
+        out.append({**r, "conditions_text": ruleset.describe(r["conditions"]), "exclusions_text": ruleset.describe(r["exclusions"])
+                    if r["exclusions"] else "", "hits": s})
+    return {"rules": out, "conflicts": ruleset.static_conflicts(reg), "rules_version": rules.rules_version(cfg), "days": days}
+
+
+@app.get("/admin/api/registry/{rule_id}/versions", dependencies=[Depends(admin_only)])
+def registry_versions(rule_id: str):
+    return ruleset.versions(rule_id)
+
+
+def _update_rule(rule_id: str, fn, actor_: str, note: str):
+    cfg = rules.load_cfg()
+    reg = cfg.get("registry", [])
+    i = next((k for k, r in enumerate(reg) if r["rule_id"] == rule_id), None)
+    if i is None:
+        raise HTTPException(404, "没有这条规则")
+    ruleset.ensure_baseline(reg)
+    old = reg[i]
+    try:
+        reg[i] = ruleset.bump(old, fn(dict(old)), actor_, note)
+        rules.save_cfg(cfg)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    rules.audit(0, actor_, "修改规则", {"rule": rule_id, "from_version": old["rule_version"], "to_version": reg[i]["rule_version"],
+                                     "mode": [old["execution_mode"], reg[i]["execution_mode"]], "note": note})
+    return reg[i]
+
+
+@app.post("/admin/api/registry/{rule_id}/mode")
+def registry_mode(rule_id: str, body: RuleModeIn, staff: dict = Depends(require_admin)):
+    def fn(r):
+        if body.execution_mode:
+            if body.execution_mode not in ruleset.MODES:
+                raise HTTPException(400, "模式只能是 enforce/shadow/off")
+            r["execution_mode"] = body.execution_mode
+        if body.enabled is not None:
+            r["enabled"] = body.enabled
+        return r
+    return _update_rule(rule_id, fn, actor(staff), body.note or "切换模式")
+
+
+@app.post("/admin/api/registry/{rule_id}/rollback")
+def registry_rollback(rule_id: str, body: RuleRollbackIn, staff: dict = Depends(require_admin)):
+    v = next((x for x in ruleset.versions(rule_id) if x["rule_version"] == body.version), None)
+    if not v:
+        raise HTTPException(404, "没有这个版本")
+    return _update_rule(rule_id, lambda r: v["body"], actor(staff), body.note or f"回滚到第 {body.version} 版")
+
+
+@app.post("/admin/api/sweep")
+def run_sweep(staff: dict = Depends(require_admin)):
+    return rules.sweep()
 
 
 @app.get("/admin/api/audit", dependencies=[Depends(admin_only)])

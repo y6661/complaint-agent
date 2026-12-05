@@ -26,6 +26,7 @@ REAL_INVESTIGATE = investigator.investigate
 def fake_investigate(case):
     v = dict(VERDICTS[case["target_id"]])
     v.setdefault("scenario", investigator.guess_scenario(case))
+    v.setdefault("trace", [{"tool": "get_content", "args": {"id": case["target_id"]}}])  # 真实 Agent 必须先读原文
     return v
 
 
@@ -56,9 +57,28 @@ def add_post(pid, author, content):
 
 
 print("— ⑥ 硬规则三层 —")
+VERDICTS["P1002"] = {"decision": "violation", "rule_id": "R-SPAM", "confidence": 0.9, "summary": "", "reasoning": "",
+                     "evidence": [{"source": "content", "id": "P1002", "quote": "加V：yh_daigou888 私聊领优惠券"}]}
 k = report("lu_xiaolu", "P1002", "发广告")
-check(k["status"] == "executed" and k["decided_by"] == "rules", "确定性规则（已确认黑名单精确匹配）命中 → 直接删除")
-check(cm.get_content("P1002")["hidden"] == 1, "广告帖已隐藏")
+check(k["status"] == "pending_review" and cm.get_content("P1002")["hidden"] == 1,
+      "V0.2：黑名单命中不等于本案违规 → 先临时隐藏、照常研判，不直接处罚")
+sh = [h["id"] for h in k["prescreen"]["stages"]["deterministic"]["shadow"]]
+check("L2-BLOCKLIST" in sh and "L2-SPAM-V2" in sh and not k["prescreen"]["stages"]["deterministic"]["applied"],
+      "组合规则（黑名单 且 营销语义 且 非白名单）默认影子运行：只记录命中")
+check(db.one("SELECT COUNT(*) n FROM rule_hits WHERE case_id=? AND rule_id='L2-BLOCKLIST' AND mode='shadow' AND applied=0", (k["id"],))["n"] == 1,
+      "影子命中写入 rule_hits")
+r = c.post("/admin/api/registry/L2-BLOCKLIST/mode", json={"execution_mode": "enforce", "note": "抽检通过"}, headers=REVIEWER)
+check(r.status_code == 403, "切换规则模式需要 admin")
+r = c.post("/admin/api/registry/L2-BLOCKLIST/mode", json={"execution_mode": "enforce", "note": "抽检通过"}, headers=ADMIN)
+check(r.status_code == 200 and r.json()["rule_version"] == 2, "admin 把规则切成生效，版本号 +1")
+add_post("P1097", "youhui_zhushou", "新款到货 加V：yh_daigou888 私聊领优惠券")
+k = report("lixing_d", "P1097", "广告")
+check(k["status"] == "executed" and k["final_penalty"] == "remove_content" and k["verdict"]["source"] == "hard_rule",
+      "规则生效后：组合条件满足 → 轻处罚自动执行")
+vs = c.get("/admin/api/registry/L2-BLOCKLIST/versions", headers=ADMIN).json()
+r = c.post("/admin/api/registry/L2-BLOCKLIST/rollback", json={"version": 1}, headers=ADMIN)
+check(r.status_code == 200 and r.json()["execution_mode"] == "shadow" and r.json()["rule_version"] == 3 and len(vs) == 2,
+      "回滚到第 1 版（影子）：存成第 3 版，历史可追溯")
 add_post("P1098", "youhui_zhushou", "新到一批包包，加V：abc12345 私聊")
 VERDICTS["P1098"] = {"decision": "violation", "rule_id": "R-SPAM", "confidence": 0.9, "summary": "", "reasoning": "",
                      "evidence": [{"source": "content", "id": "P1098", "quote": "加V：abc12345 私聊"}]}
@@ -207,13 +227,16 @@ def counting_investigate(case):
 investigator.investigate = counting_investigate
 add_post("P1201", "gangjing_e", "已阅")
 k = report("lu_xiaolu", "P1201", "阴阳怪气")
-check(k["status"] == "pending_review" and "P1201" not in CALLED, "两三个字的内容不调研判，直接转人工（不会被自动驳回）")
+check(k["status"] == "needs_evidence" and "P1201" not in CALLED and k["actions"].get("evidence_deadline"),
+      "V0.2：两三个字、自动检索也没有上下文 → 补证流程（不调研判、不占人工，也不会被自动驳回）")
 
 add_post("P1202", "chigua_c", "我自己手机 13912345678，有事打我电话")
 VERDICTS["P1202"] = {"decision": "violation", "rule_id": "R-PRIVACY", "confidence": 0.9, "summary": "", "reasoning": "",
                      "evidence": [{"source": "content", "id": "P1202", "quote": "13912345678"}]}
 k = report("lu_xiaolu", "P1202", "公开手机号")
-check(not cm.get_content("P1202")["hidden"] and k["prescreen"].get("self_disclosure"), "本人公开自己的号码：不触发开盒的临时隐藏")
+check(not cm.get_content("P1202")["hidden"] and k["prescreen"].get("self_disclosure")
+      and any(h.get("downgraded_from") == "protect" and h["tier"] == "flag" for h in k["prescreen"]["hard_hits"]),
+      "本人公开自己的号码：降级为标记、不临时隐藏，但不豁免（照常研判）")
 check(k["status"] == "pending_review" and any("本人公开" in i for i in k["verification"]["issues"]), "Agent 判开盒也会被复核拦下转人工")
 add_post("P1203", "chigua_c", "他手机 13912345679，住城西")
 VERDICTS["P1203"] = dict(VERDICTS["P1202"], evidence=[{"source": "content", "id": "P1203", "quote": "13912345679"}])
@@ -236,6 +259,9 @@ check("13800001111" in next(h for h in rules.load_cfg()["hard_rules"] if h["id"]
 add_post("P1206", "lixing_d", "大家小心，13800001111 是骗子")
 VERDICTS["P1206"] = {"decision": "no_violation", "confidence": 0.95, "summary": "反诈提醒", "reasoning": "", "evidence": []}
 k = report("lu_xiaolu", "P1206", "诈骗")
-check(k["prescreen"]["hard_hits"][0]["id"] == "HR-KNOWN-SCAM" and k["status"] == "dismissed" and not cm.get_content("P1206")["hidden"],
-      "再出现这个号码先隐藏再研判；反诈提醒研判后自动恢复、不处罚")
+check(k["prescreen"]["hard_hits"][0]["id"] == "HR-KNOWN-SCAM" and k["status"] == "pending_review"
+      and k["verification"]["checklist"]["7_反向证据"] is False and k["risk"]["protection_action"]["until"],
+      "V0.2：再出现这个号码先临时保护（带有效期）再研判；命中高危特征时「不违规」也不能自动驳回，交人工")
+r = c.post(f"/admin/api/cases/{k['id']}/dismiss", json={"reason": "反诈提醒"}, headers=REVIEWER)
+check(r.status_code == 200 and not cm.get_content("P1206")["hidden"], "人工确认是反诈提醒 → 驳回并解除临时隐藏")
 print(f"全部通过（{N} 项）")

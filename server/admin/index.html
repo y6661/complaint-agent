@@ -36,6 +36,8 @@
   .summary { background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 12px; white-space:pre-wrap; }
   textarea, input, select { font:inherit; border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
   textarea { width:100%; }
+  table.rg th, table.rg td:nth-child(2) { white-space:nowrap; }
+  button.btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
   button.btn { border:0; background:var(--accent); color:#fff; padding:6px 14px; border-radius:6px; cursor:pointer; font-size:14px; }
   button.btn.gray { background:#e5e7eb; color:var(--text); }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
@@ -67,6 +69,7 @@
       <button data-tab="sessions">全部会话</button>
       <button data-tab="kb">知识库</button>
       <button data-tab="corr">纠错记录</button>
+      <button data-tab="registry">规则中心</button>
       <button data-tab="rules">规则配置</button>
       <button data-tab="audit">审计日志</button>
       <button data-tab="community">社区数据</button>
@@ -104,7 +107,7 @@ function show(tab) {
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   ({human: () => sessionsView("human"), sessions: () => sessionsView(""), tickets: ticketsView,
     kb: kbView, corr: corrView, stats: statsView, review: () => casesView("pending_review"), cases: () => casesView(""),
-    rules: rulesView, audit: auditView, community: communityView, eval: evalView})[tab]();
+    rules: rulesView, registry: registryView, audit: auditView, community: communityView, eval: evalView})[tab]();
 }
 
 // ---------- 会话 ----------
@@ -310,7 +313,7 @@ async function openCase(id) {
   const opts = (o, val) => Object.entries(o).filter(([k]) => k!=="none").map(([k,n]) => `<option value="${k}" ${k===val?"selected":""}>${n}</option>`).join("");
   const verEv = Object.fromEntries((ver.evidence||[]).map(e => [String(e.id).toUpperCase(), e]));
   let actions = "";
-  if (c.kind === "report" && c.status === "pending_review") actions = `
+  if (c.kind === "report" && ["pending_review","needs_evidence"].includes(c.status)) actions = `
     <h4>人工决定</h4>
     <div class="row">规则 <select id="dRule">${opts(CM.rules, c.final_rule)}</select> 处罚 <select id="dPen">${opts(CM.penalties, c.final_penalty)}</select></div>
     <input id="dReason" placeholder="理由（会写入审计日志；驳回时发给举报人）" style="width:100%">
@@ -339,6 +342,15 @@ async function openCase(id) {
       ${(pre.hard_hits||[]).map(h=>`<span class="tag p-high">${{certain:"确定命中",protect:"临时保护",flag:"标记"}[h.tier]||""} ${esc(h.name)}：${esc(h.match)}</span>`).join("")}
       ${(pre.injection_suspect||[]).length?`<div class="bad">⚠ 内容里有疑似对审核系统下指令的文字，强制人工：${pre.injection_suspect.map(esc).join("、")}</div>`:""}
       ${pre.reason?`<div class="muted">${esc(pre.reason)}</div>`:""}</div>
+    ${pre.stages ? `<div class="muted" style="margin-top:6px">${Object.entries(pre.stages).map(([st, x]) =>
+        `${STAGE_CN[st]||st}：生效 ${(x.applied||[]).map(h=>h.id).join("、")||"-"}；影子 ${(x.shadow||[]).map(h=>h.id).join("、")||"-"}${(x.conflicts||[]).length?"；冲突 "+x.conflicts.map(p=>p.join("/")).join("、"):""}`).join("<br>")}</div>` : ""}
+    ${c.risk && c.risk.next_action ? `<div class="summary" style="margin-top:6px"><b>风险识别（不是违规结论）</b> 类型 ${esc(c.risk.risk_type||"-")} · 等级 ${esc(c.risk.risk_level)}（含影子规则 ${esc(c.risk.risk_level_with_shadow)}）
+      · 命中 ${(c.risk.matched_rules||[]).map(m=>m.id+(m.mode==="shadow"?"(影子)":"")).join("、")||"-"}
+      ${c.risk.protection_action?`
+临时保护：隐藏 ${esc((c.risk.protection_action.content_ids||[]).join("、"))}，复核时限 ${esc(c.risk.protection_action.review_by)}，到期 ${esc(c.risk.protection_action.until)}`:""}</div>` : ""}
+    ${(pre.context?.accused_other||[]).length ? `<div class="summary"><b>自动检索的上下文（被举报人其他发言）</b>
+${pre.context.accused_other.slice(0,8).map(x=>esc(x.id+"："+x.content.slice(0,120))).join(String.fromCharCode(10))}</div>` : ""}
+    ${c.status==="needs_evidence" ? `<div class="bad">待补证，期限 ${esc(c.actions?.evidence_deadline||"-")}；逾期按证据不足结案</div>` : ""}
     <h4>② Agent 研判 ${v.scenario?`<span class="tag">${esc(v.scenario)}</span>`:""}</h4>
     ${v.reasoning ? `<div><b class="${v.decision==="violation"?"bad":v.decision==="uncertain"?"":"ok"}">${{violation:"认定违规", no_violation:"认定不违规", uncertain:"无法判断 → 转人工"}[v.decision]||"-"}</b> ${v.rule_id?esc(CM.rules[v.rule_id]||v.rule_id):""} · 置信度 ${v.confidence} · 建议 ${esc(CM.penalties[v.proposed_penalty]||v.proposed_penalty||"-")}</div>
       <div class="summary">${esc(v.reasoning)}</div>${v.conflicts?`<div class="bad">冲突：${esc(v.conflicts)}</div>`:""}
@@ -349,7 +361,8 @@ async function openCase(id) {
     <h4>③ 规则复核</h4>
     ${ver.evidence ? `<div>${ver.passed?'<span class="ok">✓ 通过</span>':'<span class="bad">✗ 未通过</span>'}
       ${ver.penalty?` · 处罚矩阵：第 ${ver.nth_offense} 次违规 → ${esc(CM.penalties[ver.penalty])}`:""}</div>
-      ${(ver.issues||[]).map(x=>`<div class="bad">${esc(x)}</div>`).join("")}${(ver.notes||[]).map(x=>`<div class="muted">${esc(x)}</div>`).join("")}` : '<p class="muted">无</p>'}
+      ${(ver.issues||[]).map(x=>`<div class="bad">${esc(x)}</div>`).join("")}${(ver.notes||[]).map(x=>`<div class="muted">${esc(x)}</div>`).join("")}
+      ${ver.checklist ? `<div style="margin-top:6px">${Object.entries(ver.checklist).map(([k,x]) => `<span class="tag ${x===false?"p-high":""}">${x===true?"✓":x===false?"✗":x===null?"–":"!"} ${esc(k.replace(/^\d+_/,""))}</span>`).join("")}</div>` : ""}` : '<p class="muted">无</p>'}
     <h4>平台原始数据</h4>${Object.entries(d.platform).map(([k,p]) => evBlock(k, p && (p.id||p.sender) ? p : null)).join("")}
     <h4>审计时间线</h4><div class="tl">${d.audit.map(a => `<div><span class="muted">${a.created_at}</span> <b>${ACTOR[a.actor]||a.actor}</b> ${esc(a.action)}</div>`).join("")}</div>`;
 }
@@ -393,6 +406,58 @@ async function saveRulesQuick() {
 async function saveRulesJson() {
   let cfg; try { cfg = JSON.parse($("#rJson").value); } catch (e) { return alert("JSON 格式错误：" + e.message); }
   await api("/admin/api/rules", {method:"PUT", body: JSON.stringify(cfg)}); alert("已保存"); rulesView();
+}
+
+// ---------- 规则中心（V0.2 注册表） ----------
+const STAGE_CN = {acceptance:"L0 受理校验", dedupe:"L1 去重与复用", deterministic:"L2 确定性组合", risk:"L3 风险识别"};
+const MODE_CN = {enforce:"生效", shadow:"影子", off:"关闭"};
+let RG = {stage:""};
+async function registryView() {
+  const d = await api("/admin/api/registry");
+  const main = $("#main"); main.className = "single";
+  const rs = d.rules.filter(r => !RG.stage || r.rule_type === RG.stage);
+  const cnt = m => d.rules.filter(r => r.execution_mode === m && r.enabled).length;
+  const adm = ME.role === "admin";
+  main.innerHTML = `<div class="panel detail">
+    <div class="stats" style="padding:8px 0">
+      <div class="stat"><div class="muted">规则总数</div><b>${d.rules.length}</b></div>
+      <div class="stat"><div class="muted">生效</div><b>${cnt("enforce")}</b></div>
+      <div class="stat"><div class="muted">影子</div><b>${cnt("shadow")}</b></div>
+      <div class="stat"><div class="muted">关闭</div><b>${d.rules.length - cnt("enforce") - cnt("shadow")}</b></div>
+      <div class="stat"><div class="muted">可能冲突</div><b>${d.conflicts.length}</b></div></div>
+    <div class="muted">规则集版本 ${esc(d.rules_version)} · 命中统计近 ${d.days} 天 · 人工抽检准确率 = 命中后由审核员定案、且定案结果与规则动作一致的比例。
+      新规则默认「影子」：只记录命中，不改变任何结果。生命周期：离线验证 → 影子运行 → 人工抽检 → 切生效 → 监控 / 回滚。</div>
+    <div class="row">${["", "acceptance", "dedupe", "deterministic", "risk"].map(k => `<button class="btn ${RG.stage===k?"":"ghost"}" onclick="RG.stage='${k}';registryView()">${k?STAGE_CN[k]:"全部"}</button>`).join("")}</div>
+    ${d.conflicts.length ? `<h4>可能冲突的规则</h4>` + d.conflicts.map(c => `<div class="ev"><b>${c.rules.join(" × ")}</b>（${c.actions.join(" / ")}，共用特征：${esc(c.shared_features.join("、") || "-")}）<div class="muted">${esc(c.resolution)}</div></div>`).join("") : ""}
+    <div style="overflow-x:auto"><table class="rg"><tr><th>规则</th><th>层</th><th>条件</th><th>动作</th><th>模式</th><th>版本</th><th>生效命中</th><th>影子命中</th><th>被冲突裁掉</th><th>人工抽检准确率</th><th></th></tr>
+    ${rs.map(r => { const h = r.hits || {}; return `<tr>
+      <td><b>${r.rule_id}</b> ${esc(r.rule_name)}${r.enabled?"":' <span class="tag">停用</span>'}</td>
+      <td>${STAGE_CN[r.rule_type]||r.rule_type}</td>
+      <td class="muted" style="max-width:360px">${esc(r.conditions_text)}${r.exclusions_text?`<br>排除：${esc(r.exclusions_text)}`:""}</td>
+      <td>${esc(r.action.type)}</td>
+      <td><select ${adm?"":"disabled"} onchange="setRuleMode('${r.rule_id}', this.value)">${["enforce","shadow","off"].map(m=>`<option value="${m}" ${r.execution_mode===m?"selected":""}>${MODE_CN[m]}</option>`).join("")}</select></td>
+      <td>v${r.rule_version}</td><td>${h.enforce||0}</td><td>${h.shadow||0}</td><td>${h.blocked||0}</td>
+      <td>${h.sampled ? pct(h.precision) + `（${h.sampled} 例）` : "-"}</td>
+      <td><button class="btn ghost" onclick="ruleVersions('${r.rule_id}')">版本</button></td></tr>`; }).join("")}</table></div>
+    <div id="rgVer"></div></div>`;
+}
+async function setRuleMode(id, mode) {
+  const note = prompt(`把 ${id} 切换为「${MODE_CN[mode]}」，请写明依据（如抽检结果）：`);
+  if (note === null) return registryView();
+  await api(`/admin/api/registry/${id}/mode`, {method:"POST", body: JSON.stringify({execution_mode: mode, note})});
+  registryView();
+}
+async function ruleVersions(id) {
+  const vs = await api(`/admin/api/registry/${id}/versions`);
+  $("#rgVer").innerHTML = `<h4>${id} 的版本历史</h4>` + (vs.map(v => `<div class="ev"><b>v${v.rule_version}</b> · ${esc(v.created_at)} · ${esc(v.actor)} · ${esc(v.note)}
+    · 模式 ${MODE_CN[v.body.execution_mode]||v.body.execution_mode}
+    ${ME.role==="admin" ? `<button class="btn ghost" onclick="rollbackRule('${id}', ${v.rule_version})">回滚到此版本</button>` : ""}</div>`).join("")
+    || '<p class="muted">还没有改动过（第一次修改时会自动记下初始版本）</p>');
+}
+async function rollbackRule(id, v) {
+  if (!confirm(`把 ${id} 回滚到第 ${v} 版？会存成一个新版本，历史保留。`)) return;
+  await api(`/admin/api/registry/${id}/rollback`, {method:"POST", body: JSON.stringify({version: v})});
+  registryView();
 }
 
 // ---------- 评估 ----------

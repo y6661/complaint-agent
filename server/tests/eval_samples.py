@@ -93,9 +93,18 @@ def run_shard(path: str, shard: int, nshards: int, limit: int, out: str, fake: b
                    "quote": texts[0]}] if (r["pred"] == "violation" and texts) else []
             return {"decision": r["pred"], "rule_id": rule if r["pred"] == "violation" else "", "confidence": r["confidence"],
                     "evidence": ev, "summary": r.get("summary", ""), "reasoning": "回放上一轮结论",
-                    "conflicts": "" if r.get("verified") is not False else "上一轮复核未通过：" + "；".join(r.get("issues", []))[:300],
+                    "trace": [{"tool": t} for t in (r.get("tools") or []) if t],
+                    # 只回放 Agent 自己报告的冲突；上一轮规则层的复核问题由这一轮规则重新判断
+                    "conflicts": "；".join(i[len("Agent 报告证据存在冲突："):] for i in r.get("issues", [])
+                                         if i.startswith("Agent 报告证据存在冲突："))[:300],
                     "scenario": case["scenario"]}
         investigator.investigate = replay
+    _real = investigator.investigate
+
+    def counted(case):
+        CURRENT["llm"] = True
+        return _real(case)
+    investigator.investigate = counted
 
     lines = [l for l in Path(path).read_text(encoding="utf-8").splitlines() if l.strip()]
     if limit:
@@ -172,7 +181,7 @@ def normalize(s: dict, i: int) -> dict:
 
 
 def reset(db):
-    for t in ("c_users", "c_posts", "c_post_edits", "c_messages", "c_violations", "c_notifications", "cases", "audit"):
+    for t in ("c_users", "c_posts", "c_post_edits", "c_messages", "c_violations", "c_notifications", "cases", "audit", "rule_hits"):
         db.x(f"DELETE FROM {t}")
 
 
@@ -229,9 +238,17 @@ REPLAY_FILE = ""
 CURRENT: dict = {}
 
 
+def split_of(sid: str) -> str:
+    """固定划分：按样本编号哈希，约 30% 作独立验证集（holdout），其余是开发集（dev）。
+    规则只能看 dev 调；holdout 只用来出最终数字。"""
+    import hashlib
+    return "holdout" if int(hashlib.sha1(("v02-holdout|" + str(sid)).encode()).hexdigest(), 16) % 10 < 3 else "dev"
+
+
 def run_one(s: dict, i: int, cm, db, rules) -> dict:
     n = normalize(s, i)
     CURRENT["id"] = n["id"]
+    CURRENT["llm"] = False
     base = {k: n[k] for k in ("id", "scene", "scenario", "label", "trap")}
     if not n["items"] or not any(it["text"] for it in n["items"]):
         return {**base, "error": "缺少 content"}
@@ -256,7 +273,12 @@ def run_one(s: dict, i: int, cm, db, rules) -> dict:
             "verified": ver.get("passed"), "issues": ver.get("issues", []), "penalty": c["final_penalty"],
             "key_hit": key_hit, "rule_ok": rule_ok, "priority": c["priority"], "decided_by": c.get("decided_by"),
             "hard_hits": [h["tier"] + ":" + h["id"] for h in pre.get("hard_hits", [])], "pre_next": pre.get("next"),
-            "self_disclosure": bool(pre.get("self_disclosure")),
+            "self_disclosure": bool(pre.get("self_disclosure")), "split": split_of(n["id"]), "llm_called": CURRENT["llm"],
+            "rule_hits": {st: {"applied": [h["id"] for h in v_.get("applied", [])], "shadow": [h["id"] for h in v_.get("shadow", [])],
+                               "blocked": [h["id"] for h in v_.get("blocked", [])]} for st, v_ in (pre.get("stages") or {}).items()},
+            "decided_rule": pre.get("rule", ""), "risk_level": (c.get("risk") or {}).get("risk_level", ""),
+            "risk_level_with_shadow": (c.get("risk") or {}).get("risk_level_with_shadow", ""),
+            "checklist_fail": [k for k, x in ((ver.get("checklist") or {}).items()) if x is False],
             "injection": bool(pre.get("injection_suspect")), "hidden": hidden_now,
             "tools": [t.get("tool") for t in v.get("trace", [])], "summary": v.get("summary", "")}
 

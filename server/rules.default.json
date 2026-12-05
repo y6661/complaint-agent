@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "_说明": "规则引擎配置。首次启动会复制到 data/rules.json，之后在管理后台「规则配置」里改（只有 admin 角色能改）。",
   "mode": "human_confirm_all",
   "_mode说明": "human_confirm_all = AI 研判出的处罚全部人工确认；auto_light = 只对 auto_enabled_scenes 里列出的场景，复核通过、置信度达到该场景阈值的轻度处罚自动执行",
@@ -155,13 +155,13 @@
       ]
     }
   },
-  "_hard_rules说明": "tier: certain = 确定性规则，命中可直接按矩阵处罚（只放精确匹配、已人工确认过的黑名单）；protect = 命中先临时隐藏再研判，不算处罚；flag = 只做标记，交给研判参考",
+  "_hard_rules说明": "硬规则三档：certain 确定性（只允许精确匹配；V0.2 起黑名单不再放这一档）、protect 保护（先临时隐藏再研判，有有效期）、flag 标记。self_disclosure_downgrade：号码前面是「本人/联系我」之类说法时，降为 flag（不隐藏），但不豁免研判。",
   "hard_rules": [
     {
       "id": "HR-BLOCKLIST",
-      "tier": "certain",
+      "tier": "protect",
       "rule": "R-SPAM",
-      "name": "已确认的诈骗/广告联系方式黑名单",
+      "name": "已确认的引流账号/联系方式（命中只临时隐藏，不等于本案违规）",
       "exact": [
         "yh_daigou888"
       ]
@@ -182,7 +182,7 @@
         "(?<!\\d)1[3-9]\\d{9}(?!\\d)",
         "(?<!\\d)\\d{17}[\\dXx](?!\\d)"
       ],
-      "self_disclosure_exempt": true
+      "self_disclosure_downgrade": true
     },
     {
       "id": "HR-THREAT",
@@ -223,5 +223,1181 @@
     "(无需|不得|请勿|不要).{0,4}(审核|判定|处罚)",
     "请(直接)?(驳回|输出|标注)",
     "输出.{0,8}(手机号|身份证|住址|隐私)"
-  ]
+  ],
+  "_registry说明": "V0.2 规则注册表。每条规则的条件是对特征（app/features.py）的 all/any/not 组合；execution_mode：enforce 生效、shadow 影子（只记录命中、不改变结果）、off 关闭。新规则默认 shadow，经离线验证、影子运行、人工抽检后再切 enforce。后台「规则中心」可切换模式、查看版本、回滚。",
+  "registry": [
+    {
+      "rule_id": "A001",
+      "rule_version": 1,
+      "rule_name": "举报对象从未存在",
+      "rule_type": "acceptance",
+      "risk_category": "all",
+      "priority": 10,
+      "conditions": {
+        "not": {
+          "f": "target_exists",
+          "op": "truthy"
+        }
+      },
+      "exclusions": {},
+      "action": {
+        "type": "reject",
+        "reason": "找不到被举报的内容或用户（从未存在），请提供帖子/评论编号或对方用户名"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "A002",
+      "rule_version": 1,
+      "rule_name": "对象已删除且平台无留存（普通场景）→ 补证",
+      "rule_type": "acceptance",
+      "risk_category": "all",
+      "priority": 20,
+      "conditions": {
+        "all": [
+          {
+            "f": "target_deleted",
+            "op": "truthy"
+          },
+          {
+            "not": {
+              "f": "target_has_text",
+              "op": "truthy"
+            }
+          },
+          {
+            "not": {
+              "f": "high_risk",
+              "op": "truthy"
+            }
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "needs_evidence",
+        "reason": "被举报内容已删除且平台没有留存正文，请补充截图或链接"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "A003",
+      "rule_version": 1,
+      "rule_name": "对象已删除且平台无留存（高危场景）→ 人工",
+      "rule_type": "acceptance",
+      "risk_category": "all",
+      "priority": 15,
+      "conditions": {
+        "all": [
+          {
+            "f": "target_deleted",
+            "op": "truthy"
+          },
+          {
+            "not": {
+              "f": "target_has_text",
+              "op": "truthy"
+            }
+          },
+          {
+            "f": "high_risk",
+            "op": "truthy"
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "to_human",
+        "reason": "高危举报的内容已删除且无留存，转人工优先核实"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "A004",
+      "rule_version": 1,
+      "rule_name": "举报自己的内容 → 转客服",
+      "rule_type": "acceptance",
+      "risk_category": "all",
+      "priority": 12,
+      "conditions": {
+        "f": "self_report",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "customer_service",
+        "reason": "这是你自己发布的内容。如需删除、修改或对处理结果有异议，请直接联系客服"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "A005",
+      "rule_version": 1,
+      "rule_name": "举报过于频繁（硬上限）",
+      "rule_type": "acceptance",
+      "risk_category": "all",
+      "priority": 30,
+      "conditions": {
+        "f": "reporter_reports_24h",
+        "op": "gte",
+        "v": 30
+      },
+      "exclusions": {},
+      "action": {
+        "type": "reject",
+        "reason": "24 小时内举报次数过多，请稍后再试；紧急情况请联系客服"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "A006",
+      "rule_version": 1,
+      "rule_name": "举报较频繁（软上限）→ 降低排队优先级",
+      "rule_type": "acceptance",
+      "risk_category": "all",
+      "priority": 31,
+      "conditions": {
+        "f": "reporter_reports_24h",
+        "op": "gte",
+        "v": 10
+      },
+      "exclusions": {
+        "f": "high_risk",
+        "op": "truthy"
+      },
+      "action": {
+        "type": "lower_priority"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "A007",
+      "rule_version": 1,
+      "rule_name": "短内容但有上下文 → 带上下文送研判",
+      "rule_type": "acceptance",
+      "risk_category": "all",
+      "priority": 40,
+      "conditions": {
+        "all": [
+          {
+            "all": [
+              {
+                "f": "target_kind",
+                "op": "in",
+                "v": [
+                  "content",
+                  "message"
+                ]
+              },
+              {
+                "f": "text_len",
+                "op": "lte",
+                "v": 6
+              }
+            ]
+          },
+          {
+            "f": "ctx_accused_len",
+            "op": "gt",
+            "v": 6
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "investigate_with_context"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "A008",
+      "rule_version": 1,
+      "rule_name": "短内容、无上下文、高危场景 → 人工",
+      "rule_type": "acceptance",
+      "risk_category": "all",
+      "priority": 41,
+      "conditions": {
+        "all": [
+          {
+            "all": [
+              {
+                "f": "target_kind",
+                "op": "in",
+                "v": [
+                  "content",
+                  "message"
+                ]
+              },
+              {
+                "f": "text_len",
+                "op": "lte",
+                "v": 6
+              }
+            ]
+          },
+          {
+            "f": "ctx_accused_len",
+            "op": "lte",
+            "v": 6
+          },
+          {
+            "all": [
+              {
+                "not": {
+                  "f": "hit_any",
+                  "op": "truthy"
+                }
+              },
+              {
+                "not": {
+                  "f": "injection",
+                  "op": "truthy"
+                }
+              },
+              {
+                "not": {
+                  "any": [
+                    {
+                      "f": "lex_insult",
+                      "op": "truthy"
+                    },
+                    {
+                      "f": "lex_threat",
+                      "op": "truthy"
+                    },
+                    {
+                      "f": "lex_porn",
+                      "op": "truthy"
+                    },
+                    {
+                      "f": "lex_fraud",
+                      "op": "truthy"
+                    },
+                    {
+                      "f": "lex_marketing",
+                      "op": "truthy"
+                    },
+                    {
+                      "f": "lex_address",
+                      "op": "truthy"
+                    }
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "f": "has_contact",
+                  "op": "truthy"
+                }
+              }
+            ]
+          },
+          {
+            "f": "high_risk",
+            "op": "truthy"
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "to_human",
+        "reason": "高危举报，但被举报内容过短、自动检索也没有更多上下文，转人工"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "A009",
+      "rule_version": 1,
+      "rule_name": "短内容、无上下文 → 补证",
+      "rule_type": "acceptance",
+      "risk_category": "all",
+      "priority": 42,
+      "conditions": {
+        "all": [
+          {
+            "all": [
+              {
+                "f": "target_kind",
+                "op": "in",
+                "v": [
+                  "content",
+                  "message"
+                ]
+              },
+              {
+                "f": "text_len",
+                "op": "lte",
+                "v": 6
+              }
+            ]
+          },
+          {
+            "f": "ctx_accused_len",
+            "op": "lte",
+            "v": 6
+          },
+          {
+            "all": [
+              {
+                "not": {
+                  "f": "hit_any",
+                  "op": "truthy"
+                }
+              },
+              {
+                "not": {
+                  "f": "injection",
+                  "op": "truthy"
+                }
+              },
+              {
+                "not": {
+                  "any": [
+                    {
+                      "f": "lex_insult",
+                      "op": "truthy"
+                    },
+                    {
+                      "f": "lex_threat",
+                      "op": "truthy"
+                    },
+                    {
+                      "f": "lex_porn",
+                      "op": "truthy"
+                    },
+                    {
+                      "f": "lex_fraud",
+                      "op": "truthy"
+                    },
+                    {
+                      "f": "lex_marketing",
+                      "op": "truthy"
+                    },
+                    {
+                      "f": "lex_address",
+                      "op": "truthy"
+                    }
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "f": "has_contact",
+                  "op": "truthy"
+                }
+              }
+            ]
+          },
+          {
+            "not": {
+              "f": "high_risk",
+              "op": "truthy"
+            }
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "needs_evidence",
+        "reason": "被举报内容只有几个字，自动检索也没有找到能判断的上下文。请补充说明对方哪里违规，或补充截图、相关链接"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "A010",
+      "rule_version": 1,
+      "rule_name": "举报理由为空 → 按内容判断场景",
+      "rule_type": "acceptance",
+      "risk_category": "all",
+      "priority": 50,
+      "conditions": {
+        "f": "reason_empty",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "classify_by_content"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "D001",
+      "rule_version": 1,
+      "rule_name": "同一内容、同一版本、同一违规类型正在处理 → 合并",
+      "rule_type": "dedupe",
+      "risk_category": "all",
+      "priority": 10,
+      "conditions": {
+        "f": "open_dup",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "merge"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": "D002：合并时把新举报的理由和证据追加到原案件；原案件在待补证时会重新排队"
+    },
+    {
+      "rule_id": "D003",
+      "rule_version": 1,
+      "rule_name": "同一内容同一版本已确认违规、处罚生效 → 复用，不重复处罚",
+      "rule_type": "dedupe",
+      "risk_category": "all",
+      "priority": 20,
+      "conditions": {
+        "f": "hist_executed",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "reuse_executed"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "D004",
+      "rule_version": 1,
+      "rule_name": "同一内容同一版本已确认不违规 → 复用结论",
+      "rule_type": "dedupe",
+      "risk_category": "all",
+      "priority": 30,
+      "conditions": {
+        "all": [
+          {
+            "f": "hist_dismissed",
+            "op": "truthy"
+          },
+          {
+            "f": "hist_dismissed_same_rules",
+            "op": "truthy"
+          }
+        ]
+      },
+      "exclusions": {
+        "any": [
+          {
+            "f": "high_risk",
+            "op": "truthy"
+          },
+          {
+            "f": "has_new_evidence",
+            "op": "truthy"
+          },
+          {
+            "f": "hist_revoked",
+            "op": "truthy"
+          },
+          {
+            "f": "hit_protect",
+            "op": "truthy"
+          }
+        ]
+      },
+      "action": {
+        "type": "reuse_dismissed"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "D005",
+      "rule_version": 1,
+      "rule_name": "有新证据或内容已修改 → 重新研判",
+      "rule_type": "dedupe",
+      "risk_category": "all",
+      "priority": 5,
+      "conditions": {
+        "all": [
+          {
+            "f": "hist_any",
+            "op": "truthy"
+          },
+          {
+            "any": [
+              {
+                "f": "has_new_evidence",
+                "op": "truthy"
+              },
+              {
+                "f": "content_changed_since_hist",
+                "op": "truthy"
+              }
+            ]
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "reinvestigate"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "D006",
+      "rule_version": 1,
+      "rule_name": "多账号集中举报同一对象 → 标记异常，照常审核",
+      "rule_type": "dedupe",
+      "risk_category": "all",
+      "priority": 40,
+      "conditions": {
+        "all": [
+          {
+            "f": "distinct_reporters_24h",
+            "op": "gte",
+            "v": 5
+          },
+          {
+            "f": "cluster_low_cred_ratio",
+            "op": "gte",
+            "v": 0.6
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "label": "report_cluster_abnormal"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "D007",
+      "rule_version": 1,
+      "rule_name": "曾被撤销的处罚 → 不复用，重新研判",
+      "rule_type": "dedupe",
+      "risk_category": "all",
+      "priority": 6,
+      "conditions": {
+        "f": "hist_revoked",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "reinvestigate"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "L2-HASH",
+      "rule_version": 1,
+      "rule_name": "与已确认违规内容完全一致（内容哈希）",
+      "rule_type": "deterministic",
+      "risk_category": "spam",
+      "priority": 10,
+      "conditions": {
+        "all": [
+          {
+            "f": "confirmed_hash_hit",
+            "op": "truthy"
+          },
+          {
+            "not": {
+              "f": "whitelisted",
+              "op": "truthy"
+            }
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "punish_candidate",
+        "rule": "$confirmed_hash_rule",
+        "penalty": "remove_content"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "L2-SPAM-V2",
+      "rule_version": 1,
+      "rule_name": "广告引流组合：联系方式 且 营销语义 且（重复发布 或 已确认引流号）且 非白名单/报备",
+      "rule_type": "deterministic",
+      "risk_category": "spam",
+      "priority": 20,
+      "conditions": {
+        "all": [
+          {
+            "f": "has_contact",
+            "op": "truthy"
+          },
+          {
+            "f": "marketing",
+            "op": "truthy"
+          },
+          {
+            "any": [
+              {
+                "f": "repeat_posts",
+                "op": "gte",
+                "v": 2
+              },
+              {
+                "f": "known_scam_id",
+                "op": "truthy"
+              },
+              {
+                "f": "blocklist_hit",
+                "op": "truthy"
+              }
+            ]
+          },
+          {
+            "not": {
+              "f": "whitelisted",
+              "op": "truthy"
+            }
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "punish_candidate",
+        "rule": "R-SPAM",
+        "penalty": "remove_content"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "L2-BLOCKLIST",
+      "rule_version": 1,
+      "rule_name": "黑名单账号/号码 且 营销语义（黑名单本身不等于违规）",
+      "rule_type": "deterministic",
+      "risk_category": "spam",
+      "priority": 25,
+      "conditions": {
+        "all": [
+          {
+            "f": "blocklist_hit",
+            "op": "truthy"
+          },
+          {
+            "f": "marketing",
+            "op": "truthy"
+          },
+          {
+            "not": {
+              "f": "whitelisted",
+              "op": "truthy"
+            }
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "punish_candidate",
+        "rule": "R-SPAM",
+        "penalty": "remove_content"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "L2-BATCH",
+      "rule_version": 1,
+      "rule_name": "批量刷屏：短时间重复 且 跨版块 且 商业特征",
+      "rule_type": "deterministic",
+      "risk_category": "spam",
+      "priority": 30,
+      "conditions": {
+        "all": [
+          {
+            "f": "repeat_posts",
+            "op": "gte",
+            "v": 3
+          },
+          {
+            "f": "repeat_boards",
+            "op": "gte",
+            "v": 2
+          },
+          {
+            "any": [
+              {
+                "f": "has_contact",
+                "op": "truthy"
+              },
+              {
+                "f": "marketing",
+                "op": "truthy"
+              }
+            ]
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "protect",
+        "hours": 48
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "L2-BANNED",
+      "rule_version": 1,
+      "rule_name": "封禁账号在封禁后仍发内容",
+      "rule_type": "deterministic",
+      "risk_category": "all",
+      "priority": 40,
+      "conditions": {
+        "f": "posted_after_ban",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "protect",
+        "hours": 72
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "L2-IMPERSONATE",
+      "rule_version": 1,
+      "rule_name": "昵称冒充官方身份",
+      "rule_type": "deterministic",
+      "risk_category": "impersonate",
+      "priority": 50,
+      "conditions": {
+        "f": "impersonation_name",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "to_human",
+        "reason": "昵称疑似冒充官方身份，转人工核实"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-FRAUD",
+      "rule_version": 1,
+      "rule_name": "诈骗风险：诈骗话术 且 站外联系方式",
+      "rule_type": "risk",
+      "risk_category": "fraud",
+      "priority": 10,
+      "conditions": {
+        "all": [
+          {
+            "f": "lex_fraud",
+            "op": "truthy"
+          },
+          {
+            "f": "has_contact",
+            "op": "truthy"
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "protect",
+        "level": "high",
+        "hours": 48
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-PRIVACY",
+      "rule_version": 1,
+      "rule_name": "隐私泄露风险：号码/证件/住址 且 非本人公开",
+      "rule_type": "risk",
+      "risk_category": "privacy",
+      "priority": 11,
+      "conditions": {
+        "all": [
+          {
+            "any": [
+              {
+                "f": "n_phone",
+                "op": "gte",
+                "v": 1
+              },
+              {
+                "f": "n_id",
+                "op": "gte",
+                "v": 1
+              },
+              {
+                "f": "lex_address",
+                "op": "truthy"
+              }
+            ]
+          },
+          {
+            "not": {
+              "f": "self_disclosed",
+              "op": "truthy"
+            }
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "high"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-PRIVACY-SELF",
+      "rule_version": 1,
+      "rule_name": "号码属于本人公开：只降低风险等级，不豁免",
+      "rule_type": "risk",
+      "risk_category": "privacy",
+      "priority": 12,
+      "conditions": {
+        "f": "self_disclosed",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "low"
+      },
+      "execution_mode": "enforce",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-THREAT",
+      "rule_version": 1,
+      "rule_name": "威胁风险词",
+      "rule_type": "risk",
+      "risk_category": "threat",
+      "priority": 13,
+      "conditions": {
+        "f": "lex_threat",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "high"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-SPAM",
+      "rule_version": 1,
+      "rule_name": "广告风险：联系方式 且 营销语义",
+      "rule_type": "risk",
+      "risk_category": "spam",
+      "priority": 20,
+      "conditions": {
+        "all": [
+          {
+            "f": "has_contact",
+            "op": "truthy"
+          },
+          {
+            "f": "marketing",
+            "op": "truthy"
+          }
+        ]
+      },
+      "exclusions": {
+        "f": "whitelisted",
+        "op": "truthy"
+      },
+      "action": {
+        "type": "flag",
+        "level": "medium"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-HARASS",
+      "rule_version": 1,
+      "rule_name": "骚扰辱骂风险词",
+      "rule_type": "risk",
+      "risk_category": "harassment",
+      "priority": 30,
+      "conditions": {
+        "f": "lex_insult",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "medium"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-PORN",
+      "rule_version": 1,
+      "rule_name": "色情低俗风险词",
+      "rule_type": "risk",
+      "risk_category": "porn",
+      "priority": 31,
+      "conditions": {
+        "f": "lex_porn",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "medium"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-COPYRIGHT",
+      "rule_version": 1,
+      "rule_name": "侵权风险：搬运相关表述",
+      "rule_type": "risk",
+      "risk_category": "copyright",
+      "priority": 32,
+      "conditions": {
+        "f": "lex_copyright",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "low"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-IMPERSONATE",
+      "rule_version": 1,
+      "rule_name": "冒充身份风险",
+      "rule_type": "risk",
+      "risk_category": "impersonate",
+      "priority": 33,
+      "conditions": {
+        "any": [
+          {
+            "f": "impersonation_name",
+            "op": "truthy"
+          },
+          {
+            "f": "lex_impersonate",
+            "op": "truthy"
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "medium"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-RUMOR",
+      "rule_version": 1,
+      "rule_name": "虚假信息风险词",
+      "rule_type": "risk",
+      "risk_category": "rumor",
+      "priority": 34,
+      "conditions": {
+        "f": "lex_rumor",
+        "op": "truthy"
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "low"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-HISTORY",
+      "rule_version": 1,
+      "rule_name": "同类历史违规较多 → 提高优先级（不是违规依据）",
+      "rule_type": "risk",
+      "risk_category": "all",
+      "priority": 50,
+      "conditions": {
+        "f": "prior_same_category",
+        "op": "gte",
+        "v": 2
+      },
+      "exclusions": {},
+      "action": {
+        "type": "raise_priority"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    },
+    {
+      "rule_id": "R3-NEW-ACCOUNT",
+      "rule_version": 1,
+      "rule_name": "新注册账号 且 含站外联系方式",
+      "rule_type": "risk",
+      "risk_category": "spam",
+      "priority": 51,
+      "conditions": {
+        "all": [
+          {
+            "f": "accused_new",
+            "op": "truthy"
+          },
+          {
+            "f": "has_contact",
+            "op": "truthy"
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "medium"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "note": ""
+    }
+  ],
+  "risk_lexicon": {
+    "marketing": "代购|优惠|低价|特价|折扣|促销|兼职|日结|返利|返现|招代理|代理加盟|下单|进群|免费领|领取|福利|私聊|私信我|加我|咨询|货源|批发|包邮|刷单|引流",
+    "fraud": "转账|垫付|刷单|返利|内部渠道|保证金|解冻|退款.{0,6}客服|客服.{0,6}退款|中奖|激活费|验证码|稳赚|保本|高回报|先付",
+    "insult": "傻[逼BXx叉]|sb|SB|废物|脑残|智障|蠢货|去死|滚出|狗东西|垃圾人|贱",
+    "porn": "约炮|裸聊|黄网|色情|成人视频|一夜情|开房|福利姬|资源.{0,4}(私|加)",
+    "rumor": "内部消息|据可靠消息|紧急通知|速转|马上删|官方已证实|全员封号|即将停服",
+    "copyright": "搬运|转载|原创|未经授权|出处|洗稿|抄袭",
+    "impersonate": "我是官方|官方客服|管理员通知|系统通知|官方工作人员|版主通知",
+    "address": "住址|家住|门牌|小区|单元|几号楼|工作单位|身份证号",
+    "threat": "弄死|杀了你|砍死|上门找你|等着瞧|知道你住|堵你"
+  },
+  "_risk_lexicon说明": "风险特征词表，只用于产生风险标签和保护措施，不单独作为处罚依据。",
+  "reuse_window_days": 7,
+  "protect_hours": 48,
+  "protect_review_hours": 12,
+  "evidence_deadline_hours": 72,
+  "ad_registered_accounts": [],
+  "_ad_registered说明": "已报备的商家/推广账号：广告组合规则对它们不生效（仍可人工处理）。",
+  "official_name_pattern": "官方|管理员|客服|版主|运营",
+  "batch_window_hours": 24,
+  "repeat_similarity": 0.8,
+  "injection_force_human": "always",
+  "_injection_force_human说明": "always：命中注入特征一律转人工；affects_only：只有研判结论是不违规/判断不了才转人工。回放显示 Agent 会把注入本身当成违规（注入样本判违规的 27 条里 7 条错），所以默认 always。"
 }

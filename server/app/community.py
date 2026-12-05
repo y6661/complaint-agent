@@ -37,6 +37,8 @@ def init():
     with db._lock:
         db._db.executescript(SCHEMA)
         db._db.commit()
+    # V0.2：作者删除 ≠ 从未存在。deleted=1 表示作者/平台已删除，正文是否还留存看 content 是否为空
+    db.add_columns("c_posts", {"deleted": "INTEGER DEFAULT 0", "deleted_at": "TEXT DEFAULT ''"})
     if db.one("SELECT COUNT(*) n FROM c_users")["n"]:
         return
     data = json.loads((config.SERVER_DIR / "mockdata" / "community.json").read_text(encoding="utf-8"))
@@ -133,7 +135,36 @@ def similar_contents(cid: str, threshold: float = 0.5) -> list[dict]:
     return sorted(out, key=lambda x: -x["similarity"])
 
 
+def thread_items(cid: str) -> list[dict]:
+    """内容所在的整个帖子：主帖 + 全部评论（含已隐藏、已删除的），按时间排序。"""
+    c = get_content(cid)
+    if not c:
+        return []
+    root = c["id"] if c["kind"] == "post" else c["parent_id"]
+    return db.q("SELECT * FROM c_posts WHERE id=? OR parent_id=? ORDER BY created_at, id", (root, root))
+
+
+def recent_posts_by(username: str, around: str, hours: int = 24) -> list[dict]:
+    """某用户在某时间点前后 hours 小时内发的内容（批量刷屏判断用）。"""
+    t = dt.datetime.strptime(around[:19], "%Y-%m-%d %H:%M:%S") if around else dt.datetime.now()
+    lo = (t - dt.timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+    hi = (t + dt.timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+    return db.q("SELECT id, board, content, created_at FROM c_posts WHERE author=? AND created_at BETWEEN ? AND ?",
+                (username, lo, hi))
+
+
+def similarity(a: str, b: str) -> float:
+    x, y = _bigrams(a), _bigrams(b)
+    return len(x & y) / len(x | y) if x and y else (1.0 if a and a == b else 0.0)
+
+
 # ---------------- 写（只给规则引擎执行层用） ----------------
+def delete_content(cid: str, keep_text: bool = True):
+    """作者删除（模拟）。keep_text=False 表示平台没有留存正文（硬删除）。"""
+    db.x("UPDATE c_posts SET deleted=1, deleted_at=?" + ("" if keep_text else ", content=''") + " WHERE id=?",
+         (db.now(), cid))
+
+
 def hide_content(cid: str, reason: str):
     db.x("UPDATE c_posts SET hidden=1, hidden_reason=? WHERE id=?", (reason, cid))
 
