@@ -1,6 +1,6 @@
 # 03 模型、数据与评测
 
-> **结论先说：没有任何模型达到上线标准。** 所有模型都只影子运行；内容模型两个登记版本都标记 `synthetic_only`，系统拒绝把它们切成 active；行为模型和恶意举报模型**没有真实训练数据，注册表里没有登记任何版本**。
+> **结论先说：没有任何模型达到上线标准。** 所有当前可用模型仍不具备生产资格；内容模型两个登记版本都标记 `synthetic_only`，系统拒绝把它们切成 active；行为模型和恶意举报模型**没有真实训练数据，注册表里没有登记任何可用于生产的版本**。Batch 5 增加训练任务与生命周期治理，不改变这一结论。
 > 本文所有数字都来自本地训练和评估或免费的规则层回放，只含汇总数字，不含样本原文。没有真实数据支持的结果，一律不得当作生产效果引用。
 > 详细原始表格：[MODEL_EVAL.md](MODEL_EVAL.md)（V1.1 对照）、[EVALUATION.md](EVALUATION.md)（V1.0 回放）。
 
@@ -42,10 +42,10 @@
 | 内容模型 | `ml.group_split(text)` + `group_split(text, "v06-calib")` | 按标准化文本哈希：holdout 30%；剩余里再分 30% 作 Platt 校准集 | 训练 400 / 校准 152 / 验证 248 |
 | 检索评测 | `tests.eval_retrieval.group_split` | `"v05-group|"` 盐，按文本分组 | 入库 573 / 查询 227 |
 | 行为/举报模型 | `tools.train_tabular` | 按账号分组（behavior 按被举报人，report 按举报人），同一账号不跨集 | 训练 692 / 校准 162 / 验证 346（synthetic-demo） |
-| 真实数据集（V2 Batch 2，未合并） | `datasets.assign_splits` | 先按举报时间取最后 20% 作 oot（时间外推）；其余按文本分组哈希（盐 `v2-batch2-split`）分 holdout 20% / train；组内晚于切点的条目 excluded | 视数据而定 |
+| 真实数据集（V2.0 Batch 2，已合并到 main） | `datasets.assign_splits` | 先按举报时间取最后 20% 作 oot（时间外推）；其余按文本分组哈希（盐 `v2-batch2-split`）分 holdout 20% / train；组内晚于切点的条目 excluded | 视数据而定 |
 
 - **文本分组**：同一文本及其变体写法（`squash` 后相同）永远在同一边。改成按文本分组后，跨集重复从 127 组降到 0。按 ID 划分的旧 holdout 数字偏乐观，V1.1 起不再使用。
-- **时间外验证（out-of-time）：`main` 上没有实现；V2 Batch 2 分支已实现工具（`datasets.py` + `evaluation.py`，oot 出最终数字），但还没有真实数据可评。** 合成样本没有可信的时间分布，做时间切分没有意义。`train_tabular --source db` 只做了「特征快照时间不晚于标签时间」的检查（防时间穿越），这不等于时间外验证。接入真实数据后必须加：按定案时间切，最近 20–30% 作测试集（见 05 文档 P0-3）。
+- **时间外验证（out-of-time）：Batch 2 的 `datasets.assign_splits` 与 `evaluation.evaluate` 已合并到 `main`，支持按举报时间取最后 20% 作为 `oot`，其余样本再按标准化文本分组划分 train / holdout，并排除跨时间重复组。当前没有真实举报数据和可信时间分布，因此尚无有效的真实 oot 指标。`train_tabular --source db` 的特征时间检查仍只是防时间穿越，不等于时间外验证。
 - 规则只能看 dev 调，holdout 只出最终数字。
 
 ## 4. 数据泄漏检查
@@ -155,7 +155,7 @@ synthetic-demo 结果（**只证明流程能跑通，不用于任何决策，没
 
 V1.1 回放与 V1.0 完全一致：新增的模型/检索/融合都是影子，不改变结论，这正是预期。复现：`python -m tests.metrics_v1 --samples data/samples/samples.jsonl 基线=data/eval/runs/20261204-llm-baseline/results.jsonl V11=data/eval/runs/20261205-v11-replay/results.jsonl`（参数格式见 04 文档）。
 
-LLM 侧指标（研判准确率、时延、单次成本）**没有测**：Aris 要求暂不做，任何 LLM 指标测试都需要他同意费用。
+LLM 侧真实指标（研判准确率、时延、单次成本）**仍没有测**。Batch 5 已增加按模型和调度层的成本 / 质量统计能力，但这不代表已完成真实数据评估；任何会实际调用付费 LLM 的指标测试，仍须先取得 Aris 对费用的明确同意。
 
 ## 9. 训练与替换流程（摘要，命令见 04 文档）
 
@@ -166,7 +166,7 @@ LLM 侧指标（研判准确率、时延、单次成本）**没有测**：Aris �
 5. 经 Aris 同意：模型中心切 active（合成数据版本会被拒绝）；再经同意才可能 `fusion.shadow_signals=false`。
 6. 回滚：模型中心把 active 改回 shadow/retired，或 `POST /admin/api/models/<name>/rollback`（回到上一个曾经 active 的版本）。纯 Python 版本永远保留在注册表里作基线。
 
-**V2 Batch 1/2 之后的流程（分支上，未合并）**：真实数据走 Batch 2 链路（只读导入 → 双人标注 → 生成并冻结数据集 → `tools.data_batch2 evaluate` 先跑 `content_lr` 基线、再带 `--baseline` 跑候选 → 门槛检查）。候选模型的 `meta.json` 写入 `evaluation.manifest_block()` 的 dataset / evaluation 段；生产切 active 还要求该清单的 SHA-256 在 `MODEL_APPROVED_MANIFESTS` 里（Batch 1 的 `ml._eligible`），这一步由 Aris 批准。合成数据集的评测永远不通过。详见 [BATCH2_DATA.md](BATCH2_DATA.md)。
+**V2.0 Batch 1–5（均已合并到 main）之后的流程**：真实数据先经 Batch 2 导入 / 脱敏 / 双人标注 / 冻结，再按 `train → holdout → oot` 做同数据集评测；Batch 5 的训练任务页可复用该链路并登记模型版本。模型仍须通过真实数据评测门槛、批准清单哈希和生命周期审批，才可申请灰度 / 生产；合成数据集永远不能使模型获得生产资格。Batch 5 同时增加知识库配置与留一法检索评测、LLM 分层登记 / Prompt 版本 / 分级调度 / 成本质量统计，但目前没有真实数据评测，也没有进行付费 LLM 指标测试。详见 [BATCH2_DATA.md](BATCH2_DATA.md) 与 [BATCH5_MODELS.md](BATCH5_MODELS.md)。
 
 ## 10. 已知缺陷与适用边界
 
