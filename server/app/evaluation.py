@@ -102,10 +102,15 @@ def _rows(did: int, split: str) -> list[dict]:
 
 
 def evaluate(dataset_id: int, scorer: str, actor: str, baseline_eval_id: int | None = None,
-             gates: dict | None = None) -> dict:
+             gates: dict | None = None, golden_id: int | None = None) -> dict:
+    from . import experiments
     d = datasets.get(dataset_id)
     if not d or d["status"] != "frozen":
         raise ValueError("只能评测已冻结的数据集")
+    if experiments.is_golden(dataset_id):
+        raise ValueError("黄金评测集不能当训练数据；请用其他数据集训练，并通过 golden_id 在黄金集上评测")
+    if golden_id and (not experiments.is_golden(golden_id) or not datasets.verify(golden_id)["ok"]):
+        raise ValueError("golden_id 必须是哈希核验通过的黄金集")
     if not datasets.verify(dataset_id)["ok"]:
         raise ValueError("数据集内容与冻结哈希不一致")
     if scorer not in available():
@@ -136,6 +141,12 @@ def evaluate(dataset_id: int, scorer: str, actor: str, baseline_eval_id: int | N
         "min_recall": o["recall"] is not None and o["recall"] >= g["min_recall"],
         "max_ece": o["ece"] is not None and o["ece"] <= g["max_ece"],
     }
+    if golden_id:  # V2 No.014：黄金集只打分，不参与训练和阈值选择
+        gold = [{"text": r["text"], "y": int(r["label"] == "violation"), "scene": r["scene"]} for r in datasets.items(golden_id)]
+        leak = experiments.leakage(dataset_id, golden_id)
+        metrics["golden"] = {**_metrics(model.score([r["text"] for r in gold]), [r["y"] for r in gold], th, [r["scene"] for r in gold]),
+                             "dataset_id": golden_id, "sha256": datasets.get(golden_id)["sha256"], "leakage": leak}
+        checks["golden_no_leak"] = leak["ok"]
     if base:
         b_auc, c_auc = base["metrics"]["oot"]["auc"], o["auc"]
         checks["not_worse_than_baseline"] = b_auc is None or (c_auc is not None and c_auc >= b_auc - g["max_auc_drop_vs_baseline"])

@@ -49,6 +49,7 @@ KINDS = {
     "model": "model.manage", "prompt": "model.manage", "llm_model": "model.manage", "llm_dispatch": "model.manage",
     "kb_config": "kb.edit",
     "capability_config": "capability.manage", "golden_set": "model.manage", "experiment": "experiment.run",
+    "review_policy": "review.policy",
 }
 
 SCHEMA = """
@@ -193,7 +194,7 @@ def run_checks(o: dict) -> list[str]:
             VALIDATORS[o["kind"]](o["spec"], o["key"])
         except ValueError as e:
             errs.append(str(e))
-    for fn in CHECKS.get(o["kind"], []):
+    for fn in CHECKS.get(o["kind"], []) + CHECKS.get("*", []):   # "*"：对所有类型生效的检查（V2 No.014 上线前实验记录）
         errs.extend(fn(o) or [])
     return errs
 

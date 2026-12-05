@@ -67,6 +67,9 @@ def submit(algo: str, dataset_id: int, actor: str, baseline_eval_id: int | None 
     d = datasets.get(dataset_id)
     if not d or d["status"] != "frozen":
         raise ValueError("只能用已冻结的数据集训练")
+    from . import experiments
+    if experiments.is_golden(dataset_id):
+        raise ValueError("黄金评测集永远不能用于训练（V2 No.014）")
     jid = db.x("""INSERT INTO training_jobs(algo,model_name,dataset_id,baseline_eval_id,params,status,created_by,created_at)
                   VALUES(?,?,?,?,?,?,?,?)""",
                (algo, ALGOS[algo]["model"] or "", dataset_id, baseline_eval_id,
