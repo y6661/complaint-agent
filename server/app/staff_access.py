@@ -115,12 +115,21 @@ def check_object(staff: dict, kind: str, object_id: int):
     if not db.one("SELECT 1 FROM staff_assignments WHERE kind=? AND object_id=? AND name=?",
                   (kind, object_id, staff["name"])):
         raise HTTPException(404, "未找到可访问的记录")
+    if kind == "case":  # V2 No.016：场景范围
+        c = db.one("SELECT scenario FROM cases WHERE id=?", (object_id,))
+        if c and not scenario_allowed(staff, c["scenario"]):
+            raise HTTPException(404, "未找到可访问的记录")
 
 
 def assigned_filter(staff: dict, kind: str, id_column: str) -> tuple[str, tuple]:
     if staff["role"] == "admin":
         return "1=1", ()
-    return f"{id_column} IN (SELECT object_id FROM staff_assignments WHERE kind=? AND name=?)", (kind, staff["name"])
+    cond, args = f"{id_column} IN (SELECT object_id FROM staff_assignments WHERE kind=? AND name=?)", (kind, staff["name"])
+    sc = (get_scope(staff["name"]) or {}).get("scenarios") if kind == "case" else None
+    if sc:  # V2 No.016：场景范围
+        cond += f" AND {id_column} IN (SELECT id FROM cases WHERE scenario IN ({','.join('?' * len(sc))}))"
+        args = (*args, *sc)
+    return cond, args
 
 
 # ---------------- V2 No.016：临时授权与二次验证 ----------------
@@ -173,3 +182,82 @@ def step_up(staff: dict, password: str):
     found = staff_by_password(password or "")
     if not found or found["name"] != staff["name"]:
         raise HTTPException(403, "需要二次验证：请重新输入你本人的后台口令")
+
+
+# ---------------- V2 No.016：数据范围（场景、环境、操作类型、生产发布权） ----------------
+with db._lock:
+    db._db.executescript("""
+        CREATE TABLE IF NOT EXISTS staff_scopes (
+            name TEXT PRIMARY KEY, spec TEXT NOT NULL, updated_by TEXT, updated_at TEXT
+        );
+    """)
+
+SCOPE_KEYS = ("scenarios", "environments", "operations", "production_release")
+ENVIRONMENTS = ("development", "test", "staging", "production")
+
+
+def _is_read(perm: str) -> bool:
+    return perm == "view" or perm.endswith(".read") or perm in ("audit.view", "rules.registry")
+
+
+def get_scope(name: str) -> dict | None:
+    import json
+    r = db.one("SELECT spec FROM staff_scopes WHERE name=?", (name,))
+    return json.loads(r["spec"]) if r else None
+
+
+def scopes() -> list[dict]:
+    import json
+    return [{**r, "spec": json.loads(r["spec"])} for r in db.q("SELECT * FROM staff_scopes ORDER BY name")]
+
+
+def set_scope(name: str, spec: dict | None, actor: str) -> dict | None:
+    """spec 为空 = 删除范围限制（回到只按角色授权）。管理员不受范围限制。"""
+    import json
+    if name not in staff_table():
+        raise ValueError("账号不存在")
+    if spec is None:
+        db.x("DELETE FROM staff_scopes WHERE name=?", (name,))
+        return None
+    bad = set(spec) - set(SCOPE_KEYS)
+    if bad:
+        raise ValueError(f"不认识的范围项：{'、'.join(sorted(bad))}")
+    for k in ("scenarios", "environments", "operations"):
+        if k in spec and not (isinstance(spec[k], list) and all(isinstance(x, str) and x for x in spec[k])):
+            raise ValueError(f"{k} 须为字符串列表")
+    if not set(spec.get("environments", [])) <= set(ENVIRONMENTS):
+        raise ValueError(f"环境只能是 {'/'.join(ENVIRONMENTS)}")
+    if "production_release" in spec and not isinstance(spec["production_release"], bool):
+        raise ValueError("production_release 须为布尔值")
+    db.x("""INSERT INTO staff_scopes(name,spec,updated_by,updated_at) VALUES(?,?,?,?)
+            ON CONFLICT(name) DO UPDATE SET spec=excluded.spec, updated_by=excluded.updated_by, updated_at=excluded.updated_at""",
+         (name, json.dumps(spec, ensure_ascii=False), actor, db.now()))
+    return spec
+
+
+def scope_denies(staff: dict, perm: str) -> str:
+    """返回拒绝原因；空字符串表示允许。只收紧，不放宽角色权限。"""
+    from . import config
+    if staff.get("role") == "admin":
+        return ""
+    sc = get_scope(staff["name"])
+    if not sc:
+        return ""
+    if _is_read(perm):
+        return ""
+    envs = sc.get("environments")
+    if envs and config.APP_ENV not in envs:
+        return f"数据范围限制：你在当前环境（{config.APP_ENV}）只能查看"
+    ops = sc.get("operations")
+    if ops and perm.split(".")[0] not in ops:
+        return f"数据范围限制：不允许的操作类型 {perm.split('.')[0]}"
+    if perm == "release.production" and sc.get("production_release") is False:
+        return "数据范围限制：没有生产发布权"
+    return ""
+
+
+def scenario_allowed(staff: dict, scenario: str | None) -> bool:
+    if staff.get("role") == "admin":
+        return True
+    sc = get_scope(staff["name"]) or {}
+    return not sc.get("scenarios") or (scenario or "") in sc["scenarios"]

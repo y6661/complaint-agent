@@ -85,6 +85,20 @@ PERMS = {
     "capability.manage": {"admin", "rule_manager", "model_manager"},
     "grant.manage": {"admin"},
     "changes.read": {"admin", "governance_lead", "auditor"},
+    # V2 Batch 7：审核调度、质检、纠错闭环（No.013）、策略实验（No.014）、驾驶舱（No.015）、数据范围与容灾（No.016）
+    "review.queue": {"admin", "governance_lead", "reviewer", "qa"},
+    "review.assign": {"admin", "governance_lead"},
+    "review.policy": {"admin", "governance_lead"},
+    "qa.read": {"admin", "governance_lead", "qa", "auditor"},
+    "qa.sample": {"admin", "governance_lead", "qa"},
+    "qa.judge": {"admin", "qa"},
+    "correction.read": {"admin", "governance_lead", "qa", "rule_manager", "model_manager", "auditor"},
+    "correction.manage": {"admin", "governance_lead", "rule_manager", "model_manager"},
+    "experiment.approve": {"admin", "governance_lead"},
+    "cockpit.read": {"admin", "governance_lead", "rule_manager", "model_manager", "ops", "auditor", "qa"},
+    "scope.manage": {"admin"},
+    "dr.read": {"admin", "ops", "auditor", "governance_lead"},
+    "dr.run": {"admin", "ops"},
 }
 
 

@@ -38,7 +38,8 @@
   - **Batch 4 初筛与策略**：多标签初筛与调度建议、衍生特征、规则走生命周期（可视化编排、回放、灰度）、风险资产生命周期。见 [BATCH4_STRATEGY.md](BATCH4_STRATEGY.md)。
   - **Batch 5 模型与大模型治理**：训练任务与模型生命周期、知识库检索配置与评测、大模型分层登记 / Prompt 版本 / 分级调度 / 成本统计。见 [BATCH5_MODELS.md](BATCH5_MODELS.md)。
   - **Batch 6 工作流与执行**：治理 DAG 工作流（强制安全闸门）、证据分级 E0–E4 与冲突协调、场景矩阵结构、可配置处罚矩阵、执行计划与结果核验、人工执行安全检查。见 [BATCH6_EXECUTION.md](BATCH6_EXECUTION.md)。
-  - 后续批次计划：B5 训练任务 / 知识库配置 / Prompt 与 LLM 分级调度；B6 工作流 / 证据分级与冲突协调 / 处罚矩阵与执行计划；B7 审核调度与 SLA / 质检纠错 / 金标集与实验 / 驾驶舱。
+  - **Batch 7 运营与容灾**：审核调度与分级复核、独立申诉（四种结论）、质检与纠错闭环、黄金集与策略实验、统一指标字典、治理驾驶舱与告警、数据范围、全量备份与恢复演练。见 [BATCH7_OPS.md](BATCH7_OPS.md)。
+  - 产品设计 16 项决策的代码部分已按批次全部落地；需要真实数据或你决定的事项见各批文档最后一节。
 
 接手第一步：
 
@@ -74,7 +75,7 @@ Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_S
 | LLM 研判 | `server/app/investigator.py`；调用治理 `server/app/llm.py` |
 | 模型 | `server/app/ml.py`（`infer`、`load`、`save_model`、`set_status`）；训练 `server/tools/` |
 | 检索 | `server/app/vectors.py`（`search`、`signals`、`ingest_case`、`reindex`） |
-| HTTP 接口 | `server/app/main.py`、`server/app/admin_v1.py`、`server/app/admin_v2.py`（Batch 2）、`admin_v3.py`（Batch 3）、`admin_v4.py`（Batch 4）、`admin_v5.py`（Batch 5）、`admin_v6.py`（Batch 6）；接口清单 [API.md](API.md) |
+| HTTP 接口 | `server/app/main.py`、`server/app/admin_v1.py`、`server/app/admin_v2.py`（Batch 2）、`admin_v3.py`（Batch 3）、`admin_v4.py`（Batch 4）、`admin_v5.py`（Batch 5）、`admin_v6.py`（Batch 6）、`admin_v7.py`（Batch 7）；接口清单 [API.md](API.md) |
 | 后台登录与权限（Batch 1） | `server/app/staff_access.py`（会话、对象分配）、`server/app/rbac.py`（权限点）、`main.perm()` |
 | 真实数据链路（Batch 2） | `server/app/ingest.py` → `privacy.py` → `sample_labels.py` → `datasets.py` → `evaluation.py`，`quality.py`；命令行 `server/tools/data_batch2.py` |
 | 测试 | `server/tests/test_pipeline.py`（端到端）、`test_v1.py`、`test_rules_v02.py`、`test_flow.py`、`test_batch1_security.py`、`test_batch2_data.py`、`test_batch3_governance.py`、`test_batch4_strategy.py`、`test_batch5_models.py`、`test_batch6_execution.py` |

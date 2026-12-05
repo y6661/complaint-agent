@@ -157,6 +157,7 @@ class EvalIn(BaseModel):
     dataset_id: int
     scorer: str = "content_lr"
     baseline_eval_id: Optional[int] = None
+    golden_id: int | None = None   # V2 No.014：额外在黄金集上评测（黄金集不参与训练）
 
 
 @router.get("/evaluations")
@@ -166,7 +167,7 @@ def eval_list(staff: dict = Depends(perm("eval.read"))):
 
 @router.post("/evaluations")
 def eval_run(body: EvalIn, staff: dict = Depends(perm("eval.run"))):
-    e = _400(evaluation.evaluate, body.dataset_id, body.scorer, actor(staff), body.baseline_eval_id)
+    e = _400(evaluation.evaluate, body.dataset_id, body.scorer, actor(staff), body.baseline_eval_id, None, body.golden_id)
     e.pop("_model", None)
     _audit(staff, "离线评测", {"id": e["id"], "dataset": body.dataset_id, "scorer": body.scorer, "passed": e["passed"]})
     return e

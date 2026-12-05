@@ -13,7 +13,7 @@ router = APIRouter(prefix="/admin/api")
 
 
 def can_fn(staff: dict):
-    return lambda p: rbac.can(staff["role"], p) or staff_access.has_grant(staff["name"], p)
+    return lambda p: (rbac.can(staff["role"], p) or staff_access.has_grant(staff["name"], p)) and not staff_access.scope_denies(staff, p)
 
 
 def _audit(staff: dict, action: str, detail):

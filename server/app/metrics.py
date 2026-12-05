@@ -17,7 +17,7 @@ from collections import Counter
 FIRST_ROUTES = ("reject", "customer_service", "merged", "reused_executed", "reused_dismissed", "needs_evidence",
                 "human", "certain_execute", "investigate")
 OPEN = {"received", "screening", "investigating", "pending_review", "executing", "needs_evidence", "appealed"}
-CLOSED = {"executed", "dismissed", "merged", "revoked", "upheld", "closed_insufficient"}
+CLOSED = {"executed", "dismissed", "merged", "revoked", "upheld", "closed_insufficient", "partial"}
 
 
 def classify(r: dict) -> dict:

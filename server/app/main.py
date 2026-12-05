@@ -21,7 +21,7 @@ from . import config
 
 config.validate_http_config()
 
-from . import agent, community, db, rbac, rules, ruleset, staff_access  # noqa: E402
+from . import agent, community, db, rbac, reviewops, rules, ruleset, staff_access  # noqa: E402
 from .kb import INDEX  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -107,6 +107,9 @@ def perm(p: str):
     def dep(staff: dict = Depends(admin_only)) -> dict:
         if not rbac.can(staff["role"], p) and not staff_access.has_grant(staff["name"], p):
             raise HTTPException(403, f"当前角色（{rbac.ROLE_CN.get(staff['role'], staff['role'])}）没有权限：{p}")
+        why = staff_access.scope_denies(staff, p)
+        if why:
+            raise HTTPException(403, why)
         return staff
     return dep
 
@@ -512,6 +515,7 @@ class Decision(BaseModel):
     reason: str = ""
     malicious: bool = False
     accept: bool = False
+    outcome: str = ""   # V2 No.013 申诉：uphold / partial / revoke / need_evidence
 
 
 def _case_or_404(cid):
@@ -536,6 +540,14 @@ def case_approve(cid: int, body: Decision, staff: dict = Depends(perm("case.revi
     if pen in cfg.get("heavy_penalties", []) and staff["role"] != "admin":
         raise HTTPException(403, f"重处罚（{cfg['penalties'][pen]['name']}）需要 admin 角色确认")
     who = actor(staff)
+    try:  # V2 No.013：分级复核（默认策略下直接是最终意见，行为不变）
+        reviewops.vote(c, who, staff["role"], "approve", rule, pen, body.reason)
+    except reviewops.NeedsMore as e:
+        return {"ok": True, "pending": e.info}
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
     if (rule, pen) != (c["final_rule"], c["final_penalty"]):
         rules.audit(cid, who, "人工改判", {"from": [c["final_rule"], c["final_penalty"]], "to": [rule, pen], "reason": body.reason})
     try:
@@ -553,6 +565,16 @@ def case_dismiss(cid: int, body: Decision, staff: dict = Depends(perm("case.revi
     c = _case_or_404(cid)
     if c["kind"] != "report":
         raise HTTPException(400, "只有举报可以驳回")
+    if c["status"] not in ("pending_review", "needs_evidence"):
+        raise HTTPException(409, "案件不在待审核状态，请刷新")
+    try:  # V2 No.013：分级复核
+        reviewops.vote(c, actor(staff), staff["role"], "dismiss", "", "", body.reason)
+    except reviewops.NeedsMore as e:
+        return {"ok": True, "pending": e.info}
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
     if not rules.dismiss(cid, actor(staff), body.reason or "经人工复核未发现违规", body.malicious, from_status=("pending_review", "needs_evidence")):
         raise HTTPException(409, "案件不在待审核状态，请刷新")
     return {"ok": True}
@@ -574,10 +596,16 @@ def case_appeal(cid: int, body: Decision, staff: dict = Depends(perm("case.revie
     c = _case_or_404(cid)
     if c["kind"] != "appeal":
         raise HTTPException(400, "不是申诉")
-    if body.accept and staff["role"] != "admin":
+    outcome = body.outcome or ("revoke" if body.accept else "uphold")
+    if outcome in ("revoke", "partial") and staff["role"] != "admin":
         raise HTTPException(403, "撤销处罚需要 admin 角色")
     try:
-        rules.resolve_appeal(cid, actor(staff), body.accept, body.reason or ("申诉成立" if body.accept else "维持原处罚"))
+        rules.resolve_appeal(cid, actor(staff), outcome in ("revoke", "partial"),
+                             body.reason or rules.APPEAL_OUTCOMES.get(outcome, ""), outcome, body.penalty)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except rules.ExecutionBlocked as e:
+        raise HTTPException(409, f"执行前安全检查未通过：{e}")
     except ValueError as e:
         raise HTTPException(409, str(e))
     return {"ok": True}
@@ -834,3 +862,8 @@ app.include_router(_v5_router)
 from .admin_v6 import router as _v6_router  # noqa: E402
 
 app.include_router(_v6_router)
+
+# ================= V2 Batch 7：审核调度与质检 / 策略实验 / 驾驶舱 / 数据范围与容灾 =================
+from .admin_v7 import router as _v7_router  # noqa: E402
+
+app.include_router(_v7_router)

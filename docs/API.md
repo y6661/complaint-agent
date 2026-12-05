@@ -142,3 +142,45 @@
 | POST | `/admin/api/executions/{eid}/verify` | execution.read | 重新核验执行结果 |
 
 工作流（`workflow`）、场景矩阵（`fusion_matrix`）、处罚矩阵（`penalty_matrix`）的版本管理用 `/admin/api/governance/*`。`POST /admin/api/cases/{cid}/approve` 在人工执行前安全检查未通过时返回 409 和原因。
+
+## V2 Batch 7：审核调度与质检、策略实验、驾驶舱、数据范围与容灾
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/admin/api/review/overview` | review.queue | 审核策略、复核方式、质检类型、纠错候选统计 |
+| GET | `/admin/api/review/queue` | review.queue | 智能排序的待审队列（审核员只看分给自己的） |
+| GET | `/admin/api/review/cases/{cid}/suggest` | review.assign | 推荐审核员（技能、负载，排除原定案人） |
+| POST | `/admin/api/review/auto-assign` | review.assign | 按技能和负载自动分配 |
+| GET | `/admin/api/review/cases/{cid}/votes` | case.read | 双人复核意见（盲审时未投票者看不到） |
+| GET | `/admin/api/appeals/{cid}/context` | case.read | 申诉原案快照、决策记录、执行记录、需回避的人 |
+| GET | `/admin/api/qa/samples` | qa.read | 质检抽检记录与合格率 |
+| POST | `/admin/api/qa/sample` | qa.sample | 按六类抽样 |
+| POST | `/admin/api/qa/samples/{sid}/judge` | qa.judge | 质检判定（不合格生成纠错候选） |
+| GET | `/admin/api/corrections/candidates` | correction.read | 纠错候选 |
+| POST | `/admin/api/corrections/candidates/{kid}/promote` | correction.manage（另需 release.submit 和对象类型权限） | 生成生命周期草稿 |
+| POST | `/admin/api/corrections/candidates/{kid}/close` | correction.manage | 不采纳 / 已上线后标记采纳 |
+| GET | `/admin/api/strategy-experiments` | experiment.read | 策略实验列表 |
+| POST | `/admin/api/strategy-experiments` | experiment.run | 运行实验（replay / shadow / ab / canary / production） |
+| POST | `/admin/api/strategy-experiments/{eid}/approve` | experiment.approve | 审批实验（创建者不能审批） |
+| GET | `/admin/api/golden` | dataset.read | 黄金集列表 |
+| POST | `/admin/api/datasets/{did}/golden` | dataset.manage | 设为黄金集（不可取消） |
+| GET | `/admin/api/golden/leakage?train=&golden=` | dataset.read | 训练数据与黄金集的泄漏检查 |
+| GET | `/admin/api/cockpit` | cockpit.read | 驾驶舱五视图 + 告警 + 指标字典（days / scenario / rule 筛选） |
+| GET | `/admin/api/cockpit/trend` | cockpit.read | 本期与上期对比 |
+| GET | `/admin/api/cockpit/drill?kind=` | cockpit.read | 指标下钻到案件 |
+| GET | `/admin/api/cockpit/alerts` | cockpit.read | 智能告警 |
+| GET | `/admin/api/metrics/dictionary` | cockpit.read | 统一指标字典 |
+| GET | `/admin/api/scopes` | scope.manage | 账号数据范围 |
+| PUT | `/admin/api/scopes/{name}` | scope.manage | 设置 / 取消数据范围 |
+| GET | `/admin/api/dr/status` | dr.read | 备份列表、RPO / RTO 目标与实测、演练记录 |
+| POST | `/admin/api/dr/backup` | dr.run | 全量备份（不含密钥） |
+| POST | `/admin/api/dr/{name}/verify` | dr.run | 哈希校验 |
+| POST | `/admin/api/dr/{name}/drill` | dr.run | 恢复演练（临时目录，不碰线上） |
+
+变更的已有接口：
+
+- `POST /admin/api/cases/{cid}/approve` 和 `/dismiss`：审核策略要求双人复核时，返回 `{"ok": true, "pending": {...}}`，表示还需要其他人；同一人重复给意见返回 403；高危升级时，非 admin 返回 403。
+- `POST /admin/api/cases/{cid}/appeal`：新增 `outcome`（uphold / partial / revoke / need_evidence）和 `penalty`（部分撤销后的档位）两个字段，原 `accept` 字段仍然可用。原定案人复核返回 403。
+- `POST /admin/api/eval/run`：新增 `golden_id` 字段，用于额外在黄金集上评测。
+
+审核策略（`review_policy / default`）的版本管理用 `/admin/api/governance/*`。

@@ -71,7 +71,7 @@ db.add_columns("cases", {"priority": "INTEGER DEFAULT 1", "content_hash": "TEXT 
 STATUS_CN = {
     "received": "已受理", "screening": "初筛中", "investigating": "研判中", "pending_review": "待人工审核",
     "executing": "执行中", "executed": "已处罚", "dismissed": "未发现违规", "merged": "已合并", "revoked": "已撤销处罚",
-    "appealed": "申诉中", "upheld": "申诉未通过", "error": "处理出错",
+    "appealed": "申诉中", "upheld": "申诉未通过", "partial": "申诉部分成立", "error": "处理出错",
     "needs_evidence": "待补证", "closed_insufficient": "证据不足结案",
 }
 DECISIONS = ("violation", "no_violation", "uncertain")
@@ -264,6 +264,9 @@ def create_appeal(original: dict, appellant_uid: str | None, reason: str, ticket
                (no, "appeal", ticket_id, original["accused"], appellant_uid, original["target_kind"], original["target_id"],
                 original["accused"], original["scenario"], reason, "pending_review", original["id"],
                 "被处罚用户申诉，必须人工复核", db.now(), db.now()))
+    # V2 No.013：申诉保存原案快照，复核时读原始证据，不受之后的数据变化影响
+    update_case(cid, snapshot={"original": {k: original.get(k) for k in ("id", "no", "final_rule", "final_penalty", "decided_by",
+                                                                         "route_reason", "snapshot", "verdict", "verification", "actions")}})
     audit(original["id"], "system", "收到申诉", {"appeal": no, "reason": reason})
     audit(cid, "system", "受理申诉", {"original": original["no"], "reason": reason})
     return get_case(cid)
@@ -1139,28 +1142,64 @@ def _revoke(cid: int, actor: str, reason: str) -> bool:
     return True
 
 
-def resolve_appeal(appeal_id: int, actor: str, accept: bool, reason: str):
+APPEAL_OUTCOMES = {"uphold": "维持原判", "partial": "部分撤销", "revoke": "全部撤销", "need_evidence": "要求补充证据"}
+
+
+def resolve_appeal(appeal_id: int, actor: str, accept: bool, reason: str, outcome: str | None = None, penalty: str = ""):
     with _auto_lock, db.transaction():
-        _resolve_appeal(appeal_id, actor, accept, reason)
+        _resolve_appeal(appeal_id, actor, accept, reason, outcome, penalty)
 
 
-def _resolve_appeal(appeal_id: int, actor: str, accept: bool, reason: str):
-    if not claim(appeal_id, ("pending_review",), "executing"):
-        raise ValueError("该申诉已处理")
+def _resolve_appeal(appeal_id: int, actor: str, accept: bool, reason: str, outcome: str | None = None, penalty: str = ""):
+    """V2 No.013：申诉独立复核。原定案人（含双人复核投过票的人）不能复核自己的原决定。
+    结论：uphold 维持原判 / partial 部分撤销（撤销原处罚后按更轻档位重新执行）/ revoke 全部撤销 / need_evidence 要求补充证据。"""
+    from . import reviewops
+    outcome = outcome or ("revoke" if accept else "uphold")
+    if outcome not in APPEAL_OUTCOMES:
+        raise ValueError("申诉结论只能是：" + "/".join(APPEAL_OUTCOMES))
     ap = get_case(appeal_id)
+    if not ap or ap["kind"] != "appeal":
+        raise ValueError("不是申诉")
     orig = get_case(ap["parent_case"])
-    if accept:
-        revoke(orig["id"], actor, f"申诉成立：{reason}")
+    if actor in reviewops.deciders(orig["id"]):
+        raise PermissionError("申诉独立性：原定案人员不能复核自己的原决定，请交给其他人")
+    cfg = load_cfg()
+    if outcome == "partial":
+        if penalty not in cfg["penalties"] or not orig["final_penalty"] in cfg["penalties"] or                 cfg["penalties"][penalty].get("rank", 0) >= cfg["penalties"][orig["final_penalty"]].get("rank", 0):
+            raise ValueError("部分撤销需要选择比原处罚更轻的处罚档位")
+    if outcome == "need_evidence":
+        if not claim(appeal_id, ("pending_review",), "needs_evidence"):
+            raise ValueError("该申诉已处理或已在等待补充证据")
+        update_case(appeal_id, route_reason=f"要求补充证据：{reason}")
+        _notify_reporter(ap, f"你的申诉（{ap['no']}）需要补充证据：{reason}。请在工单里补充后等待复核。", "processing", "")
+        audit(appeal_id, actor, "申诉要求补证", {"reason": reason})
+        return
+    if not claim(appeal_id, ("pending_review", "needs_evidence"), "executing"):
+        raise ValueError("该申诉已处理")
+    comp = {}
+    if outcome in ("revoke", "partial"):
+        revoke(orig["id"], actor, f"申诉{APPEAL_OUTCOMES[outcome]}：{reason}")
         assets.appeal_feedback(orig["id"], actor)  # V2 No.006：申诉反馈到风险资产
-        update_case(appeal_id, status="revoked", decided_by=actor, route_reason=reason)
-        _notify_reporter(ap, f"你的申诉（{ap['no']}）已通过，原处罚已撤销。", "resolved", f"申诉成立：{reason}")
+        comp = {"restored": (orig.get("actions") or {}).get("hidden", []), "violation_revoked": (orig.get("actions") or {}).get("violation_id")}
+        if outcome == "partial":
+            if not execute(orig["id"], orig["final_rule"], penalty, actor, f"申诉部分撤销后改为更轻处罚：{reason}", from_status=("revoked",)):
+                raise ValueError("改为更轻处罚时执行失败，已全部回滚")
+            update_case(orig["id"], final_penalty=penalty)
+            comp["new_penalty"] = penalty
+        status = "revoked" if outcome == "revoke" else "partial"
+        update_case(appeal_id, status=status, decided_by=actor, route_reason=reason)
+        msg = "原处罚已撤销" if outcome == "revoke" else f"原处罚已改为{cfg['penalties'][penalty]['name']}"
+        _notify_reporter(ap, f"你的申诉（{ap['no']}）已通过，{msg}。", "resolved", f"申诉成立：{reason}")
+        reviewops.candidate("appeal", appeal_id, orig["id"], "rule", f"申诉{APPEAL_OUTCOMES[outcome]}：{reason}", actor)
     else:
         claim(orig["id"], ("appealed",), "executed")
         update_case(appeal_id, status="upheld", decided_by=actor, route_reason=reason)
         _notify_reporter(ap, f"你的申诉（{ap['no']}）经复核未通过，维持原处罚。理由：{reason}", "rejected", f"维持原处罚：{reason}")
-    audit(appeal_id, actor, "申诉结论", {"accept": accept, "reason": reason})
+    audit(appeal_id, actor, "申诉结论", {"accept": outcome in ("revoke", "partial"), "outcome": outcome, "reason": reason,
+                                         "compensation": comp})
     _learn(appeal_id, actor)
-    audit(orig["id"], actor, "申诉结论", {"appeal": ap["no"], "accept": accept, "reason": reason})
+    audit(orig["id"], actor, "申诉结论", {"appeal": ap["no"], "accept": outcome in ("revoke", "partial"), "outcome": outcome,
+                                          "reason": reason})
 
 
 # ---------------- 主流程 ----------------
