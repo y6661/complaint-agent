@@ -10,7 +10,7 @@
 
 ## 交接文档（接手开发请从这里开始）
 
-当前版本 V1.1。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
+当前版本 **V2.0 Batch 5**（截至 `main` 提交 `0d281db`，Batch 1–5 均已合并）。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
 
 | 文档 | 用途 |
 |---|---|
@@ -19,8 +19,11 @@
 | [03_MODEL_AND_EVALUATION.md](docs/03_MODEL_AND_EVALUATION.md) | 数据来源分类、模型、划分与泄漏检查、全部评测指标 |
 | [04_SETUP_AND_OPERATIONS.md](docs/04_SETUP_AND_OPERATIONS.md) | 从零安装、模型下载、建库、重建索引、测试、训练、回滚、备份 |
 | [05_KNOWN_ISSUES_AND_ROADMAP.md](docs/05_KNOWN_ISSUES_AND_ROADMAP.md) | P0/P1/P2 问题清单（含验收标准）与路线图 |
+| [BATCH1_SECURITY.md](docs/BATCH1_SECURITY.md) – [BATCH5_MODELS.md](docs/BATCH5_MODELS.md) | V2.0 Batch 1–5 的实现范围、边界与测试说明 |
 
-**真实自动处罚默认关闭；没有任何模型达到上线标准（没有真实标注数据）。**
+**主线状态**：V2.0 Batch 1–5 已合并；Batch 6（工作流 / 证据协调 / 处罚执行计划）和 Batch 7（审核调度 / 质检 / 金标集实验 / 驾驶舱）尚待开发。
+
+**真实自动处罚默认关闭；目前没有真实标注数据，没有模型达到生产上线标准。合成数据和测试夹具只用于工程验证。
 
 ## 快速体验（不需要模型 Key）
 
