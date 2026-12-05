@@ -47,6 +47,7 @@ def dashboard():
         "models": {k: {"active": v.get("active"), "versions": len(v.get("versions", []))} for k, v in ml.registry()["models"].items()},
         "vectors": vectors.stats(),
         "mode": cfg.get("mode"), "auto_actions_paused": cfg.get("auto_actions_paused", False),
+        "auto_punish_authorized": cfg.get("auto_punish_authorized", False),
         "executions_failed": db.one("SELECT COUNT(*) n FROM executions WHERE status IN ('compensated','started')")["n"],
     }
 
@@ -203,6 +204,13 @@ def vec_status(item_id: int, body: dict, staff: dict = Depends(perm("kb.edit")))
     return {"ok": True}
 
 
+@router.post("/vectors-reindex")
+def vec_reindex(staff: dict = Depends(perm("kb.edit"))):
+    r = vectors.reindex()
+    _audit(staff, "向量库重建索引", r)
+    return r
+
+
 @router.post("/vectors-policy-reload")
 def vec_policy(staff: dict = Depends(perm("kb.edit"))):
     n = vectors.ingest_policy(config.KNOWLEDGE_DIR)
@@ -220,6 +228,11 @@ class ModelStatusIn(BaseModel):
     version: str
     status: str
     note: str = ""
+
+
+@router.get("/ml-backends", dependencies=[Depends(admin_only)])
+def ml_backends():
+    return {"libs": ml.backends(), "embedder": vectors.embedder().name}
 
 
 @router.get("/models", dependencies=[Depends(admin_only)])

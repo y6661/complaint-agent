@@ -608,6 +608,7 @@ async function dashView() {
   const bar = (v, tot) => `<span class="bar" style="width:${Math.max(2, v / Math.max(tot, 1) * 260)}px"></span> ${v}`;
   single(`<h3>数据看板</h3>
     ${d.auto_actions_paused ? `<div class="warnbox">⚠ 自动动作已急停：所有自动处罚/驳回都转人工</div>` : ""}
+    <p class="muted">自动处罚授权：${d.auto_punish_authorized ? '<span class="bad">已授权</span>' : '<span class="ok">未授权（所有处罚人工确认）</span>'} · 模式：${esc(d.mode || "")}</p>
     <div class="kpi">
       <div class="stat"><small>举报案件</small><b>${f.n}</b></div>
       <div class="stat"><small>自动化判定率</small><b>${pct1(f.auto_judgment_rate)}</b><small>只算规则独立处罚/驳回</small></div>
@@ -743,7 +744,8 @@ async function vectorsView(kb = "violation") {
   single(`<h3>向量知识库 <span class="muted">向量化器 ${esc(s.embedder)}</span></h3>
     <p class="muted">入库文本已脱敏。人工定案后自动沉淀：违规 → violation，不违规 → normal，人工与系统不一致/申诉改判 → hard，申诉 → appeal；policy 来自知识库文档。相似案例只作参考，不能单独作为处罚证据。</p>
     <div class="row">${s.kbs.map(k => `<button class="btn ${k === kb ? "" : "gray"}" onclick="vectorsView('${k}')">${k}</button>`).join("")}
-      <button class="btn ghost" onclick="api('/admin/api/vectors-policy-reload',{method:'POST'}).then(r=>{alert('政策库 '+r.chunks+' 段');vectorsView('policy')})">重建政策库</button></div>
+      <button class="btn ghost" onclick="api('/admin/api/vectors-policy-reload',{method:'POST'}).then(r=>{alert('政策库 '+r.chunks+' 段');vectorsView('policy')})">重建政策库</button>
+      <button class="btn ghost" onclick="api('/admin/api/vectors-reindex',{method:'POST'}).then(r=>{alert('向量化器 '+r.embedder+'，重算 '+r.reindexed+' 条');vectorsView()})">换向量化器后重建索引</button></div>
     <div class="row">${s.stats.map(x => `<span class="tag">${x.kb}/${x.status}：${x.n}${x.synthetic ? "（合成 " + x.synthetic + "）" : ""}</span>`).join("")}</div>
     <div class="row"><input id="vq" placeholder="检索测试：输入一段内容" style="flex:1"><select id="vm"><option>hybrid</option><option>bm25</option><option>vector</option></select>
       <button class="btn" onclick="vecSearch()">检索</button></div><div id="vres"></div>
@@ -798,6 +800,8 @@ async function opsView() {
   single(`<h3>运维</h3>
     <div class="row"><b>自动动作急停：</b>${d.auto_actions_paused ? '<span class="bad">已急停</span>' : '<span class="ok">正常</span>'}
       <button class="btn ${d.auto_actions_paused ? "" : "gray"}" onclick="pauseOps(${!d.auto_actions_paused})">${d.auto_actions_paused ? "解除急停" : "急停所有自动处罚/驳回"}</button></div>
+    <div class="row"><b>自动处罚授权：</b>${d.auto_punish_authorized ? '<span class="bad">已授权</span>' : '<span class="ok">未授权</span>'}
+      <span class="muted">（独立开关 auto_punish_authorized，默认关闭；只有管理员能在「规则配置」里修改，修改写审计。关闭时任何路径都不会自动处罚）</span></div>
     <div class="row"><button class="btn gray" onclick="api('/admin/api/sweep',{method:'POST'}).then(r=>alert(JSON.stringify(r,null,1)))">立即执行定时任务（补证到期/保护到期/资产过期/执行恢复）</button></div>
     <div class="row"><button class="btn gray" onclick="api('/admin/api/ops/recover',{method:'POST'}).then(r=>alert(JSON.stringify(r)))">扫描并补偿中断的执行</button>
       <button class="btn gray" onclick="api('/admin/api/ops/backup',{method:'POST'}).then(r=>alert('已备份：'+r.file))">备份数据库</button></div>
