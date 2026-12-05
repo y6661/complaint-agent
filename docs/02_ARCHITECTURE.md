@@ -268,21 +268,49 @@ flowchart TD
 | 导出 | `/labels/export` 脱敏，默认排除合成数据（仅 admin / model_manager） |
 | 闭环 | 人工定案 → 向量库 + 风险资产（pending/自动） + 标注队列 → 人工重训模型（登记为 shadow）→ 回放对照 → 人工决定转正 |
 | 实验 | 后台「评估与实验」：把规则补丁在历史结果上回放（子进程，免费） |
+| Batch 1 资格 | 只收有有效目标快照的已结案帖子/评论/私信举报；账号类举报不进标注；导出逐案复查（见 BATCH1_SECURITY.md） |
+
+### 2.13b 真实数据准备链路（V2.0 Batch 2，未合并；离线，不影响任何案件）
+
+```mermaid
+flowchart LR
+  A[论坛只读接口 / 导出文件 / 模拟] -->|fetch，只读| B[标准化 + 校验]
+  B -->|拒收| R[(ingest_rejects：只存假名编号和原因)]
+  B --> C[脱敏 + 假名化]
+  C --> D{去重 / 残留检测}
+  D -->|valid| E[(ingest_records)]
+  D -->|duplicate / quarantined| E
+  E --> F[双人初标 + 独立仲裁<br/>sample_labels]
+  F --> G[生成数据集版本<br/>文本分组 + 时间外推划分]
+  G --> H[冻结 SHA-256]
+  H --> I[同数据集对照评测<br/>train → holdout 选阈值 → oot 出数]
+  I --> J[manifest_block<br/>写入模型 meta.json]
+  J -.人工批准清单哈希.-> K[ml._eligible]
+  E & G --> Q[质量报告]
+```
+
+| 项 | 内容 |
+|---|---|
+| 代码 | `ingest.py`、`privacy.py`、`sample_labels.py`、`datasets.py`、`evaluation.py`、`quality.py`、`admin_v2.py`、`tools/data_batch2.py` |
+| 输入 | 标准举报格式 `report-std-1`（或评估样本格式 B） |
+| 输出 | 冻结数据集（带哈希）、评测记录（带门槛检查）、质量报告 |
+| 状态 | 全部离线。导入样本不建案件、不进向量库、不参与去重复用、不进主流程；评测不改模型状态 |
+| 详细说明 | [BATCH2_DATA.md](BATCH2_DATA.md) |
 
 ### 2.14 管理后台（离线工具，但审核动作生效）
 
 | 项 | 内容 |
 |---|---|
-| 代码 | `server/admin/index.html`（单文件原生 JS，侧边栏 23 个页面）；接口在 `main.py` 和 `admin_v1.py` |
+| 代码 | `server/admin/index.html`（单文件原生 JS，侧边栏 23 个页面，Batch 2 分支 24 个：新增「样本与数据集」）；接口在 `main.py`、`admin_v1.py`、`admin_v2.py` |
 | 页面（23） | 数据看板、客服概览、审核队列、举报案件、标注与仲裁、待人工对话、工单、全部会话、知识库、纠错记录、规则中心、规则沙箱、风险资产 / 词库、特征中心、规则配置（JSON）、向量知识库、模型中心、评估与实验、评测明细、LLM 中心、运维（暂停/恢复/备份/清扫）、审计日志、社区数据 |
-| 访问 | `http://127.0.0.1:8790/admin`，在页面输入口令（`ADMIN_TOKEN` 或 `STAFF_TOKENS` 中的口令），请求头 `X-Admin-Token` |
+| 访问 | `http://127.0.0.1:8790/admin`，在页面输入口令（`ADMIN_TOKEN` 或 `STAFF_TOKENS` 中的口令）。`main` 上用请求头 `X-Admin-Token`；Batch 1 起改为登录换 1 小时 HttpOnly 会话 Cookie，生产不再接受该请求头（仅 `APP_ENV=development` 兼容） |
 | 看板 | 显示「自动处罚授权：未授权」和当前模式 |
 
 ### 2.15 权限与审计（生效）
 
 | 项 | 内容 |
 |---|---|
-| 代码 | `rbac.py`（`ROLES`、`PERMS`）、`main.admin_only/perm/require_admin`、`rules.audit`（表 `audit`）、`admin_v1._audit` |
+| 代码 | `rbac.py`（`ROLES`、`PERMS`）、`main.admin_only/perm/require_admin`、`rules.audit`（表 `audit`）、`admin_v1._audit`；Batch 1 新增 `staff_access.py`（会话、对象分配：审核员只能看分配给自己的案件/会话/工单） |
 | 角色 | admin、reviewer、labeler、rule_manager、model_manager、ops、auditor |
 | 关键权限 | case.review = admin/reviewer；重处罚、撤销、改配置（`PUT /rules`，含授权开关）= admin；rules.edit = admin/rule_manager；model.manage = admin/model_manager；label.arbitrate = admin/reviewer；audit.view = admin/auditor/ops；ops.pause = admin/ops |
 | 审计 | 案件每一步（初筛、研判、复核、分流、执行、补偿）和配置/规则/资产/模型状态修改都记操作人和明细 |
@@ -304,6 +332,11 @@ flowchart TD
 | labels.py | labels |
 | llm.py | llm_calls |
 | binding.py | bind_codes |
+| staff_access.py（Batch 1） | staff_sessions、staff_assignments |
+| ingest.py（Batch 2） | ingest_batches、ingest_records、ingest_rejects |
+| sample_labels.py（Batch 2） | sample_labels |
+| datasets.py（Batch 2） | datasets、dataset_items |
+| evaluation.py（Batch 2） | evaluations |
 
 所有表在 `import app.main` 时自动创建；`community.init()` 在表为空时导入 `mockdata/community.json`。
 

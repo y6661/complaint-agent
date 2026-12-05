@@ -223,6 +223,12 @@ class BatchSecurity(unittest.TestCase):
         permit("admin labeler reviewer", "labels/case/{cid}")
         permit("admin reviewer model_manager", "labels/hard")
         permit("admin model_manager auditor ops", "llm/costs")
+        permit("admin model_manager auditor ops", "data/batches")
+        permit("admin model_manager", "data/records")
+        permit("admin labeler reviewer", "data/records/{rid}")
+        permit("admin labeler reviewer model_manager", "data/label-queue")
+        permit("admin reviewer model_manager", "data/quality")
+        permit("admin model_manager auditor", "datasets datasets/{did} evaluations")
         schema_paths = main.app.openapi()["paths"]
         self.assertEqual(set(matrix), {path for path, route in schema_paths.items() if path.startswith("/admin/api/") and "get" in route})
 
@@ -236,6 +242,13 @@ class BatchSecurity(unittest.TestCase):
         for kind, ident in (("case", cid), ("session", sid), ("ticket", tid)):
             self.client.put(f"/admin/api/assignments/{kind}/{ident}", headers=headers("admin"),
                             json={"name": "reviewer"}).raise_for_status()
+        from app import datasets, ingest, sample_labels
+        ingest.run(ingest.MockConnector(), "test")
+        valid = [r["id"] for r in db.q("SELECT id FROM ingest_records WHERE status='valid' ORDER BY id")]
+        for name in ("staff:matrix1", "staff:matrix2"):
+            sample_labels.add(valid[0], "violation", name)
+        did = datasets.create("matrix", "synthetic", "test")["id"]
+        rid = valid[1]
         knowledge_name = next(config.KNOWLEDGE_DIR.glob("*.md")).name
         summary = config.DATA_DIR / "eval" / "runs" / "audit-matrix"
         summary.mkdir(parents=True)
@@ -244,7 +257,7 @@ class BatchSecurity(unittest.TestCase):
         for pattern, allowed in matrix.items():
             url = pattern.format(cid=cid, sid=1 if "/sample/" in pattern else sid, tid=tid, aid=1,
                                  name="audit-matrix" if "/eval/" in pattern else knowledge_name,
-                                 rule_id="R3-SPAM", kb="policy")
+                                 rule_id="R3-SPAM", kb="policy", rid=rid, did=did)
             params = {"q": "社区"} if pattern in ("/admin/api/search", "/admin/api/vectors-search") else {}
             self.assertEqual(self.client.get(url, params=params).status_code, 401, url)
             for role in all_staff:

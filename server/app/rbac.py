@@ -50,6 +50,14 @@ PERMS = {
     "ops.run": {"admin", "ops"},
     "ops.pause": {"admin", "ops"},
     "system.config": {"admin"},
+    # V2 Batch 2：导入样本、数据集、离线评测
+    "data.ingest": {"admin", "model_manager"},
+    "data.read": {"admin", "model_manager", "ops", "auditor"},
+    "data.records": {"admin", "model_manager"},
+    "dataset.read": {"admin", "model_manager", "auditor"},
+    "dataset.manage": {"admin", "model_manager"},
+    "eval.read": {"admin", "model_manager", "auditor"},
+    "eval.run": {"admin", "model_manager"},
 }
 
 

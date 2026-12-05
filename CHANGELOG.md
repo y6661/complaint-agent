@@ -1,5 +1,33 @@
 # 更新日志
 
+## V2.0 Batch 2（2026-12-05，分支 `feat/v2-batch2`，基于 Batch 1，未合并）
+
+真实数据准备链路，全部离线，不改主决策流程、不改模型状态、不开启自动处罚。说明见 `docs/BATCH2_DATA.md`。
+
+- **只读论坛接入**（`ingest.py`）：模拟 / JSONL 文件 / HTTPS 只读三种连接器；HTTP 只发 GET `/reports`，非 GET 一律拒绝；凭据只从环境变量读。
+- **标准化与校验**：统一为 `report-std-1`，兼容评估样本格式 B；缺字段、未知场景、账号类举报拒收；同一来源同一编号不重复导入、不覆盖；内容 + 上下文 + 编辑历史相同记为重复。
+- **脱敏**（`privacy.py`）：入库即脱敏（证件号、手机号、邮箱、微信号、QQ、银行卡号、IP、@提及、本批次账号名），账号和举报编号换 HMAC 假名；复查仍有残留的进隔离区。
+- **样本标注**（`sample_labels.py`）：导入样本双人初标 + 独立仲裁，单独建表；标注员看不到平台原始结论。
+- **数据集**（`datasets.py`）：版本化、文本分组 + 时间外推划分、冻结 SHA-256、核对、导出；真实与合成不混。
+- **评测**（`evaluation.py`）：同一冻结数据集对照评测，oot 出数，门槛检查；合成数据集永远不通过；生成模型清单的 dataset / evaluation 段。
+- **质量报告**（`quality.py`）：重复、近似重复、一致率与 kappa、分布、字段泄漏、数据集泄漏。
+- 后台「样本与数据集」页、`admin_v2.py` 接口与 7 个新权限点、命令行 `tools/data_batch2.py`、`mockdata/forum_reports.jsonl`。
+- 测试：新增 `test_batch2_data`（9 个用例）；Batch 1 的 GET 权限矩阵测试扩展覆盖新路由。6 套测试全过。
+- 交接文档同步 Batch 1 与 Batch 2 的变化（AGENT_ENTRYPOINT、01–05、DECISIONS、README）。
+
+## V2.0 Batch 1（2026-12-05，Codex，PR #1，分支 `codex/v2-batch1`，未合并）
+
+安全加固，说明见 `docs/BATCH1_SECURITY.md`。
+
+- 服务默认 `APP_ENV=production`，生产必须配齐微信配置和至少 16 位管理员口令；本机开发显式 `development`。
+- 后台改为口令登录换 1 小时会话 Cookie（HttpOnly、Secure、SameSite=Strict），登录限速，生产不再接受 `X-Admin-Token`；CORS 必须显式配置；`start.bat` 只绑定本机。
+- 新增 `staff_access.py`：审核员只能访问分配给自己的案件、会话、工单；41 个后台 GET 路由逐一按角色授权。
+- 复核闸门：要求 `auto_light` 模式、轻处罚白名单与场景授权；高危案件不能自动驳回；未知动作拒绝。急停单独持久化。
+- 执行补偿三步与日志在同一 SQLite 事务提交。
+- 模型候选分数与生效分数分开；生效版本必须有批准的清单 SHA-256、`verified_real` 数据集哈希和通过的时间外评测。
+- 标注只收有有效保存快照的已结案帖子/评论/私信举报；导出逐案复查。
+- 测试：新增 `test_batch1_security`（22 个用例）。
+
 ## 交接（2026-12-05，V1.1 不变）
 
 正式工程交接，不含新功能。
