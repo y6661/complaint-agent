@@ -23,7 +23,7 @@
 
 **主线状态**：V2.0 Batch 1–5 已合并；Batch 6（工作流 / 证据协调 / 处罚执行计划）和 Batch 7（审核调度 / 质检 / 金标集实验 / 驾驶舱）尚待开发。
 
-**真实自动处罚默认关闭；目前没有真实标注数据，没有模型达到生产上线标准。合成数据和测试夹具只用于工程验证。
+**真实自动处罚默认关闭；目前没有真实标注数据，没有模型达到生产上线标准。合成数据和测试夹具只用于工程验证。**
 
 ## 快速体验（不需要模型 Key）
 
@@ -48,7 +48,7 @@ python -m venv .venv
 1. 复制 `server/.env.example` 为 `server/.env`，至少填：
    - `LLM_API_KEY`：模型 Key
    - `ADMIN_TOKEN`：管理员口令，随便设一串长的
-   - `STAFF_TOKENS`（可选）：其他后台账号，格式 `名字:角色:口令`，逗号分隔，角色见 docs/04_SETUP_AND_OPERATIONS.md（共 7 种）
+   - `STAFF_TOKENS`（可选）：其他后台账号，格式 `名字:角色:口令`，逗号分隔，角色见 docs/04_SETUP_AND_OPERATIONS.md（8 类产品角色；labeler 为审核员初标子角色）
 2. Windows 双击 `start.bat`（首次会自动建虚拟环境、装依赖）。其他系统：
    ```
    cd server
