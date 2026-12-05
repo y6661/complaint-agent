@@ -3,7 +3,7 @@
 #           .venv\Scripts\python -m pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu   (CPU build, before sentence-transformers)
 # Embedding model (about 92 MB, stays in server/data, not in git):
 #           .venv\Scripts\python -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-small-zh-v1.5', local_dir='data/models/embedder/bge-small-zh-v1.5')"
-# Then set EMBEDDER=st:models/embedder/bge-small-zh-v1.5 in .env and rebuild the vector index (admin: 向量知识库 → 重建索引).
+# Then set EMBEDDER=st:models/embedder/bge-small-zh-v1.5 in .env and rebuild the vector index (admin page: Vectors -> Reindex, or POST /admin/api/vectors-reindex).
 scikit-learn==1.9.1
 lightgbm==4.7.0
 numpy==2.5.5

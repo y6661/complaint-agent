@@ -8,6 +8,20 @@
 
 ![审核队列](docs/screenshots/admin-review.png)
 
+## 交接文档（接手开发请从这里开始）
+
+当前版本 V1.1。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
+
+| 文档 | 用途 |
+|---|---|
+| [01_PROJECT_HANDOVER.md](docs/01_PROJECT_HANDOVER.md) | 项目总交接：背景、完成情况、目录与模块职责、调用关系、历史与决策原因 |
+| [02_ARCHITECTURE.md](docs/02_ARCHITECTURE.md) | 架构图与完整案件流程图，每个模块的输入输出、代码文件、生效/影子状态 |
+| [03_MODEL_AND_EVALUATION.md](docs/03_MODEL_AND_EVALUATION.md) | 数据来源分类、模型、划分与泄漏检查、全部评测指标 |
+| [04_SETUP_AND_OPERATIONS.md](docs/04_SETUP_AND_OPERATIONS.md) | 从零安装、模型下载、建库、重建索引、测试、训练、回滚、备份 |
+| [05_KNOWN_ISSUES_AND_ROADMAP.md](docs/05_KNOWN_ISSUES_AND_ROADMAP.md) | P0/P1/P2 问题清单（含验收标准）与路线图 |
+
+**真实自动处罚默认关闭；没有任何模型达到上线标准（没有真实标注数据）。**
+
 ## 快速体验（不需要模型 Key）
 
 Windows：下载后双击根目录的 **`demo.bat`**，会自动装依赖、启动演示并打开浏览器。
@@ -31,7 +45,7 @@ python -m venv .venv
 1. 复制 `server/.env.example` 为 `server/.env`，至少填：
    - `LLM_API_KEY`：模型 Key
    - `ADMIN_TOKEN`：管理员口令，随便设一串长的
-   - `STAFF_TOKENS`（可选）：其他后台账号，格式 `名字:角色:口令`，逗号分隔，角色是 `reviewer` 或 `admin`
+   - `STAFF_TOKENS`（可选）：其他后台账号，格式 `名字:角色:口令`，逗号分隔，角色见 docs/04_SETUP_AND_OPERATIONS.md（共 7 种）
 2. Windows 双击 `start.bat`（首次会自动建虚拟环境、装依赖）。其他系统：
    ```
    cd server
@@ -46,9 +60,11 @@ python -m venv .venv
 
 ```
 cd server
-.venv\Scripts\python -m tests.test_flow        # 客服对话 17 项
-.venv\Scripts\python -m tests.test_pipeline    # 举报流水线 52 项
-.venv\Scripts\python -m tests.test_rules_v02   # 规则引擎 V0.2 专项 58 项（规则单元 + 业务流程）
+set PYTHONIOENCODING=utf-8
+.venv\Scripts\python -m tests.test_flow        # 客服对话与鉴权 17 项
+.venv\Scripts\python -m tests.test_pipeline    # 举报流水线 55 项
+.venv\Scripts\python -m tests.test_rules_v02   # 规则引擎 V0.2 专项 59 项（规则单元 + 业务流程）
+.venv\Scripts\python -m tests.test_v1          # V0.3–V1.1 129 项（没装可选 ML 依赖时 123 项）
 ```
 
 ## 结构

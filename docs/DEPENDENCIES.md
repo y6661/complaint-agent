@@ -26,7 +26,7 @@
 
 | 模型 | 来源 | 大小 | 维度 |
 |---|---|---|---|
-| BAAI/bge-small-zh-v1.5 | Hugging Face | 92 MB | 512 |
+| BAAI/bge-small-zh-v1.5 | Hugging Face | 权重 92 MB（下载目录约 184 MB，含 safetensors 和 bin 两种格式） | 512 |
 
 安装方法见 `requirements-ml.txt` 文件头。没装或模型目录不存在时，系统自动退回纯 Python / 哈希向量，并在日志里写明原因，不会中断服务。
 
