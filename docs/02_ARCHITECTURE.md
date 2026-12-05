@@ -326,7 +326,7 @@ flowchart LR
 |---|---|
 | 代码 | `server/admin/index.html`（单文件原生 JS）；接口分布在 `main.py`、`admin_v1.py` 至 `admin_v5.py` |
 | 页面模块 | 数据看板、客服概览、审核队列、举报案件、样本与数据集、标注与仲裁、待人工对话、工单、知识库、纠错记录、规则中心 / 沙箱 / 编排、风险资产、特征中心、向量知识库、模型中心、训练任务、知识库配置与评测、大模型治理、风险事件、版本与发布、接口注册、临时授权、运维、审计 |
-| 访问 | `http://127.0.0.1:8790/admin`，在页面输入口令（`ADMIN_TOKEN` 或 `STAFF_TOKENS` 中的口令）。`main` 上用请求头 `X-Admin-Token`；Batch 1 起改为登录换 1 小时 HttpOnly 会话 Cookie，生产不再接受该请求头（仅 `APP_ENV=development` 兼容） |
+| 访问 | `http://127.0.0.1:8790/admin`，在页面使用 `ADMIN_TOKEN` 或 `STAFF_TOKENS` 中配置的口令登录，换取 1 小时 HttpOnly / Secure / SameSite 会话 Cookie；`X-Admin-Token` 仅在 `APP_ENV=development` 下兼容，生产环境不接受该请求头 |
 | 看板 | 显示「自动处罚授权：未授权」和当前模式 |
 
 ### 2.15 权限与审计（生效）
