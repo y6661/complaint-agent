@@ -1,5 +1,16 @@
 # 更新日志
 
+## V1.1（2026-12-05）
+
+经你同意安装 scikit-learn、LightGBM、PyTorch(CPU)、sentence-transformers 和中文句向量模型 bge-small-zh-v1.5；同时修复独立代码审查提出的 6 个问题。真实自动处罚仍然关闭，所有模型仍然只影子运行。
+
+- **模型后端**：内容模型新增 sklearn 后端（可选叠加句向量），行为/举报模型新增 LightGBM 后端（SHAP 解释、缺失值原生处理）；纯 Python 版本保留为可回滚基线，注册表可回滚。
+- **检索**：向量库支持句向量（`EMBEDDER=st:...`），新增重建索引接口；混合检索 Recall@5 0.300 → 0.383。
+- **训练与评估工具**：`tools/train_tabular.py`（数据来源说明、4 项泄漏检查、按账号分组）；`tools/compare_content.py`（新旧模型同数据同划分对照，含各场景、误杀/漏放、P95、内存）。报告见 docs/MODEL_EVAL.md。
+- **修复**：独立的自动处罚授权开关 `auto_punish_authorized`（默认关）；融合决策接入 `rules.process()`；举报人特征时间穿越；仲裁绕过；风险资产关键字段重审；向量库来源显式化；影子规则不能作为生效规则的前置；评测按标准化文本分组划分。详见 docs/KNOWN_ISSUES.md。
+- **测试**：四套测试 260 项全过（新增 34 项）；1000 条回放与 V1.0 一致。
+- **文档**：MODEL_EVAL.md、DEPENDENCIES.md，更新 KNOWN_ISSUES、SECURITY、API、DECISIONS、ITERATION、EVALUATION。
+
 ## V1.0（2026-12-05）
 
 一次完成 V0.3–V1.0。所有新增的模型/检索/融合信号默认影子，不改变实际结论；1000 条回放与 V0.4 完全一致。

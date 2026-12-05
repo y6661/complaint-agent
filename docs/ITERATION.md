@@ -21,7 +21,8 @@
 3. **看指标**：模型中心查看 AUC、ECE、阈值下精确率/召回。ECE > 0.1 说明概率不可信。
 4. **影子观察**：shadow 版本会在每个案件上推理并记录，不影响结论；融合矩阵记录它会走的路径（`/routing/{cid}`）。
 5. **转正条件**：非合成数据训练；真实数据回放中 joint / vector_assist / ml_assist 路径的错误率达标；你同意。然后：模型转 active、`fusion.shadow_signals=false`。
-6. **换更强的实现**：`ml.py` 的 `ContentModel` / `TabularModel` 接口保持 `fit / predict_proba / save / load` 即可换成 sklearn 或 LightGBM；向量换句向量模型设 `EMBEDDER=st:<模型路径>`，然后在向量知识库页重建索引。这几项都需要安装依赖或下载模型，要先经你同意。
+6. **可选后端（V1.1 已装）**：`tools.train_content --backend py|sk|sk-emb`；行为/举报模型 `tools.train_tabular --model behavior|report`（默认只用数据库里人工定案的真实案件，样本不足或泄漏检查不过会停止）。换后端前先跑 `tools.compare_content`，和纯 Python 基线同数据同划分对照。
+7. **句向量**：`.env` 设 `EMBEDDER=st:models/embedder/bge-small-zh-v1.5`，重启后在向量知识库页重建索引（`/vectors-reindex`）。不设置就用哈希向量。
 
 ## 发版检查
 
