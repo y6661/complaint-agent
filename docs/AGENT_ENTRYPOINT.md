@@ -11,7 +11,7 @@
 4. **真实自动处罚必须保持关闭，未经 Aris 明确授权不得开启。** 即：`auto_punish_authorized` 保持 `false`、`mode` 保持 `human_confirm_all`、`auto_enabled_scenes` 保持空、`fusion.shadow_signals` 保持 `true`。不得以任何方式绕过 `review.gate()`。
 5. **行为模型和恶意举报模型目前缺乏真实标注案件数据，不得把模拟数据训练结果当作真实业务效果。** synthetic-demo 的数字只证明流程能跑通；合成样本上的任何数字都不代表线上效果。
 6. **新增模型必须经过同数据集对照评测**：与纯 Python 基线同数据、同划分（按标准化文本分组；表格模型按账号分组），报告各场景指标、误杀率、漏放率、P95 延迟和资源占用（`tools/compare_content.py`、`tools/train_tabular.py`）。
-7. **修改主决策流程必须经过端到端测试。** 主决策流程指 `rules.process / prescreen / verify / route / execute / dismiss`、`review.gate`、`decision.py`、`ruleset.run_stage`、`executions.py`。改动后四套测试全过，并跑一次免费回放（`eval.bat ... --replay ...` + `tests.metrics_v1`）确认结果无意外变化。
+7. **修改主决策流程必须经过端到端测试。** 主决策流程指 `rules.process / prescreen / verify / route / execute / dismiss`、`review.gate`、`decision.py`、`ruleset.run_stage`、`executions.py`。改动后完整 9 套测试全过，并跑一次免费回放（`eval.bat ... --replay ...` + `tests.metrics_v1`）确认结果无意外变化。
 8. **所有重要架构修改必须记录决策原因**：写进 `docs/DECISIONS.md`（编号续 D20 起）和 `CHANGELOG.md`，写清「为什么」和「何时重新考虑」，不只写结果。
 9. **每次接手先检查 GitHub 最新 Commit 和工作区状态**（第 2 节命令），不要基于过期代码工作。
 10. **交接完成后不得自行继续开发新功能。** 只做 Aris 明确安排的任务；没有安排时停下来等待。
@@ -30,14 +30,15 @@
 
 ## 2. 当前代码版本与接手检查
 
-- 版本：`main` 上是 **V1.1** + 交接文档（合并 `541e527`），仓库 https://github.com/y6661/complaint-agent
-- V2.0 开发进行中（Aris 授权，2026-12-05；产品设计 16 项决策全部选 C，Aris 授权按批次在测试通过后合并到 `main`）：
-  - **Batch 1 安全加固**（已合并，PR #1，Codex 开发）：会话登录、对象级授权、GET 权限矩阵、闸门与急停、执行补偿事务、模型生效资格。见 [BATCH1_SECURITY.md](BATCH1_SECURITY.md)。
-  - **Batch 2 真实数据准备链路**（已合并）：只读接入、标准化、脱敏、样本标注、数据集、评测、质量报告。见 [BATCH2_DATA.md](BATCH2_DATA.md)。
-  - **Batch 3 治理底座**（已合并）：统一版本生命周期与发布审批、8 类角色、临时授权与二次验证、变更审计、接口注册中心、风险事件中心。见 [BATCH3_GOVERNANCE.md](BATCH3_GOVERNANCE.md)。
-  - **Batch 4 初筛与策略**：多标签初筛与调度建议、衍生特征、规则走生命周期（可视化编排、回放、灰度）、风险资产生命周期。见 [BATCH4_STRATEGY.md](BATCH4_STRATEGY.md)。
-  - **Batch 5 模型与大模型治理**：训练任务与模型生命周期、知识库检索配置与评测、大模型分层登记 / Prompt 版本 / 分级调度 / 成本统计。见 [BATCH5_MODELS.md](BATCH5_MODELS.md)。
-  - 后续批次计划：B5 训练任务 / 知识库配置 / Prompt 与 LLM 分级调度；B6 工作流 / 证据分级与冲突协调 / 处罚矩阵与执行计划；B7 审核调度与 SLA / 质检纠错 / 金标集与实验 / 驾驶舱。
+- 当前基准：`main` 上为 **V2.0 Batch 5**，最新主线提交 `0d281db53a73efe1ce70a54a66e7c3d8e70d73cd`（2026-12-05）；仓库 https://github.com/y6661/complaint-agent。
+- **V2.0 Batch 1–5 均已合并到 `main`**：
+  - **Batch 1 安全加固**：PR #1 已合并，合并提交 `a94ad5e`（最后修复 `dc7b1a3`）；会话登录、对象级授权、GET 权限矩阵、统一闸门与急停、执行补偿事务、模型生效资格。见 [BATCH1_SECURITY.md](BATCH1_SECURITY.md)。
+  - **Batch 2 真实数据准备链路**：合并提交 `24df0ee`；只读导入连接器、标准化、脱敏、双人标注、数据集冻结、时间外划分、评测和质量报告。见 [BATCH2_DATA.md](BATCH2_DATA.md)。
+  - **Batch 3 治理底座**：合并提交 `3d5d2fc`；统一生命周期、8 类产品角色（`labeler` 是审核员初标子角色）、临时授权、二次验证、审计、接口注册和风险事件。见 [BATCH3_GOVERNANCE.md](BATCH3_GOVERNANCE.md)。
+  - **Batch 4 初筛与策略**：合并提交 `fbe1687`；多标签初筛建议、衍生特征、规则生命周期 / 可视化编排 / 回放 / 灰度、风险资产生命周期。见 [BATCH4_STRATEGY.md](BATCH4_STRATEGY.md)。
+  - **Batch 5 模型与大模型治理**：合并提交 `0d281db`；训练任务与模型生命周期、知识库配置和检索评测、LLM 分层登记、Prompt 版本、分级调度、成本与质量统计。见 [BATCH5_MODELS.md](BATCH5_MODELS.md)。
+- 16 项产品决策的批次覆盖：Batch 3 对应 No.001/003/016，Batch 4 对应 No.002/004/005/006，Batch 5 对应 No.007/008/009；No.010–012 计划在 Batch 6，No.013–015 计划在 Batch 7。已有基础能力不等于这些后续模块已完整交付。
+- **下一阶段**：Batch 6（工作流 DAG、证据分级与冲突协调、处罚矩阵与执行计划）；Batch 7（审核调度与 SLA、质检纠错、金标集与策略实验、治理驾驶舱）。真实论坛接口、真实标注数据和生产部署是独立外部依赖，不能用模拟数据验收替代。
 
 接手第一步：
 
@@ -48,7 +49,7 @@ git log --oneline -10 origin/main
 git diff HEAD origin/main --stat
 ```
 
-然后按 [04_SETUP_AND_OPERATIONS.md](04_SETUP_AND_OPERATIONS.md) 装环境、跑测试（`test.bat`），确认全部通过。`main` 上是四套（装了 ML 依赖 test_v1 是 129 项，没装是 123 项；另三套 60 / 55 / 全过）；V2 起另有 test_batch1_security（22 个用例）、test_batch2_data（9 个用例）、test_batch3_governance（16 个用例）、test_batch4_strategy（19 个用例）、test_batch5_models（15 个用例）。测试不过就先查原因，不要在失败的基线上开发。
+然后按 [04_SETUP_AND_OPERATIONS.md](04_SETUP_AND_OPERATIONS.md) 安装环境并运行根目录 `test.bat`。该脚本当前依次执行 **9 套测试**：`test_v1`（装 sklearn + LightGBM 为 129 项，不装为 123 项）、`test_rules_v02`（main 当前文档基线 59 项；旧交接记录为 60 项）、`test_pipeline`（55 项）、`test_flow`（17 项）、`test_batch1_security`（22 项）、`test_batch2_data`（9 项）、`test_batch3_governance`（16 项）、`test_batch4_strategy`（19 项）、`test_batch5_models`（15 项）。Batch 5 合并记录注明 9 套测试全过；接手时仍须在当前环境重新跑，不要把历史通过记录当成本机验证。测试不过先查原因，不要在失败的基线上开发。
 
 Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_SECRET` 和至少 16 位的 `ADMIN_TOKEN`。本机开发、测试、演示要显式设 `APP_ENV=development`（测试文件自己会设）。
 
@@ -129,10 +130,11 @@ Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_S
 
 ## 8. 当前尚未解决的核心问题
 
-1. 没有真实标注数据（P0-1），所以没有任何模型达到上线标准。Batch 2 已备好导入、双标、数据集和评测工具，缺的是真实数据本身。
-2. 论坛接口是模拟的（P0-2）。Batch 2 定义了只读接口约定并实现了只读连接器；论坛侧还没提供接口和凭据。处罚执行仍是模拟的。
-3. 时间外验证（P0-3）：Batch 2 的数据集带时间外推划分、评测按 oot 出数，但还没有真实数据可评。LLM 侧指标未测（P0-4）。
-4. 后台鉴权（P0-5）：Batch 1 改为会话登录 + 对象级授权，尚未合并。定时调度、微信登录未按生产配置（P0-6、P0-7）。
+1. **真实标注数据仍为 0**（P0-1）：Batch 2 的导入、双人标注、数据集冻结和评测链路已合并，但没有真实数据和 `verified_real` 数据集。
+2. **真实论坛接口未接入**（P0-2）：Batch 2 有只读 HTTPS 连接器和 `GET /reports` 契约，但论坛侧接口与只读凭据尚未提供；`community.py` 实时读取和处罚执行仍是模拟实现。
+3. **时间外验证工具已实现，真实评测未完成**（P0-3）：按举报时间划分 `oot` 并按 oot 评测已在 main；没有真实样本，不能形成有效结论。LLM 研判准确率、真实成本和时延指标仍未测（P0-4）；Batch 5 只补了成本 / 质量统计能力，没有进行付费指标评测。
+4. **后台应用层鉴权已加固**（P0-5）：Batch 1 已合并会话登录、1 小时 HttpOnly/Secure/SameSite 会话、登录限速、对象级授权和 CORS 显式配置；企业身份认证、边缘限速、HTTPS 反向代理和生产环境验证仍需部署侧完成。
+5. **独立定时调度与微信生产配置仍未完成**（P0-6 / P0-7）：`sweep` 和备份需要外部调度；正式微信登录、内容安全、合法域名和隐私配置仍待部署。
 
 完整清单与验收标准见 [05_KNOWN_ISSUES_AND_ROADMAP.md](05_KNOWN_ISSUES_AND_ROADMAP.md)。
 
@@ -141,7 +143,7 @@ Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_S
 1. 按第 2 节检查 Commit 和工作区，按 04 文档装环境、跑测试，确认基线全绿。
 2. **等待 Aris 安排任务。** 交接完成后不自行开发新功能。
 3. 拿到任务后：先读相关实现和测试，做最小必要修改，每次修改都补测试；改主流程走端到端测试 + 回放；重要改动写进 DECISIONS.md 和 CHANGELOG.md。
-4. 如果 Aris 让你推进路线图，按 05 文档的顺序：V1.2 真实论坛接入 → V1.3 标注与基线 → V1.4 真实数据重训对照 → V1.5 由 Aris 决定是否有限放开。V2.0 Batch 1/2 已覆盖其中的工程部分（见第 2 节），剩下的主要是真实数据和真实接口。
+4. 如果 Aris 授权推进路线图，先按 [05_KNOWN_ISSUES_AND_ROADMAP.md](05_KNOWN_ISSUES_AND_ROADMAP.md) 处理 Batch 6、Batch 7，再推进真实论坛接入、真实标注数据、时间外评测与生产部署。Batch 1–5 已完成工程基础，不代表真实业务验证或生产上线条件已满足。
 
 工作方式：
 - 不要推倒重建；不要擅自改变现有架构；修改代码前先阅读相关实现；优先做最小必要修改；每次修改必须有测试；不得绕过安全复核；不得擅自开启自动处罚。

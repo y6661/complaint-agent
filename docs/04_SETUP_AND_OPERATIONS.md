@@ -1,7 +1,7 @@
 # 04 安装、运行与运维
 
 > 目标：一个没有任何上下文的接手者，从一台空机器开始，完成依赖安装、模型下载、数据库初始化、向量索引重建和测试。
-> 下面的步骤在 2026-12-05 交接前实际跑过：从 GitHub 全新克隆 → 新建 venv → 只装必需依赖 → 四套测试全过；再装可选 ML 依赖 → 下载句向量模型 → 建库 → 重建索引 → 测试。结果见第 12 节。
+> 第 12 节记录的是 **V1.1（`b44ad5e`）交接时**的历史环境重建结果，不代表 V2.0 Batch 5 当前主线已在全新机器重新验证。当前 `main` 的根目录 `test.bat` 已扩展为 9 套测试；新接手者必须按本节重新安装并跑完整测试。
 > 命令以 Windows（PowerShell / cmd）为主；macOS / Linux 把 `.venv\Scripts\python` 换成 `.venv/bin/python`。
 > **文档里不含任何真实凭据**；`.env` 由使用者自己填写，永远不进 Git。
 
@@ -162,20 +162,26 @@ set PYTHONIOENCODING=utf-8
 .venv\Scripts\python -m tests.test_rules_v02
 .venv\Scripts\python -m tests.test_pipeline
 .venv\Scripts\python -m tests.test_flow
-.venv\Scripts\python -m tests.test_batch1_security   # Batch 1 分支起
-.venv\Scripts\python -m tests.test_batch2_data       # Batch 2 分支起
+.venv\Scripts\python -m tests.test_batch1_security   # V2.0 Batch 1
+.venv\Scripts\python -m tests.test_batch2_data       # V2.0 Batch 2
+.venv\Scripts\python -m tests.test_batch3_governance # V2.0 Batch 3
+.venv\Scripts\python -m tests.test_batch4_strategy   # V2.0 Batch 4
+.venv\Scripts\python -m tests.test_batch5_models     # V2.0 Batch 5
 ```
 
 | 套件 | 内容 | 检查数 |
 |---|---|---:|
 | test_v1 | V0.3–V1.1 新功能、6 项审查修复、可选后端 | 129（装了 sklearn+LightGBM）/ 123（没装，6 项可选后端检查自动跳过） |
-| test_rules_v02 | 规则引擎单元 + 业务流程 | 60（`main` 上 59） |
+| test_rules_v02 | 规则引擎单元 + 业务流程 | `main` 当前文档基线为 59（早期交接记录为 60；以本机运行输出为准） |
 | test_pipeline | 举报流水线端到端（模拟 LLM） | 55 |
 | test_flow | 客服对话、鉴权 | 17 |
 | test_batch1_security | Batch 1：会话、对象授权、GET 权限矩阵、闸门、执行补偿、模型资格、标注资格 | 22 个用例 |
 | test_batch2_data | Batch 2：只读接入、脱敏、去重、样本标注、数据集划分与冻结、评测门槛、质量报告、接口权限 | 9 个用例 |
+| test_batch3_governance | Batch 3：生命周期、审批 / 灰度 / 回滚、临时授权、二次验证、接口注册、风险事件 | 16 个用例 |
+| test_batch4_strategy | Batch 4：多标签初筛、衍生特征、规则生命周期、风险资产校验与分级生效 | 19 个用例 |
+| test_batch5_models | Batch 5：训练任务、模型生命周期、知识库治理、LLM 模型 / Prompt / 分级调度 | 15 个用例 |
 
-测试全部用模拟 LLM 和临时数据目录，**不花钱、不碰 `data/`**。修改主决策流程（`rules.process/prescreen/verify/route`、`review.gate`、`decision.py`）后，全部套件都必须过，且要做一次回放对照（第 10.3 节）。
+9 套测试均使用模拟 LLM、测试夹具和临时数据目录，**不花 LLM 费用、不读写真实业务数据**。它们验证工程行为，不代表真实论坛效果或模型准确率。修改主决策流程（`rules.process/prescreen/verify/route`、`review.gate`、`decision.py`）后，必须运行完整 `test.bat`，并做一次回放对照（第 10.3 节）。
 
 其他检查工具：
 
@@ -253,15 +259,15 @@ eval.bat data\samples\samples.jsonl --name 新名字 --replay data\eval\runs\202
 - 规则回滚：规则中心「版本」→ 回滚（`POST /admin/api/registry/<rule_id>/rollback`）；改模式 `POST /admin/api/registry/<rule_id>/mode`。
 - 风险资产回滚：资产历史 → 回滚（`POST /admin/api/assets/<id>/rollback`）。
 - 整体配置回到默认：停服务，备份后移走 `data/rules.json`。
-- 代码回滚：每个版本都是 `main` 上的一次合并（V1.0 `3b7813d`、V1.1 `b44ad5e`）。在新分支上 `git revert -m 1 <合并提交>` 后跑四套测试，再合并；不要 `reset --hard` 或强推 `main`。数据库只加过表和列，旧代码可以直接读新库（多出的表/列会被忽略）。
+- 代码回滚：每个版本都是 `main` 上的一次合并（V1.0 `3b7813d`、V1.1 `b44ad5e`；V2.0 Batch 1–5 分别为 `a94ad5e`、`24df0ee`、`3d5d2fc`、`fbe1687`、`0d281db`）。在新分支上针对目标合并提交执行 `git revert -m 1 <合并提交>`，跑完整 9 套测试并检查数据库兼容性后再合并；不要 `reset --hard` 或强推 `main`。数据库新增表 / 字段不代表所有旧代码都可无条件兼容，回滚前先备份并核对迁移。
 - 可选依赖回滚：卸载或不装 `requirements-ml.txt` 即可，系统自动退回纯 Python 模型和哈希向量；注册表里 active 的若是 sklearn/LightGBM 版，先切回纯 Python 版。
 
-## 12. 交接前从零验证记录（2026-12-05）
+## 12. V1.1 交接时从零验证记录（2026-12-05；历史基线，不代表 V2.0 当前主线验证）
 
 | 步骤 | 结果 |
 |---|---|
 | GitHub 全新克隆（`b44ad5e`）+ 新 venv + `pip install -r requirements.txt` | 成功 |
-| 四套测试（无 ML 依赖） | test_v1 123、test_rules_v02 59、test_pipeline 55、test_flow 全过 |
+| V1.1 历史基线：四套测试（无 ML 依赖） | test_v1 123、test_rules_v02 59、test_pipeline 55、test_flow 全过；不代表 V2.0 当前主线 |
 | 安装 CPU torch | 成功 |
 | `pip install -r requirements-ml.txt` | **失败**：文件里有中文注释，中文 Windows 上 pip 按 GBK 读取报 `UnicodeDecodeError`。已改为纯 ASCII（本次交接提交） |
 | 修复后 `pip install -r requirements-ml.txt`、`pip install -r requirements-lock.txt` | 成功 |

@@ -10,7 +10,7 @@
 
 ## 交接文档（接手开发请从这里开始）
 
-当前版本 V1.1。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
+当前版本 **V2.0 Batch 5**（截至 `main` 提交 `0d281db`，Batch 1–5 均已合并）。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
 
 | 文档 | 用途 |
 |---|---|
@@ -19,8 +19,11 @@
 | [03_MODEL_AND_EVALUATION.md](docs/03_MODEL_AND_EVALUATION.md) | 数据来源分类、模型、划分与泄漏检查、全部评测指标 |
 | [04_SETUP_AND_OPERATIONS.md](docs/04_SETUP_AND_OPERATIONS.md) | 从零安装、模型下载、建库、重建索引、测试、训练、回滚、备份 |
 | [05_KNOWN_ISSUES_AND_ROADMAP.md](docs/05_KNOWN_ISSUES_AND_ROADMAP.md) | P0/P1/P2 问题清单（含验收标准）与路线图 |
+| [BATCH1_SECURITY.md](docs/BATCH1_SECURITY.md) – [BATCH5_MODELS.md](docs/BATCH5_MODELS.md) | V2.0 Batch 1–5 的实现范围、边界与测试说明 |
 
-**真实自动处罚默认关闭；没有任何模型达到上线标准（没有真实标注数据）。**
+**主线状态**：V2.0 Batch 1–5 已合并；Batch 6（工作流 / 证据协调 / 处罚执行计划）和 Batch 7（审核调度 / 质检 / 金标集实验 / 驾驶舱）尚待开发。
+
+**真实自动处罚默认关闭；目前没有真实标注数据，没有模型达到生产上线标准。合成数据和测试夹具只用于工程验证。**
 
 ## 快速体验（不需要模型 Key）
 
@@ -45,7 +48,7 @@ python -m venv .venv
 1. 复制 `server/.env.example` 为 `server/.env`，至少填：
    - `LLM_API_KEY`：模型 Key
    - `ADMIN_TOKEN`：管理员口令，随便设一串长的
-   - `STAFF_TOKENS`（可选）：其他后台账号，格式 `名字:角色:口令`，逗号分隔，角色见 docs/04_SETUP_AND_OPERATIONS.md（共 7 种）
+   - `STAFF_TOKENS`（可选）：其他后台账号，格式 `名字:角色:口令`，逗号分隔，角色见 docs/04_SETUP_AND_OPERATIONS.md（8 类产品角色；labeler 为审核员初标子角色）
 2. Windows 双击 `start.bat`（首次会自动建虚拟环境、装依赖）。其他系统：
    ```
    cd server
@@ -63,7 +66,7 @@ cd server
 set PYTHONIOENCODING=utf-8
 .venv\Scripts\python -m tests.test_flow        # 客服对话与鉴权 17 项
 .venv\Scripts\python -m tests.test_pipeline    # 举报流水线 55 项
-.venv\Scripts\python -m tests.test_rules_v02   # 规则引擎 V0.2 专项 60 项（规则单元 + 业务流程）
+.venv\Scripts\python -m tests.test_rules_v02   # 规则引擎 V0.2 专项 59 项（旧交接记录为 60；规则单元 + 业务流程）
 .venv\Scripts\python -m tests.test_v1          # V0.3–V1.1 129 项（没装可选 ML 依赖时 123 项）
 .venv\Scripts\python -m tests.test_batch1_security   # V2 Batch 1 安全边界 22 个用例
 .venv\Scripts\python -m tests.test_batch2_data       # V2 Batch 2 数据链路 9 个用例
