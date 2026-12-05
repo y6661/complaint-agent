@@ -26,6 +26,15 @@ from app import capabilities, config, db, events, lifecycle, main, rbac, rules, 
 PW = {"admin": "test-admin-batch3", "rule_manager2": "test-password-rm2"}
 
 
+def setUpModule():
+    # 本文件的旧用例测的是生命周期 / 策略 / 模型 / 执行本身，不是实验门禁：显式关闭门禁（Aris 2026-12-06 决策 6 后默认开启）。
+    # 门禁开启时的行为在 test_batch8_decisions 里测。
+    from app import rules as _rules
+    cfg = _rules.load_cfg()
+    cfg["release_requires_experiment"] = False
+    _rules.save_cfg(cfg)
+
+
 def headers(role):
     return {"X-Admin-Token": PW.get(role) or "test-password-" + role}
 

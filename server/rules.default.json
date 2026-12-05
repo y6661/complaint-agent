@@ -1,5 +1,7 @@
 {
   "version": 6,
+  "release_requires_experiment": true,
+  "_release_requires_experiment说明": "Aris 2026-12-06 决策 6：正式生产版本必须有同一版本哈希、指标达标、非创建者审批的实验结果。草稿 / 离线测试 / 影子不受影响；安全暂停和紧急回滚不被阻塞但留审计。",
   "_说明": "规则引擎配置。首次启动会复制到 data/rules.json，之后在管理后台「规则配置」里改（只有 admin 角色能改）。",
   "mode": "human_confirm_all",
   "_mode说明": "human_confirm_all = AI 研判出的处罚全部人工确认；auto_light = 只对 auto_enabled_scenes 里列出的场景，复核通过、置信度达到该场景阈值的轻度处罚自动执行",

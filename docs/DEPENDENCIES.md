@@ -30,6 +30,12 @@
 
 安装方法见 `requirements-ml.txt` 文件头。没装或模型目录不存在时，系统自动退回纯 Python / 哈希向量，并在日志里写明原因，不会中断服务。
 
+## 可选，未安装（需要你同意）
+
+| 包 | 用途 | 没装时 |
+|---|---|---|
+| cryptography | 异地加密备份（Fernet） | 异地备份显示「不可用」，拒绝写副本，不会写明文 |
+
 ## 许可
 
 scikit-learn（BSD-3）、LightGBM（MIT）、PyTorch（BSD 风格）、sentence-transformers（Apache-2.0）。bge-small-zh-v1.5 的许可以其 Hugging Face 模型页为准（下载的文件里没有许可说明），商用前请确认。

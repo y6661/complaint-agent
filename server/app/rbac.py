@@ -99,6 +99,10 @@ PERMS = {
     "scope.manage": {"admin"},
     "dr.read": {"admin", "ops", "auditor", "governance_lead"},
     "dr.run": {"admin", "ops"},
+    # Aris 2026-12-06：运维参数（SLA / 容灾目标 / 定时与异地备份 / 告警通道）与外部告警
+    "ops.settings.read": {"admin", "ops", "governance_lead", "auditor"},
+    "ops.settings": {"admin"},
+    "alert.manage": {"admin", "ops", "governance_lead"},
 }
 
 

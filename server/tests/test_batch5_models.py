@@ -33,6 +33,15 @@ LENIENT = {"min_oot": 10, "min_oot_pos": 3, "min_precision": 0, "min_recall": 0,
 N = [0]
 
 
+def setUpModule():
+    # 本文件的旧用例测的是生命周期 / 策略 / 模型 / 执行本身，不是实验门禁：显式关闭门禁（Aris 2026-12-06 决策 6 后默认开启）。
+    # 门禁开启时的行为在 test_batch8_decisions 里测。
+    from app import rules as _rules
+    cfg = _rules.load_cfg()
+    cfg["release_requires_experiment"] = False
+    _rules.save_cfg(cfg)
+
+
 def headers(role):
     return {"X-Admin-Token": "test-admin-batch5" if role == "admin" else "test-password-" + role}
 

@@ -217,7 +217,7 @@
 RPO 和 RTO：
 
 - **实测值**：RPO 实测是最近一次备份距今的时间，RTO 实测是最近一次演练的耗时。
-- **目标值**：在 `rules.json` 的 `dr_targets`（rpo_hours / rto_minutes）里设定，**系统不预设，需要你决定**。设定后，后台会显示是否达标。
+- **目标值**：已由 Aris 2026-12-06 决定为 RPO ≤ 1 小时、RTO ≤ 120 分钟，在运维参数 `dr_targets` 里调整，见 `BATCH8_DECISIONS.md`。
 
 ## 6. 接口（`app/admin_v7.py`）
 

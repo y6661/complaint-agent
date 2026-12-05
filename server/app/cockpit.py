@@ -207,9 +207,11 @@ def alerts() -> list[dict]:
     from . import reviewops
     od = [x for x in reviewops.queue(limit=10000) if x["overdue"]]
     if od:
-        out.append({"key": "backlog", "name": "人工队列积压", "level": "critical" if any(x["risk"] == "high" for x in od) else "warning",
-                    "value": len(od), "method": "超过审核策略 SLA 的待审案件", "message": f"{len(od)} 个案件超过 SLA",
-                    "cases": [x["no"] for x in od[:20]]})
+        out.append({"key": "backlog", "name": "人工队列积压 / SLA 超时",
+                    "level": "critical" if any(x["risk"] in reviewops.HIGH for x in od) else "warning",
+                    "value": len(od), "method": "超过响应或处理时限（运维参数 review_sla）的待审案件；只告警和升级，不自动处罚",
+                    "message": f"{len(od)} 个案件超过 SLA（响应超时 {sum(x['response_overdue'] for x in od)}，处理超时 "
+                               f"{sum(x['handle_overdue'] for x in od)}）", "cases": [x["no"] for x in od[:20]]})
     tq = "SELECT SUM(prompt_tokens+completion_tokens) n FROM llm_calls WHERE created_at>=? AND created_at<?"
     tcur = db.one("SELECT SUM(prompt_tokens+completion_tokens) n FROM llm_calls WHERE created_at>=?", (_days_ago(1),))["n"] or 0
     add("model_cost", "模型成本异常", "warning", _spike(tcur, _daily_counts(tq, (), B), {**s, "min_count": max(s["min_count"], 1000)}),

@@ -14,8 +14,11 @@
 - production  上线后观察：上线后与上线前同样长度窗口的指标对比。
 指标全部来自 kpi.compute（统一口径）；有人工结论的样本少于 min_labeled（默认 30）时不下结论，只给数字。
 审批：实验完成后由不是创建者、拥有 experiment.approve 的人审批。
-上线门槛：rules.json 里 release_requires_experiment=true 时，任何对象转生产前必须有同一版本（spec 哈希一致）的已审批实验。
-默认关闭，是否开启需要你决定（开启后所有类型的对象上生产都要先做实验）。
+上线门槛（Aris 2026-12-06 决定开启）：正式生产版本必须有同一版本（spec 哈希一致）、指标达到门槛（passed=true）、
+且由非创建者审批通过的实验。只审批通过但不达标不能发布。门槛在 rules.json 的 experiment_gates 里调整，
+默认沿用 D26 的保守起点（有人工结论样本 ≥30、精确率 ≥0.9、召回率 ≥0.3），灰度对照另外要求误杀率和高危漏判率不比对照组差。
+影子模式的指标是同期线上基线，不能证明新版本达标，所以影子实验永远 passed=false。
+草稿、测试、影子、灰度不受门禁阻塞；紧急回滚和安全暂停不受阻塞，但写变更审计。门禁检查见 releasegate.py。
 """
 from __future__ import annotations
 
@@ -99,6 +102,52 @@ def _entered(o: dict, status: str) -> str:
     return (r or {}).get("at") or o["created_at"]
 
 
+DEFAULT_GATES = {"min_labeled": MIN_LABELED, "min_precision": 0.9, "min_recall": 0.3}
+
+
+def gates() -> dict:
+    from . import rules
+    return {**DEFAULT_GATES, **(rules.load_cfg().get("experiment_gates") or {})}
+
+
+def _judge(mode: str, result: dict) -> tuple[bool, list[str]]:
+    """实验是否达标。返回 (passed, 原因列表)。不满足任何一项都不达标；数据不足也不达标。"""
+    g, why = gates(), []
+    if mode == "replay":
+        off = result.get("offline") or {}
+        if "passed" in off:
+            if not off["passed"]:
+                why.append("离线评测未通过评测门槛")
+            if off.get("golden") is not None and not ((off.get("checks") or {}).get("golden_no_leak", True)):
+                why.append("黄金集存在泄漏")
+        else:
+            rp = off.get("replay") or {}
+            n, p = rp.get("reviewed") or 0, rp.get("precision_vs_staff")
+            if n < g["min_labeled"]:
+                why.append(f"回放中有人工结论的样本 {n} 条，少于 {g['min_labeled']}")
+            if p is None or p < g["min_precision"]:
+                why.append(f"回放精确率 {p} 低于 {g['min_precision']}")
+    elif mode in ("ab", "canary"):
+        t, c = result["treatment"], result["control"]
+        for arm, m in (("实验组", t), ("对照组", c)):
+            if m["labeled_n"] < g["min_labeled"]:
+                why.append(f"{arm}有人工结论的样本 {m['labeled_n']} 条，少于 {g['min_labeled']}")
+        if t["precision"] is None or t["precision"] < g["min_precision"]:
+            why.append(f"实验组精确率 {t['precision']} 低于 {g['min_precision']}")
+        if t["recall"] is None or t["recall"] < g["min_recall"]:
+            why.append(f"实验组召回率 {t['recall']} 低于 {g['min_recall']}")
+        for k, cn in (("fpr", "误杀率"), ("high_risk_miss", "高危漏判率")):
+            if t[k] is not None and c[k] is not None and t[k] > c[k]:
+                why.append(f"实验组{cn} {t[k]} 高于对照组 {c[k]}")
+        if g.get("max_fpr") is not None and (t["fpr"] is None or t["fpr"] > g["max_fpr"]):
+            why.append(f"实验组误杀率 {t['fpr']} 超过 {g['max_fpr']}")
+    elif mode == "shadow":
+        why.append("影子期间的指标是同期线上基线，不能证明该版本达标；请用回放或灰度对照")
+    else:
+        why.append("上线后观察只用于复盘，不作为上线依据")
+    return not why, why
+
+
 def _conclude(m: dict) -> dict:
     return {"enough_labels": m["labeled_n"] >= MIN_LABELED,
             "note": "" if m["labeled_n"] >= MIN_LABELED else f"有人工结论的样本 {m['labeled_n']} 条，少于 {MIN_LABELED} 条，不下结论"}
@@ -161,6 +210,8 @@ def run(object_id: int, mode: str, actor: str, eval_id: int | None = None, days:
         after_end = (t0 + dt.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
         mb, ma = kpi.compute(kpi.rows(start=before, end=start), before, start), kpi.compute(kpi.rows(start=start, end=after_end), start, after_end)
         result.update({"released_at": start, "before": mb, "after": ma, **_conclude({"labeled_n": min(mb["labeled_n"], ma["labeled_n"])})})
+    result["passed"], result["gate_failures"] = _judge(mode, result)
+    result["gates"] = gates()
     eid = db.x("""INSERT INTO strategy_experiments(object_id,kind,key,version,spec_sha,mode,status,params,result,created_by,created_at)
                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                (o["id"], o["kind"], o["key"], o["version"], o["spec_sha256"], mode, "done",
@@ -203,16 +254,9 @@ def approve(eid: int, actor: str, can, approve_: bool = True, note: str = "") ->
     return get(eid)
 
 
-def _release_check(o: dict) -> list[str]:
-    if o.get("_to") != "production":
-        return []
-    from . import rules
-    ok = [e for e in listing(o["id"]) if e["status"] == "approved" and e["spec_sha"] == o["spec_sha256"]]
-    db.x("UPDATE gov_objects SET checks=? WHERE id=?",
-         (json.dumps({**(lifecycle.get(o["id"])["checks"] or {}), "approved_experiments": [e["id"] for e in ok]}, ensure_ascii=False), o["id"]))
-    if rules.load_cfg().get("release_requires_experiment") is True and not ok:
-        return ["上线前必须有同一版本的已审批实验（冻结版本 + 评估结果 + 审批记录）"]
-    return []
-
-
-lifecycle.register_check("*", _release_check)
+def release_evidence(o: dict) -> dict:
+    """生产发布门禁用：同一版本（哈希一致）、达标且已审批的实验。"""
+    exps = [e for e in listing(o["id"]) if e["spec_sha"] == o["spec_sha256"]]
+    ok = [e["id"] for e in exps if e["status"] == "approved" and e["result"].get("passed") is True]
+    return {"approved_passed": ok, "approved_not_passed": [e["id"] for e in exps if e["status"] == "approved" and not e["result"].get("passed")],
+            "pending": [e["id"] for e in exps if e["status"] == "done"]}

@@ -184,3 +184,31 @@
 - `POST /admin/api/eval/run`：新增 `golden_id` 字段，用于额外在黄金集上评测。
 
 审核策略（`review_policy / default`）的版本管理用 `/admin/api/governance/*`。
+
+## Aris 2026-12-06 七项决策（运维参数、SLA、告警、异地备份）
+
+详见 `BATCH8_DECISIONS.md`。
+
+| 接口 | 权限 | 说明 |
+|---|---|---|
+| `GET /admin/api/ops/settings` | ops.settings.read | 六项运维参数（review_sla、dr_targets、dr_schedule、dr_offsite、alert_channels、alert_policy）的当前值、默认值、修改人，以及最近的定时任务记录 |
+| `PUT /admin/api/ops/settings/{key}` | ops.settings（admin） | body `{"value": {...}}`，只改传入的字段；校验失败返回 400；写审计 |
+| `POST /admin/api/review/sla/sweep` | review.assign | 立即执行 SLA 超时升级（只写审计，不改案件状态） |
+| `GET /admin/api/alerts/channels` | alert.manage | 通道状态（不回显 Webhook）、告警策略、外发记录、告警状态 |
+| `POST /admin/api/alerts/dispatch` | alert.manage | 立即比较告警并按通道配置外发；通道没开启时只记 disabled |
+| `POST /admin/api/dr/{name}/offsite` | dr.run | 写异地加密副本；未配置或不可用时返回 400 |
+| `POST /admin/api/dr/{name}/offsite/verify` | dr.run | 解密异地副本，核对哈希 |
+
+接口变化：
+
+- `GET /admin/api/dr/status`：
+  - `targets` 默认是 1 小时和 120 分钟；
+  - `meets` 含 rpo、rto、schedule、offsite 四项，没有数据时是 false（以前是 null）；
+  - 新增 `compliant`、`gaps`、`schedule`、`offsite` 四个字段。
+- `GET /admin/api/review/queue` 的每一项新增以下字段（`waited_h`、`sla_h`、`remaining_h` 保留，按处理时限计算）：
+  - SLA：`risk_cn`、`response_min`、`handle_min`、`waited_min`、`responded_at`；
+  - 超时与升级：`response_overdue`、`handle_overdue`、`escalate`；
+  - 强制双审原因：`forced`。
+- `GET /admin/api/review/queue` 返回的 `policy` 不再有 `sla_hours`，改为 `sla`。审核策略里写 `sla_hours` 或关闭强制双审会返回 400。
+- `POST /admin/api/cases/{cid}/appeal`：重处罚申诉要两人独立给出一致意见，第一人返回 `{"ok": true, "pending": {...}}`；原定案人返回 403。
+- 转生产（`/admin/api/governance/objects/{id}/transition`，to=production）：八项发布校验任何一项不通过返回 400，并给出未通过的项。

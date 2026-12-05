@@ -15,7 +15,7 @@ os.environ["ADMIN_TOKEN"] = "test-admin-batch7"
 os.environ["STAFF_TOKENS"] = ",".join(
     f"{r}:{r}:test-password-{r}" for r in ("reviewer", "labeler", "rule_manager", "model_manager", "ops", "auditor",
                                          "governance_lead", "qa")) + \
-    ",reviewer2:reviewer:test-password-reviewer2,reviewer3:reviewer:test-password-reviewer3"
+    ",reviewer2:reviewer:test-password-reviewer2,reviewer3:reviewer:test-password-reviewer3,admin2:admin:test-password-admin2"
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 os.environ["LLM_API_KEY"] = ""
 os.environ["MODEL_APPROVED_MANIFESTS"] = ""
@@ -27,6 +27,14 @@ from app import community as cm  # noqa: E402
 from app import sample_labels, staff_access, training  # noqa: E402
 
 N = [0]
+
+
+def setUpModule():
+    # 这些是 Batch 7 的旧用例，测的是审核 / 质检 / 驾驶舱本身，不是发布门禁：显式关闭实验门禁。
+    # 门禁开启时的行为在 test_batch8_decisions 里测。
+    cfg = rules.load_cfg()
+    cfg["release_requires_experiment"] = False
+    rules.save_cfg(cfg)
 
 
 def headers(name):
@@ -137,7 +145,11 @@ class Review(unittest.TestCase):
             assign(self.client, c["id"], "reviewer")
             r = self.client.post(f"/admin/api/cases/{c['id']}/dismiss", headers=headers("reviewer"), json={})
             self.assertEqual(r.status_code, 403)
-            self.assertEqual(self.client.post(f"/admin/api/cases/{c['id']}/dismiss", headers=headers("admin"), json={}).status_code, 200)
+            r = self.client.post(f"/admin/api/cases/{c['id']}/dismiss", headers=headers("admin"), json={})
+            self.assertEqual(r.json()["pending"]["stage"], "need_second", "高危案件强制双人独立盲审")
+            r = self.client.post(f"/admin/api/cases/{c['id']}/dismiss", headers=headers("admin2"), json={})
+            self.assertNotIn("pending", r.json())
+            self.assertEqual(rules.get_case(c["id"])["status"], "dismissed")
         finally:
             lifecycle.pause("review_policy", "default", True, "staff:governance_lead", "测试收尾")
 
@@ -311,15 +323,19 @@ class GoldenAndExperiments(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lifecycle.transition(o["id"], "production", "staff:governance_lead", can_of("governance_lead"))
             experiments.approve(e["id"], "staff:governance_lead", can_of("governance_lead"))
-            lifecycle.transition(o["id"], "production", "staff:governance_lead", can_of("governance_lead"))
-            self.assertEqual(lifecycle.get(o["id"])["checks"]["approved_experiments"], [e["id"]])
-            p = experiments.run(o["id"], "production", "staff:rule_manager", days=7)
-            self.assertIn("before", p["result"])
+            self.assertFalse(experiments.get(e["id"])["result"]["passed"])
+            with self.assertRaises(ValueError, msg="只审批、实验不达标不能发布（Aris 2026-12-06 决策 6）"):
+                lifecycle.transition(o["id"], "production", "staff:governance_lead", can_of("governance_lead"))
+            self.assertFalse(lifecycle.get(o["id"])["checks"]["release_checks"][6]["ok"])
         finally:
             cfg = rules.load_cfg()
             cfg["release_requires_experiment"] = False
             rules.save_cfg(cfg)
-            lifecycle.pause("penalty_matrix", "R-PORN", True, "staff:governance_lead", "测试收尾")
+        lifecycle.transition(o["id"], "production", "staff:governance_lead", can_of("governance_lead"))
+        p = experiments.run(o["id"], "production", "staff:rule_manager", days=7)
+        self.assertIn("before", p["result"])
+        self.assertFalse(p["result"]["passed"], "生产观察不作为发布证据")
+        lifecycle.pause("penalty_matrix", "R-PORN", True, "staff:governance_lead", "测试收尾")
 
 
 class Cockpit(unittest.TestCase):
@@ -400,7 +416,9 @@ class ScopesAndDR(unittest.TestCase):
         self.assertEqual(d["integrity"], "ok")
         st = dr.status()
         self.assertIsNotNone(st["measured"]["rpo_hours"])
-        self.assertIsNone(st["targets"]["rpo_hours"], "RPO / RTO 目标不预设")
+        self.assertEqual((st["targets"]["rpo_hours"], st["targets"]["rto_minutes"]), (1, 120), "Aris 2026-12-06 决策 4")
+        self.assertTrue(st["meets"]["rpo"] and st["meets"]["rto"])
+        self.assertFalse(st["compliant"], "定时备份和异地备份没配置时不能显示达标")
         (dr.ROOT / m["name"] / "config" / "rules.json").write_text("{}", encoding="utf-8")
         self.assertFalse(dr.verify(m["name"])["ok"])
         self.assertFalse(dr.drill(m["name"], "staff:ops")["ok"])
