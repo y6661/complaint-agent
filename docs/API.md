@@ -73,3 +73,7 @@
 | POST | `/ops/pause` | ops.pause，`{paused: true}` 立即停止所有自动动作 |
 | POST | `/ops/backup` | ops.run，SQLite 在线备份 |
 | GET | `/dashboard` `/roles` | 统一漏斗、角色权限表 |
+
+## V2 Batch 2：样本、数据集、评测（分支 feat/v2-batch2）
+
+`/admin/api/data/*`、`/admin/api/datasets*`、`/admin/api/evaluations*` 的完整清单、方法和权限见 [BATCH2_DATA.md](BATCH2_DATA.md) 第 9 节。

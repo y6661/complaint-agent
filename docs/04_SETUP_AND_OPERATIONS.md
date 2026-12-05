@@ -146,7 +146,7 @@ set EMBEDDER=st:models/embedder/bge-small-zh-v1.5
 | 无 Key 演示 | `demo.bat`，或 `cd server` 后 `.venv\Scripts\python -m tests.demo_server` | http://127.0.0.1:8791/admin ，口令 `demo-admin` / `demo-reviewer`（仅演示服务器有，数据在临时目录，关掉即失） |
 | 小程序 | 微信开发者工具导入 `miniprogram/`，测试号；本地调试勾选「不校验合法域名」；真机把 `miniprogram/utils/config.js` 改成电脑局域网 IP | — |
 
-后台访问：生产通过同源 HTTPS 打开 `/admin`，使用独立口令换取短会话。隔离开发环境兼容 `X-Admin-Token`。看板第一行应显示「自动处罚授权：未授权（所有处罚人工确认） · 模式：human_confirm_all」。
+后台访问：生产通过同源 HTTPS 打开 `/admin`，使用独立口令换取 1 小时会话（Batch 1）。隔离开发环境（`APP_ENV=development`）兼容 `X-Admin-Token` 请求头。看板第一行应显示「自动处罚授权：未授权（所有处罚人工确认） · 模式：human_confirm_all」。
 
 ## 9. 测试
 
@@ -162,16 +162,20 @@ set PYTHONIOENCODING=utf-8
 .venv\Scripts\python -m tests.test_rules_v02
 .venv\Scripts\python -m tests.test_pipeline
 .venv\Scripts\python -m tests.test_flow
+.venv\Scripts\python -m tests.test_batch1_security   # Batch 1 分支起
+.venv\Scripts\python -m tests.test_batch2_data       # Batch 2 分支起
 ```
 
 | 套件 | 内容 | 检查数 |
 |---|---|---:|
 | test_v1 | V0.3–V1.1 新功能、6 项审查修复、可选后端 | 129（装了 sklearn+LightGBM）/ 123（没装，6 项可选后端检查自动跳过） |
-| test_rules_v02 | 规则引擎单元 + 业务流程 | 59 |
+| test_rules_v02 | 规则引擎单元 + 业务流程 | 60（`main` 上 59） |
 | test_pipeline | 举报流水线端到端（模拟 LLM） | 55 |
 | test_flow | 客服对话、鉴权 | 17 |
+| test_batch1_security | Batch 1：会话、对象授权、GET 权限矩阵、闸门、执行补偿、模型资格、标注资格 | 22 个用例 |
+| test_batch2_data | Batch 2：只读接入、脱敏、去重、样本标注、数据集划分与冻结、评测门槛、质量报告、接口权限 | 9 个用例 |
 
-测试全部用模拟 LLM 和临时数据目录，**不花钱、不碰 `data/`**。修改主决策流程（`rules.process/prescreen/verify/route`、`review.gate`、`decision.py`）后，四套都必须过，且要做一次回放对照（第 10.3 节）。
+测试全部用模拟 LLM 和临时数据目录，**不花钱、不碰 `data/`**。修改主决策流程（`rules.process/prescreen/verify/route`、`review.gate`、`decision.py`）后，全部套件都必须过，且要做一次回放对照（第 10.3 节）。
 
 其他检查工具：
 

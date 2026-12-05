@@ -63,9 +63,13 @@ cd server
 set PYTHONIOENCODING=utf-8
 .venv\Scripts\python -m tests.test_flow        # 客服对话与鉴权 17 项
 .venv\Scripts\python -m tests.test_pipeline    # 举报流水线 55 项
-.venv\Scripts\python -m tests.test_rules_v02   # 规则引擎 V0.2 专项 59 项（规则单元 + 业务流程）
+.venv\Scripts\python -m tests.test_rules_v02   # 规则引擎 V0.2 专项 60 项（规则单元 + 业务流程）
 .venv\Scripts\python -m tests.test_v1          # V0.3–V1.1 129 项（没装可选 ML 依赖时 123 项）
+.venv\Scripts\python -m tests.test_batch1_security   # V2 Batch 1 安全边界 22 个用例
+.venv\Scripts\python -m tests.test_batch2_data       # V2 Batch 2 数据链路 9 个用例
 ```
+
+或在仓库根目录运行 `test.bat` 一次跑完。Batch 1 起服务默认 `APP_ENV=production`，本机开发请在 `.env` 里设 `APP_ENV=development`。
 
 ## 结构
 

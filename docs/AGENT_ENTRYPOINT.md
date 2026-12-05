@@ -30,9 +30,11 @@
 
 ## 2. 当前代码版本与接手检查
 
-- 版本：**V1.1**，分支 `main`，仓库 https://github.com/y6661/complaint-agent
-- 功能代码最后一次合并：`b44ad5e`（Merge V1.1: ML backends + review fixes）
-- 交接文档提交：本文件所在的提交（`git log -1 -- docs/AGENT_ENTRYPOINT.md`）。交接完成报告里给出了最终 SHA。
+- 版本：`main` 上是 **V1.1** + 交接文档（合并 `541e527`），仓库 https://github.com/y6661/complaint-agent
+- V2.0 开发进行中（Aris 授权，2026-12-05），都还没合并到 `main`：
+  - **Batch 1 安全加固**：分支 `codex/v2-batch1`，PR #1（Codex 开发）。会话登录、对象级授权、GET 权限矩阵、闸门与急停、执行补偿事务、模型生效资格。说明见 [BATCH1_SECURITY.md](BATCH1_SECURITY.md)。
+  - **Batch 2 真实数据准备链路**：分支 `feat/v2-batch2`（基于 `codex/v2-batch1`）。只读接入、标准化、脱敏、样本标注、数据集、评测、质量报告。说明见 [BATCH2_DATA.md](BATCH2_DATA.md)。
+  - 合并 PR 需要 Aris 明确同意；先合 Batch 1 再合 Batch 2。
 
 接手第一步：
 
@@ -43,7 +45,9 @@ git log --oneline -10 origin/main
 git diff HEAD origin/main --stat
 ```
 
-然后按 [04_SETUP_AND_OPERATIONS.md](04_SETUP_AND_OPERATIONS.md) 装环境、跑四套测试，确认全部通过（装了 ML 依赖 test_v1 是 129 项，没装是 123 项；另三套 59 / 55 / 全过）。测试不过就先查原因，不要在失败的基线上开发。
+然后按 [04_SETUP_AND_OPERATIONS.md](04_SETUP_AND_OPERATIONS.md) 装环境、跑测试（`test.bat`），确认全部通过。`main` 上是四套（装了 ML 依赖 test_v1 是 129 项，没装是 123 项；另三套 60 / 55 / 全过）；Batch 1 分支多一套 test_batch1_security（22 个用例），Batch 2 分支再多一套 test_batch2_data（9 个用例）。测试不过就先查原因，不要在失败的基线上开发。
+
+Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_SECRET` 和至少 16 位的 `ADMIN_TOKEN`。本机开发、测试、演示要显式设 `APP_ENV=development`（测试文件自己会设）。
 
 ## 3. 阅读顺序
 
@@ -66,8 +70,10 @@ git diff HEAD origin/main --stat
 | LLM 研判 | `server/app/investigator.py`；调用治理 `server/app/llm.py` |
 | 模型 | `server/app/ml.py`（`infer`、`load`、`save_model`、`set_status`）；训练 `server/tools/` |
 | 检索 | `server/app/vectors.py`（`search`、`signals`、`ingest_case`、`reindex`） |
-| HTTP 接口 | `server/app/main.py`、`server/app/admin_v1.py`；接口清单 [API.md](API.md) |
-| 测试 | `server/tests/test_pipeline.py`（端到端）、`test_v1.py`、`test_rules_v02.py`、`test_flow.py` |
+| HTTP 接口 | `server/app/main.py`、`server/app/admin_v1.py`、`server/app/admin_v2.py`（Batch 2）；接口清单 [API.md](API.md) |
+| 后台登录与权限（Batch 1） | `server/app/staff_access.py`（会话、对象分配）、`server/app/rbac.py`（权限点）、`main.perm()` |
+| 真实数据链路（Batch 2） | `server/app/ingest.py` → `privacy.py` → `sample_labels.py` → `datasets.py` → `evaluation.py`，`quality.py`；命令行 `server/tools/data_batch2.py` |
+| 测试 | `server/tests/test_pipeline.py`（端到端）、`test_v1.py`、`test_rules_v02.py`、`test_flow.py`、`test_batch1_security.py`、`test_batch2_data.py` |
 
 ## 5. 绝对不能随意重构的代码
 
@@ -120,10 +126,10 @@ git diff HEAD origin/main --stat
 
 ## 8. 当前尚未解决的核心问题
 
-1. 没有真实标注数据（P0-1），所以没有任何模型达到上线标准。
-2. 论坛接口是模拟的（P0-2）。
-3. 没有时间外验证（P0-3）；LLM 侧指标未测（P0-4）。
-4. 后台鉴权、定时调度、微信登录未按生产配置（P0-5、P0-6、P0-7）。
+1. 没有真实标注数据（P0-1），所以没有任何模型达到上线标准。Batch 2 已备好导入、双标、数据集和评测工具，缺的是真实数据本身。
+2. 论坛接口是模拟的（P0-2）。Batch 2 定义了只读接口约定并实现了只读连接器；论坛侧还没提供接口和凭据。处罚执行仍是模拟的。
+3. 时间外验证（P0-3）：Batch 2 的数据集带时间外推划分、评测按 oot 出数，但还没有真实数据可评。LLM 侧指标未测（P0-4）。
+4. 后台鉴权（P0-5）：Batch 1 改为会话登录 + 对象级授权，尚未合并。定时调度、微信登录未按生产配置（P0-6、P0-7）。
 
 完整清单与验收标准见 [05_KNOWN_ISSUES_AND_ROADMAP.md](05_KNOWN_ISSUES_AND_ROADMAP.md)。
 
@@ -132,7 +138,7 @@ git diff HEAD origin/main --stat
 1. 按第 2 节检查 Commit 和工作区，按 04 文档装环境、跑测试，确认基线全绿。
 2. **等待 Aris 安排任务。** 交接完成后不自行开发新功能。
 3. 拿到任务后：先读相关实现和测试，做最小必要修改，每次修改都补测试；改主流程走端到端测试 + 回放；重要改动写进 DECISIONS.md 和 CHANGELOG.md。
-4. 如果 Aris 让你推进路线图，按 05 文档的顺序：V1.2 真实论坛接入 → V1.3 标注与基线 → V1.4 真实数据重训对照 → V1.5 由 Aris 决定是否有限放开。
+4. 如果 Aris 让你推进路线图，按 05 文档的顺序：V1.2 真实论坛接入 → V1.3 标注与基线 → V1.4 真实数据重训对照 → V1.5 由 Aris 决定是否有限放开。V2.0 Batch 1/2 已覆盖其中的工程部分（见第 2 节），剩下的主要是真实数据和真实接口。
 
 工作方式：
 - 不要推倒重建；不要擅自改变现有架构；修改代码前先阅读相关实现；优先做最小必要修改；每次修改必须有测试；不得绕过安全复核；不得擅自开启自动处罚。
