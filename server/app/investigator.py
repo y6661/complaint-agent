@@ -227,6 +227,16 @@ def guess_scenario(case: dict) -> str:
 
 
 def investigate(case: dict) -> dict:
+    """研判入口：LLM 调用记为 investigate 用途（成本与客服对话分开统计、分开预算）。"""
+    from . import llm as _llm
+    tok = _llm.PURPOSE.set(("investigate", case.get("no", "")))
+    try:
+        return _investigate(case)
+    finally:
+        _llm.PURPOSE.reset(tok)
+
+
+def _investigate(case: dict) -> dict:
     cfg = load_cfg()
     scen_key = guess_scenario(case)
     scen = SCENARIOS[scen_key]

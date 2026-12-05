@@ -9,12 +9,22 @@
           --red:#dc2626; --amber:#d97706; --green:#16a34a; }
   * { box-sizing:border-box; }
   body { margin:0; font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); }
-  header { display:flex; align-items:center; gap:16px; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); }
-  header h1 { font-size:16px; margin:0; }
-  nav button { border:0; background:none; padding:6px 12px; border-radius:6px; cursor:pointer; color:var(--muted); font-size:14px; }
-  nav button.on { background:#eef2ff; color:var(--accent); font-weight:600; }
+  #app:not([hidden]) { display:grid; grid-template-columns:210px 1fr; height:100vh; }
+  aside.side { background:#111827; color:#d1d5db; overflow:auto; padding:14px 10px; }
+  aside.side h1 { font-size:15px; margin:0 6px 2px; color:#fff; }
+  aside.side #me { margin:0 6px 12px; color:#9ca3af; font-size:12px; }
+  aside.side .grp { font-size:11px; color:#6b7280; margin:14px 8px 4px; letter-spacing:.05em; }
+  nav button { display:flex; justify-content:space-between; width:100%; border:0; background:none; padding:6px 10px; border-radius:6px;
+               cursor:pointer; color:#d1d5db; font-size:13px; text-align:left; }
+  nav button:hover { background:#1f2937; }
+  nav button.on { background:#2563eb; color:#fff; font-weight:600; }
+  .kpi { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
+  .kpi .stat small { display:block; color:var(--muted); font-size:11px; }
+  .bar { height:8px; background:var(--accent); border-radius:4px; display:inline-block; vertical-align:middle; }
+  .funnel td:first-child { width:220px; }
+  .warnbox { background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; padding:8px 12px; margin:8px 0; font-size:13px; }
   .badge { display:inline-block; min-width:18px; padding:0 5px; border-radius:9px; background:var(--red); color:#fff; font-size:12px; text-align:center; }
-  main { display:grid; grid-template-columns:360px 1fr; gap:16px; padding:16px 20px; height:calc(100vh - 57px); }
+  main { display:grid; grid-template-columns:360px 1fr; gap:16px; padding:16px 20px; height:100vh; overflow:hidden; }
   main.single { grid-template-columns:1fr; }
   .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:auto; }
   .list .item { padding:10px 14px; border-bottom:1px solid var(--line); cursor:pointer; }
@@ -59,24 +69,40 @@
   <div class="row"><input id="tok" type="password" style="flex:1"><button class="btn" onclick="saveTok()">进入</button></div>
 </div>
 <div id="app" hidden>
-  <header>
-    <h1>投诉客服 · 管理后台 <span id="me" class="muted" style="font-size:13px;font-weight:normal"></span></h1>
+  <aside class="side">
+    <h1>投诉审核 · 运营后台</h1><div id="me"></div>
     <nav>
+      <div class="grp">总览</div>
+      <button data-tab="dash">数据看板</button>
+      <button data-tab="stats">客服概览</button>
+      <div class="grp">审核工作台</div>
       <button data-tab="review">审核队列 <span id="nReview" class="badge" hidden></span></button>
       <button data-tab="cases">举报案件</button>
+      <button data-tab="label">标注与仲裁</button>
+      <div class="grp">客服</div>
       <button data-tab="human">待人工对话 <span id="nHuman" class="badge" hidden></span></button>
       <button data-tab="tickets">工单</button>
       <button data-tab="sessions">全部会话</button>
       <button data-tab="kb">知识库</button>
       <button data-tab="corr">纠错记录</button>
+      <div class="grp">策略</div>
       <button data-tab="registry">规则中心</button>
-      <button data-tab="rules">规则配置</button>
+      <button data-tab="sandbox">规则沙箱</button>
+      <button data-tab="assets">风险资产 / 词库</button>
+      <button data-tab="features">特征中心</button>
+      <button data-tab="rules">规则配置（JSON）</button>
+      <div class="grp">模型与检索</div>
+      <button data-tab="vectors">向量知识库</button>
+      <button data-tab="models">模型中心</button>
+      <button data-tab="exp">评估与实验</button>
+      <button data-tab="eval">评测明细</button>
+      <button data-tab="llm">LLM 中心</button>
+      <div class="grp">系统</div>
+      <button data-tab="ops">运维</button>
       <button data-tab="audit">审计日志</button>
       <button data-tab="community">社区数据</button>
-      <button data-tab="eval">评估</button>
-      <button data-tab="stats">概览</button>
     </nav>
-  </header>
+  </aside>
   <main id="main"></main>
 </div>
 <script>
@@ -84,12 +110,12 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let TOKEN = localStorage.getItem("adminToken") || "";
 let ME = {role:""};
-let TAB = "review", SEL = null, META = {categories:{}, status:{}};
+let TAB = "dash", SEL = null, META = {categories:{}, status:{}};
 const PRI = {urgent:"紧急", high:"高", normal:"普通", low:"低"};
 
 async function api(path, opt = {}) {
   const r = await fetch(path, {...opt, headers: {"Content-Type":"application/json", "X-Admin-Token": TOKEN, ...(opt.headers||{})}});
-  if (r.status === 403) { alert("权限不足：这个操作需要 admin 角色"); throw new Error("403"); }
+  if (r.status === 403) { let m = "权限不足"; try { m = (await r.json()).detail || m; } catch (e) {} alert(m); throw new Error("403"); }
   if (r.status === 401) { localStorage.removeItem("adminToken"); TOKEN=""; boot(); throw new Error("401"); }
   if (!r.ok) { alert(await r.text()); throw new Error(r.status); }
   return r.json();
@@ -97,7 +123,7 @@ async function api(path, opt = {}) {
 function saveTok() { TOKEN = $("#tok").value.trim(); localStorage.setItem("adminToken", TOKEN); boot(); }
 function boot() {
   $("#login").hidden = !!TOKEN; $("#app").hidden = !TOKEN;
-  if (TOKEN) { api("/admin/api/me").then(m => { ME = m; $("#me").textContent = `${m.name} · ${m.role==="admin"?"管理员":"审核员"}`; });
+  if (TOKEN) { api("/admin/api/me").then(m => { ME = m; $("#me").textContent = `${m.name} · ${m.role_cn||m.role}`; });
     api("/admin/api/tickets?status=__none").then(d => { META = d; show(TAB); }); }
 }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { SEL = null; show(b.dataset.tab); });
@@ -107,7 +133,9 @@ function show(tab) {
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   ({human: () => sessionsView("human"), sessions: () => sessionsView(""), tickets: ticketsView,
     kb: kbView, corr: corrView, stats: statsView, review: () => casesView("pending_review"), cases: () => casesView(""),
-    rules: rulesView, registry: registryView, audit: auditView, community: communityView, eval: evalView})[tab]();
+    rules: rulesView, registry: registryView, audit: auditView, community: communityView, eval: evalView,
+    dash: dashView, label: labelView, sandbox: sandboxView, assets: assetsView, features: featuresView, vectors: vectorsView,
+    models: modelsView, exp: expView, llm: llmView, ops: opsView})[tab]();
 }
 
 // ---------- 会话 ----------
@@ -564,6 +592,219 @@ async function communityView() {
     <h4>违规记录</h4><table>${d.violations.map(v => `<tr style="${v.revoked?"opacity:.5":""}"><td>${v.user}</td><td>${v.rule}</td><td>${v.penalty}</td><td>${esc(v.note)}</td><td class="muted">${v.created_at}${v.revoked?" 已撤销":""}</td></tr>`).join("")}</table>
     <h4>站内通知（发给用户的）</h4><table>${d.notifications.map(n => `<tr><td>${n.user}</td><td>${esc(n.content)}</td><td class="muted">${n.created_at}</td></tr>`).join("")}</table></div>`;
 }
+
+
+// ================= V0.9 新增中心 =================
+const pct1 = x => x == null ? "-" : (x * 100).toFixed(1) + "%";
+const kv = o => Object.entries(o || {}).map(([k, v]) => `<span class="tag">${esc(k)}: ${esc(typeof v === "object" ? JSON.stringify(v) : v)}</span>`).join("");
+function single(html) { const m = $("#main"); m.className = "single"; m.innerHTML = `<div class="panel detail">${html}</div>`; }
+const PATH_CN = {rule_close:"规则结案", reuse:"历史复用", ml_assist:"模型辅助", vector_assist:"向量辅助", joint:"联合研判",
+                 llm_deep:"LLM 深度研判", needs_evidence:"待补证", high_risk_human:"高风险人工", appeal_review:"申诉复核"};
+const CLOSURE_CN = {open:"未结案", auto_judgment:"自动化判定", dedupe_close:"去重结案", not_accepted:"不受理/转客服",
+                    insufficient_close:"证据不足结案", human_close:"人工结案", other_close:"其他"};
+
+async function dashView() {
+  const d = await api("/admin/api/dashboard"), f = d.funnel, n = f.n || 1;
+  const bar = (v, tot) => `<span class="bar" style="width:${Math.max(2, v / Math.max(tot, 1) * 260)}px"></span> ${v}`;
+  single(`<h3>数据看板</h3>
+    ${d.auto_actions_paused ? `<div class="warnbox">⚠ 自动动作已急停：所有自动处罚/驳回都转人工</div>` : ""}
+    <div class="kpi">
+      <div class="stat"><small>举报案件</small><b>${f.n}</b></div>
+      <div class="stat"><small>自动化判定率</small><b>${pct1(f.auto_judgment_rate)}</b><small>只算规则独立处罚/驳回</small></div>
+      <div class="stat"><small>LLM 调用率</small><b>${pct1(f.llm_rate)}</b></div>
+      <div class="stat"><small>人工介入率</small><b>${pct1(f.human_rate)}</b></div>
+      <div class="stat"><small>待审核</small><b>${d.queues.pending_review}</b></div>
+      <div class="stat"><small>待补证（不算结案）</small><b>${d.queues.needs_evidence}</b></div>
+      <div class="stat"><small>临时隐藏且未结案</small><b>${f.hidden_open}</b></div>
+      <div class="stat"><small>待审核申诉</small><b>${d.queues.appeals}</b></div>
+      <div class="stat"><small>待审风险资产</small><b>${d.queues.assets_pending}</b></div>
+      <div class="stat"><small>待第二人标注 / 待仲裁</small><b>${d.queues.labels_need_second} / ${d.queues.labels_disputed}</b></div>
+      <div class="stat"><small>执行失败/已补偿</small><b>${d.executions_failed}</b></div>
+      <div class="stat"><small>处理模式</small><b style="font-size:14px">${d.mode === "auto_light" ? "轻处罚自动" : "全部人工确认"}</b></div>
+    </div>
+    <h4>漏斗（三段分开统计，每案每段只计一次）</h4>
+    <table class="funnel"><tr><th colspan=2>① 初始分流</th></tr>
+      ${Object.entries(f.first_route).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${bar(v, n)}</td></tr>`).join("")}
+      <tr><th colspan=2>② 保护措施（与分流/结案正交）</th></tr><tr><td>曾临时隐藏</td><td>${bar(f.protected, n)}</td></tr>
+      <tr><th colspan=2>③ 最终结案类型</th></tr>
+      ${Object.entries(f.closure).map(([k, v]) => `<tr><td>${CLOSURE_CN[k] || k}</td><td>${bar(v, n)}</td></tr>`).join("")}</table>
+    <p class="muted">${esc(f.note)}</p>
+    <h4>决策矩阵影子路径（近 30 天，模型/检索信号未生效）</h4>
+    <p>可避免的 LLM 调用（影子路径为辅助结案/联合研判）：<b>${d.routing.llm_avoidable}</b> / ${d.routing.n}</p>
+    <table><tr><th>矩阵行</th><th>数量</th><th>实际路径</th><th>人工结论 违规/正常</th></tr>
+      ${Object.entries(d.routing.by_row).map(([k, v]) => `<tr><td>${k}</td><td>${v.n}</td><td>${kv(v.enforced)}</td><td>${v.staff_violation} / ${v.staff_normal}</td></tr>`).join("")}</table>
+    <h4>LLM 成本（近 30 天，客服与研判分开）</h4>${llmTable(d.llm)}
+    <h4>模型与知识库</h4><div>${Object.entries(d.models).map(([k, v]) => `<span class="tag">${k}：上线 ${v.active || "无"}，共 ${v.versions} 版</span>`).join("") || "<span class='muted'>还没有模型</span>"}</div>
+    <div style="margin-top:6px">${d.vectors.map(v => `<span class="tag">${v.kb}/${v.status}：${v.n}</span>`).join("") || "<span class='muted'>向量库为空</span>"}</div>`);
+}
+function llmTable(rows) {
+  return `<table><tr><th>用途</th><th>调用</th><th>失败</th><th>缓存命中</th><th>输入/输出 token</th><th>平均耗时</th><th>每案件/会话 token</th><th>今日已用 / 预算</th><th>估算费用</th></tr>
+    ${rows.map(r => `<tr><td>${r.purpose === "chat" ? "客服对话" : r.purpose === "investigate" ? "举报研判" : esc(r.purpose)}</td><td>${r.calls}</td><td>${r.failed || 0}</td>
+      <td>${r.cached || 0}</td><td>${r.pin || 0} / ${r.pout || 0}</td><td>${r.avg_ms || "-"} ms</td><td>${r.per_ref_tokens}</td>
+      <td>${r.used_today} / ${r.budget_daily || "不限"}</td><td>${r.est_cost == null ? "未配置单价" : r.est_cost}</td></tr>`).join("") || "<tr><td colspan=9 class=muted>暂无调用</td></tr>"}</table>`;
+}
+
+async function labelView(kind = "need_first") {
+  const d = await api("/admin/api/labels/queue?kind=" + kind), hard = await api("/admin/api/labels/hard");
+  single(`<h3>标注与仲裁</h3>
+    <p class="muted">双人初标一致 → 定稿；不一致 → 仲裁（审核员以上，且不能是初标人）。只有定稿的真实案件能导出进训练集。一致率：${d.agreement.agreement == null ? "-" : pct1(d.agreement.agreement)}（${d.agreement.double_labeled} 件）</p>
+    <div class="row">${[["need_first", "待初标"], ["need_second", "待第二人"], ["disputed", "待仲裁"]].map(([k, t]) =>
+      `<button class="btn ${k === kind ? "" : "gray"}" onclick="labelView('${k}')">${t}</button>`).join("")}
+      <a class="btn ghost" href="#" onclick="dl('/admin/api/labels/export','labels.jsonl');return false">导出定稿标注（脱敏）</a></div>
+    <table><tr><th>案件</th><th>场景</th><th>状态</th><th>决定方</th><th>标注</th></tr>
+    ${d.items.map(c => `<tr><td><a href="#cases/${c.id}" onclick="SEL=${c.id};show('cases')">${c.no}</a></td><td>${esc(c.scenario)}</td><td>${esc(c.status)}</td><td>${esc(c.decided_by)}</td>
+      <td>${["violation", "no_violation", "uncertain"].map(l => `<button class="btn gray" onclick="doLabel(${c.id},'${l}',${kind === "disputed"})">${{violation: "违规", no_violation: "不违规", uncertain: "判断不了"}[l]}</button>`).join(" ")}</td></tr>`).join("") || "<tr><td colspan=5 class=muted>队列为空</td></tr>"}</table>
+    <h4>疑难样本（人工与系统不一致 / 申诉改判 / 模糊置信度）</h4>
+    <table>${hard.slice(0, 100).map(h => `<tr><td>${h.no}</td><td>${esc(h.scenario)}</td><td>系统 ${h.system || "-"} / 人工 ${h.human || "-"}</td><td>${h.why.map(esc).join("；")}</td></tr>`).join("") || "<tr><td class=muted>暂无</td></tr>"}</table>`);
+}
+async function doLabel(cid, label, arb) {
+  const note = arb ? prompt("仲裁理由") : "";
+  if (arb && note === null) return;
+  await api(`/admin/api/labels/case/${cid}${arb ? "/arbitrate" : ""}`, {method: "POST", body: JSON.stringify({label, note: note || ""})});
+  labelView(arb ? "disputed" : "need_first");
+}
+async function dl(url, name) {
+  const r = await fetch(url, {headers: {"X-Admin-Token": TOKEN}}); if (!r.ok) return alert(await r.text());
+  const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name; a.click();
+}
+
+async function sandboxView() {
+  const reg = (await api("/admin/api/registry")).rules;
+  single(`<h3>规则沙箱</h3><p class="muted">在历史案件保存的特征上试跑一条规则：看会命中哪些案件、这些案件人工最后怎么定的。不写任何数据。新增规则保存时必须是影子模式。</p>
+    <div class="row"><select id="sbPick" onchange="$('#sbRule').value=JSON.stringify(REG_[this.value],null,1)"><option value="">从现有规则复制…</option>
+      ${reg.map((r, i) => `<option value="${i}">${r.rule_id} ${esc(r.rule_name)}</option>`).join("")}</select>
+      <input id="sbLimit" value="500" style="width:80px"> 条 <button class="btn" onclick="runSandbox()">试跑</button></div>
+    <textarea id="sbRule" rows="14" style="font-family:monospace;font-size:12px"></textarea><div id="sbOut"></div>`);
+  window.REG_ = reg.map(r => { const x = {...r}; delete x.hits; delete x.conditions_text; delete x.exclusions_text; return x; });
+}
+async function runSandbox() {
+  let rule; try { rule = JSON.parse($("#sbRule").value); } catch (e) { return alert("JSON 格式不对：" + e.message); }
+  const r = await api("/admin/api/registry/sandbox", {method: "POST", body: JSON.stringify({rule, limit: +$("#sbLimit").value || 500})});
+  $("#sbOut").innerHTML = `<div class="kpi" style="margin-top:10px"><div class="stat"><small>扫描</small><b>${r.scanned}</b></div>
+    <div class="stat"><small>命中</small><b>${r.hits}</b></div><div class="stat"><small>人工定案的命中</small><b>${r.reviewed}</b></div>
+    <div class="stat"><small>与人工一致（预期 ${r.expected_label || "-"}）</small><b>${pct1(r.precision_vs_staff)}</b></div>
+    ${r.diff ? `<div class="stat"><small>相比现行版本 新增/不再命中</small><b>${r.diff.newly_hit} / ${r.diff.no_longer_hit}</b></div>` : ""}</div>
+    <p class="muted">${esc(r.note)} 标签分布：${kv(r.labels)}</p>
+    <table>${r.sample.map(h => `<tr><td>${h.no}</td><td>${esc(h.scenario)}</td><td>${esc(h.status)}</td><td>${h.staff_label || "未经人工"}</td></tr>`).join("")}</table>`;
+}
+
+async function assetsView() {
+  const q = window.AQ || {};
+  const d = await api("/admin/api/assets?" + new URLSearchParams(q));
+  single(`<h3>风险资产 / 词库</h3>
+    <p class="muted">命中资产 ≠ 违规：资产只产出特征，由规则和复核决定怎么用。只有「已通过」且未过期的资产参与匹配；LLM 建议和批量导入一律先待审核，不能审核自己提交的。</p>
+    <div class="row">类型 <select id="aType">${["", ...d.types].map(t => `<option ${t === (q.type || "") ? "selected" : ""}>${t}</option>`).join("")}</select>
+      名单 <select id="aList">${["", ...d.lists].map(t => `<option ${t === (q.list || "") ? "selected" : ""}>${t}</option>`).join("")}</select>
+      状态 <select id="aStatus">${["", "pending", "approved", "rejected", "expired"].map(t => `<option ${t === (q.status || "") ? "selected" : ""}>${t}</option>`).join("")}</select>
+      <input id="aQ" placeholder="搜索值/证据" value="${esc(q.q || "")}"><button class="btn gray" onclick="window.AQ={type:$('#aType').value,list:$('#aList').value,status:$('#aStatus').value,q:$('#aQ').value};assetsView()">筛选</button>
+      <button class="btn ghost" onclick="dl('/admin/api/assets-export?fmt=csv','assets.csv')">导出 CSV</button>
+      <button class="btn ghost" onclick="importAssets()">导入（JSON）</button></div>
+    <details><summary>新增资产</summary><div class="row">
+      <select id="nType">${d.types.map(t => `<option>${t}</option>`).join("")}</select><input id="nVal" placeholder="值">
+      <select id="nList">${d.lists.map(t => `<option ${t === "watch" ? "selected" : ""}>${t}</option>`).join("")}</select>
+      <input id="nCat" placeholder="类别 fraud/insult/…" style="width:120px"><input id="nConf" value="0.6" style="width:50px">
+      <input id="nVar" placeholder="变体，逗号分隔"><input id="nExc" placeholder="排除上下文（正则）"><input id="nEv" placeholder="证据/来源说明">
+      <input id="nExp" placeholder="过期时间 2027-06-01 00:00:00"><button class="btn" onclick="addAsset()">提交（待审核）</button></div></details>
+    <table><tr><th>#</th><th>类型</th><th>值</th><th>名单</th><th>类别</th><th>置信度</th><th>来源/证据</th><th>状态</th><th>命中/人工定案/精确率</th><th>过期</th><th></th></tr>
+    ${d.assets.map(a => `<tr><td>${a.id}</td><td>${a.type}</td><td><b>${esc(a.value)}</b>${a.variants.length ? `<div class=muted>变体：${a.variants.map(esc).join("、")}</div>` : ""}${a.exclude_context ? `<div class=muted>排除：${esc(a.exclude_context)}</div>` : ""}</td>
+      <td>${a.list}</td><td>${esc(a.category)}</td><td>${a.confidence}</td><td class="muted">${a.source}<br>${esc(a.evidence)}</td>
+      <td>${a.status}<div class="muted">v${a.version} ${esc(a.created_by)}${a.reviewed_by ? " / " + esc(a.reviewed_by) : ""}</div></td>
+      <td>${a.hits}${a.stats ? ` / ${a.stats.reviewed} / ${pct1(a.stats.precision)}` : ""}</td><td class="muted">${a.expires_at || "-"}</td>
+      <td>${a.status === "pending" ? `<button class="btn" onclick="revAsset(${a.id},true)">通过</button> <button class="btn gray" onclick="revAsset(${a.id},false)">驳回</button>` : ""}
+        <button class="btn ghost" onclick="assetHist(${a.id})">历史</button></td></tr>`).join("")}</table><div id="aHist"></div>`);
+}
+async function addAsset() {
+  await api("/admin/api/assets", {method: "POST", body: JSON.stringify({type: $("#nType").value, value: $("#nVal").value, list: $("#nList").value,
+    category: $("#nCat").value, confidence: +$("#nConf").value, variants: $("#nVar").value.split(/[,，]/).map(x => x.trim()).filter(Boolean),
+    exclude_context: $("#nExc").value, evidence: $("#nEv").value, expires_at: $("#nExp").value})});
+  assetsView();
+}
+async function revAsset(id, ok) { const note = prompt(ok ? "通过说明（可空）" : "驳回原因"); if (note === null) return;
+  await api(`/admin/api/assets/${id}/review`, {method: "POST", body: JSON.stringify({approve: ok, note})}); assetsView(); }
+async function assetHist(id) {
+  const h = await api(`/admin/api/assets/${id}/history`);
+  $("#aHist").innerHTML = `<h4>资产 #${id} 变更历史</h4><table>${h.map(x => `<tr><td>v${x.version}</td><td>${esc(x.actor)}</td><td>${esc(x.note)}</td><td class=muted>${x.created_at}</td>
+    <td><button class="btn ghost" onclick="api('/admin/api/assets/${id}/rollback',{method:'POST',body:JSON.stringify({version:${x.version}})}).then(assetsView)">回滚到此版本</button></td></tr>`).join("")}</table>`;
+}
+async function importAssets() { const t = prompt("粘贴 JSON 数组：[{type,value,list,category,…}]"); if (!t) return;
+  const r = await api("/admin/api/assets-import", {method: "POST", body: JSON.stringify({data: t, fmt: "json"})});
+  alert(`导入 ${r.imported} 条（待审核），跳过重复 ${r.skipped} 条` + (r.errors.length ? "\n错误：\n" + r.errors.join("\n") : "")); assetsView(); }
+
+async function featuresView() {
+  const d = await api("/admin/api/features");
+  single(`<h3>特征中心 <span class="muted">${d.version}</span></h3><p class="muted">规则、模型只能引用登记过的特征。时间窗口特征以被举报内容发布时间为参照，不用未来数据。标「泄露」的特征与样本标签同源，禁止进模型。</p>
+    <table><tr><th>特征</th><th>类型</th><th>分组</th><th>来源</th><th>逻辑</th><th>缺失处理</th><th>版本</th><th>被规则引用</th></tr>
+    ${d.features.map(f => `<tr><td><b>${esc(f.name)}</b>${f.leaky ? ' <span class="tag p-urgent">泄露</span>' : ""}</td><td>${f.type}</td><td>${f.group}</td><td class="muted">${esc(f.source)}</td>
+      <td>${esc(f.logic)}</td><td class="muted">${esc(f.missing)}</td><td>${f.version}</td><td class="muted">${f.used_by.join(" ")}</td></tr>`).join("")}</table>`);
+}
+
+async function vectorsView(kb = "violation") {
+  const s = await api("/admin/api/vectors"), rows = await api("/admin/api/vectors/" + kb);
+  single(`<h3>向量知识库 <span class="muted">向量化器 ${esc(s.embedder)}</span></h3>
+    <p class="muted">入库文本已脱敏。人工定案后自动沉淀：违规 → violation，不违规 → normal，人工与系统不一致/申诉改判 → hard，申诉 → appeal；policy 来自知识库文档。相似案例只作参考，不能单独作为处罚证据。</p>
+    <div class="row">${s.kbs.map(k => `<button class="btn ${k === kb ? "" : "gray"}" onclick="vectorsView('${k}')">${k}</button>`).join("")}
+      <button class="btn ghost" onclick="api('/admin/api/vectors-policy-reload',{method:'POST'}).then(r=>{alert('政策库 '+r.chunks+' 段');vectorsView('policy')})">重建政策库</button></div>
+    <div class="row">${s.stats.map(x => `<span class="tag">${x.kb}/${x.status}：${x.n}${x.synthetic ? "（合成 " + x.synthetic + "）" : ""}</span>`).join("")}</div>
+    <div class="row"><input id="vq" placeholder="检索测试：输入一段内容" style="flex:1"><select id="vm"><option>hybrid</option><option>bm25</option><option>vector</option></select>
+      <button class="btn" onclick="vecSearch()">检索</button></div><div id="vres"></div>
+    <details><summary>手动入库</summary><div class="row"><select id="vkb">${s.kbs.map(k => `<option>${k}</option>`).join("")}</select>
+      <input id="vlab" placeholder="标签 violation/no_violation"><input id="vsc" placeholder="场景"><input id="vexp" placeholder="过期时间（可空）"></div>
+      <textarea id="vtext" rows="3"></textarea><button class="btn" onclick="api('/admin/api/vectors',{method:'POST',body:JSON.stringify({kb:$('#vkb').value,text:$('#vtext').value,label:$('#vlab').value,scene:$('#vsc').value,expires_at:$('#vexp').value})}).then(()=>vectorsView($('#vkb').value))">入库</button></details>
+    <table><tr><th>#</th><th>文本（脱敏）</th><th>标签/场景</th><th>来源</th><th>状态</th><th></th></tr>
+    ${rows.map(r => `<tr><td>${r.id}</td><td>${esc(r.text)}</td><td>${esc(r.label)} ${esc(r.scene)}</td><td class="muted">${r.data_source} ${r.source_case ? "案件#" + r.source_case : ""}<br>${esc(r.added_by)} ${r.created_at}</td>
+      <td>${r.status}${r.expires_at ? "<br>至 " + r.expires_at : ""}</td><td><button class="btn gray" onclick="api('/admin/api/vectors/item/${r.id}/status',{method:'POST',body:JSON.stringify({status:'${r.status === "active" ? "removed" : "active"}'})}).then(()=>vectorsView('${kb}'))">${r.status === "active" ? "下架" : "恢复"}</button></td></tr>`).join("")}</table>`);
+}
+async function vecSearch() {
+  const r = await api(`/admin/api/vectors-search?q=${encodeURIComponent($("#vq").value)}&mode=${$("#vm").value}`);
+  $("#vres").innerHTML = `<table>${r.map(x => `<tr><td>${x.kb}</td><td>${esc(x.text)}</td><td>${esc(x.label)}</td><td>分数 ${x.score} · BM25 ${x.bm25} · 余弦 ${x.cosine}</td></tr>`).join("") || "<tr><td class=muted>无结果</td></tr>"}</table>`;
+}
+
+async function modelsView() {
+  const d = await api("/admin/api/models"), an = await api("/admin/api/anomalies");
+  single(`<h3>模型中心</h3><p class="muted">所有模型默认影子运行（只记分数，不影响路由）。只用合成数据训练的版本禁止上线。上线/回滚是人工操作并写审计。训练：<code>python -m tools.train_content 样本.jsonl</code></p>
+    ${Object.entries(d.models).map(([name, m]) => `<h4>${name} <span class="muted">当前上线：${m.active || "无"}</span>
+      <button class="btn ghost" onclick="api('/admin/api/models/${name}/rollback',{method:'POST'}).then(modelsView)">回滚到上一个上线版本</button></h4>
+      <table><tr><th>版本</th><th>状态</th><th>数据</th><th>指标（holdout）</th><th></th></tr>
+      ${m.versions.slice().reverse().map(v => `<tr><td>${v.version}${v.synthetic_only ? ' <span class="tag p-high">仅合成数据</span>' : ""}</td><td>${v.status}</td>
+        <td class="muted">${v.meta.dataset ? `训练 ${v.meta.dataset.n_train} / 校准 ${v.meta.dataset.n_calib || "-"} / 验证 ${v.meta.dataset.n_holdout}<br>${esc(v.meta.dataset.split || "")}` : ""}</td>
+        <td>${Object.entries(v.metrics || {}).map(([h, x]) => `<div><b>${h}</b> AUC ${x.auc ?? "-"} · ECE ${x.ece ?? "-"} · 阈值 ${x.threshold} · P ${x.precision ?? "-"} · R ${x.recall ?? "-"}</div>`).join("")}</td>
+        <td>${["shadow", "active", "retired"].filter(s => s !== v.status).map(s => `<button class="btn gray" onclick="modelStatus('${name}','${v.version}','${s}')">${{shadow: "设为影子", active: "上线", retired: "下线"}[s]}</button>`).join(" ")}</td></tr>`).join("")}</table>`).join("") || "<p class=muted>还没有登记的模型</p>"}
+    <h4>异常检测（近 24 小时发帖量 z-score ≥ 3）</h4><table>${an.burst.map(b => `<tr><td>${esc(b.user)}</td><td>${b.posts} 帖</td><td>z=${b.z}</td></tr>`).join("") || "<tr><td class=muted>无</td></tr>"}</table>
+    <h4>跨账号近似重复内容簇</h4><table>${an.clusters.slice(0, 30).map(c => `<tr><td>${c.size} 条</td><td>${c.accounts.map(esc).join("、")}</td><td class="muted">${c.posts.join(" ")}</td></tr>`).join("") || "<tr><td class=muted>无</td></tr>"}</table>`);
+}
+async function modelStatus(name, version, status) { const note = prompt("说明（上线需写明评测依据）"); if (note === null) return;
+  await api(`/admin/api/models/${name}/status`, {method: "POST", body: JSON.stringify({version, status, note})}); modelsView(); }
+
+async function expView() {
+  const runs = await api("/admin/api/experiments");
+  single(`<h3>评估与实验</h3><p class="muted">实验 = 在基线评测的 LLM 结论上回放，只改规则配置（不调模型、不花钱）。指标口径统一：自动化判定不含待补证/待人工/临时隐藏/证据不足结案。合成样本的数字只做工程对比。</p>
+    <table><tr><th>评测</th><th>样本</th><th>自动化判定</th><th>LLM 调用</th><th>人工介入</th><th>精确率</th><th>召回率</th><th>高危漏放</th><th>正常误杀</th><th>自动驳回/错</th><th>补丁</th></tr>
+    ${runs.map(r => `<tr><td>${esc(r.name)}</td><td>${r.funnel.n}</td><td>${pct1(r.funnel.auto_judgment_rate)}</td><td>${pct1(r.funnel.llm_rate)}</td><td>${pct1(r.funnel.human_rate)}</td>
+      <td>${pct1(r.quality.precision)}</td><td>${pct1(r.quality.recall)}</td><td>${pct1(r.quality.high_risk_miss)}</td><td>${pct1(r.quality.normal_kill)}</td>
+      <td>${r.quality.auto_dismiss} / ${r.quality.auto_dismiss_wrong}</td><td class="muted">${esc(r.meta.patch || "")}</td></tr>`).join("")}</table>
+    <h4>新建实验</h4><div class="row"><input id="exName" placeholder="实验名"><select id="exBase">${runs.map(r => `<option>${esc(r.name)}</option>`).join("")}</select></div>
+    <textarea id="exPatch" rows="5" style="font-family:monospace">{"registry_mode": {"D004": "enforce"}, "set": {}}</textarea>
+    <button class="btn" onclick="api('/admin/api/experiments',{method:'POST',body:JSON.stringify({name:$('#exName').value,base_run:$('#exBase').value,patch:JSON.parse($('#exPatch').value)})}).then(r=>alert('已启动：'+r.started+'，几分钟后刷新'))">启动（回放）</button>`);
+}
+
+async function llmView() {
+  const d = await api("/admin/api/llm/costs");
+  single(`<h3>LLM 中心</h3><p class="muted">客服对话与举报研判分开记账、分开预算（LLM_DAILY_TOKENS_CHAT / LLM_DAILY_TOKENS_INVESTIGATE）。超时 LLM_TIMEOUT、重试 LLM_RETRIES、降级 LLM_FALLBACK_MODEL、单价 LLM_PRICE_IN/OUT 在 .env 配置。LLM 只出研判意见，没有执行权。</p>
+    ${llmTable(d.by_purpose)}<h4>客服快速通道（不调 LLM）</h4><div>${d.fastpath.map(x => `<span class="tag">${{ticket: "工单查询", faq: "纠错答案模板", human: "直接转人工"}[x.kind] || x.kind}：${x.n}</span>`).join("") || "<span class=muted>暂无</span>"}</div>`);
+}
+
+async function opsView() {
+  const d = await api("/admin/api/dashboard");
+  single(`<h3>运维</h3>
+    <div class="row"><b>自动动作急停：</b>${d.auto_actions_paused ? '<span class="bad">已急停</span>' : '<span class="ok">正常</span>'}
+      <button class="btn ${d.auto_actions_paused ? "" : "gray"}" onclick="pauseOps(${!d.auto_actions_paused})">${d.auto_actions_paused ? "解除急停" : "急停所有自动处罚/驳回"}</button></div>
+    <div class="row"><button class="btn gray" onclick="api('/admin/api/sweep',{method:'POST'}).then(r=>alert(JSON.stringify(r,null,1)))">立即执行定时任务（补证到期/保护到期/资产过期/执行恢复）</button></div>
+    <div class="row"><button class="btn gray" onclick="api('/admin/api/ops/recover',{method:'POST'}).then(r=>alert(JSON.stringify(r)))">扫描并补偿中断的执行</button>
+      <button class="btn gray" onclick="api('/admin/api/ops/backup',{method:'POST'}).then(r=>alert('已备份：'+r.file))">备份数据库</button></div>
+    <p class="muted">执行失败/已补偿：${d.executions_failed}。崩溃遗留的执行会在启动和每分钟定时任务里自动补偿并转人工。</p>`);
+}
+async function pauseOps(p) { const note = prompt(p ? "急停原因" : "解除原因"); if (note === null) return;
+  await api("/admin/api/ops/pause", {method: "POST", body: JSON.stringify({paused: p, note})}); opsView(); }
 
 // 待人工数量角标，每 10 秒刷新
 setInterval(async () => {

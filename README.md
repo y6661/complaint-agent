@@ -184,6 +184,16 @@ cd server
 
 每一轮的结果在 `server/data/eval/runs/<名字>/`，也可以在管理后台的 **「评估」** 页查看、选两轮对比、点开判错的样本看原文。`report.md` 给出每个场景的准确率、精确率、召回率、**误罚率**、转人工率、陷阱样本准确率和阈值扫描；`suggest.json` 是达到目标精确率且样本数够的场景及建议阈值，可以照着填进后台「规则配置」的 `auto_enabled_scenes`。没测过的场景保持人工确认。
 
+## V1.0：规则 + 检索 + 模型 + 人工的分层体系
+
+在 V0.2 规则引擎之上，V1.0 加了文本标准化与风险资产库、五个向量知识库（BM25+向量混合检索）、零依赖内容/行为模型与模型注册表、透明决策矩阵（9 条路径）、LLM 预算与成本治理、统一复核闸门与幂等执行、双人标注与回放实验、7 种角色权限，后台改为侧边栏 + 新增 9 个中心。**模型、检索、融合信号默认只影子运行，所有处罚默认人工确认。**
+
+- 架构：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)　评估：[docs/EVALUATION.md](docs/EVALUATION.md)　已知问题：[docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md)
+- 接口：[docs/API.md](docs/API.md)　后台手册：[docs/ADMIN_MANUAL.md](docs/ADMIN_MANUAL.md)　规则/模型迭代：[docs/ITERATION.md](docs/ITERATION.md)
+- 安全：[docs/SECURITY.md](docs/SECURITY.md)　决策：[docs/DECISIONS.md](docs/DECISIONS.md)　成本性能：[docs/COST_PERF.md](docs/COST_PERF.md)
+- 上线清单：[docs/PROD_CHECKLIST.md](docs/PROD_CHECKLIST.md)　路线图：[docs/ROADMAP.md](docs/ROADMAP.md)　更新日志：[CHANGELOG.md](CHANGELOG.md)
+- 一键运行（Windows）：`start.bat` 正式后台、`demo.bat` 无 Key 演示、`eval.bat` 评测、`test.bat` 全部测试。
+
 ## 管理后台
 
 ![规则配置](docs/screenshots/admin-rules.png)

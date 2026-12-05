@@ -1,0 +1,10 @@
+@echo off
+rem Run all test suites (no model calls).
+cd /d "%~dp0server" || exit /b 1
+if not exist .venv (python -m venv .venv && .venv\Scripts\python -m pip install -r requirements.txt)
+set PYTHONIOENCODING=utf-8
+for %%t in (test_v1 test_rules_v02 test_pipeline test_flow) do (
+  echo == %%t
+  .venv\Scripts\python -m tests.%%t || exit /b 1
+)
+echo All suites passed.

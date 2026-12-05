@@ -383,6 +383,44 @@ def force_handoff(uid: str) -> dict:
 
 
 
+DEFAULT_CLS = {"category": "other", "emotion": "calm", "risk": "none", "wants_human": False, "feedback": "none"}
+TICKET_Q = r"^(我的)?(工单|举报|申诉)?.{0,6}(进度|处理到哪|结果出来|怎么样了|查一下)|TS\d{6,}"
+
+
+def fast_path(uid: str, session: dict, text: str) -> dict | None:
+    """V0.7 客服侧：不需要语义理解的请求不调 LLM。
+    - 明确要人工 → 直接转人工（保留用户转人工的权利）
+    - 查工单进度 → 确定性接口
+    - 命中客服人工确认过的纠错答案（高分）→ 模板回复
+    含任何风险关键词（自伤、威胁、隐私泄露等）时一律不走快速通道，交给完整流程。"""
+    sid = session["id"]
+    if any(re.search(pat, text) for _, pat in RISK_KEYWORDS) or len(text) > 60:
+        return None
+    if re.search(HUMAN_KEYWORDS, text) and len(text) <= 20:
+        cls = {**DEFAULT_CLS, "wants_human": True}
+        db.add_message(sid, "user", text, {"cls": cls, "fastpath": "human"})
+        reply = do_handoff(uid, session, cls, "normal", "用户要求人工客服")
+        db.add_message(sid, "assistant", reply, {"cls": cls, "handoff": "用户要求人工客服", "fastpath": "human"})
+        return {"session": sid, "mode": "human"}
+    if re.search(TICKET_Q, text):
+        rows = db.q("SELECT no, title, status, updated_at FROM tickets WHERE user_id=? ORDER BY id DESC LIMIT 5", (uid,))
+        if rows:
+            reply = "你最近的工单：\n" + "\n".join(f"· {r['no']}｜{r['title']}｜{STATUS_CN.get(r['status'], r['status'])}（更新于 {r['updated_at']}）"
+                                              for r in rows) + "\n需要补充材料或转人工，直接告诉我。"
+        else:
+            reply = "你目前没有工单。如果想举报或申诉，直接描述情况就可以。"
+        db.add_message(sid, "user", text, {"cls": {**DEFAULT_CLS, "category": "progress"}, "fastpath": "ticket"})
+        db.add_message(sid, "assistant", reply, {"fastpath": "ticket"})
+        return {"session": sid, "mode": "ai"}
+    hits = INDEX.search(text, 1)
+    if hits and hits[0][1].source == "客服纠错" and hits[0][0] >= float(config.env("FAQ_MIN_SCORE", "12")):
+        ans = hits[0][1].text.split("答：", 1)[-1].strip()
+        db.add_message(sid, "user", text, {"cls": DEFAULT_CLS, "fastpath": "faq"})
+        db.add_message(sid, "assistant", ans, {"fastpath": "faq", "refs": [hits[0][1].id]})
+        return {"session": sid, "mode": "ai"}
+    return None
+
+
 def handle(uid: str, text: str) -> dict:
     db.ensure_user(uid)
     session = db.current_session(uid)
@@ -392,6 +430,10 @@ def handle(uid: str, text: str) -> dict:
     if session["mode"] == "human":
         db.add_message(sid, "user", text)
         return {"session": sid, "mode": "human"}
+
+    fp = fast_path(uid, session, text)
+    if fp:
+        return fp
 
     cls = classify(sid, text)
     db.add_message(sid, "user", text, {"cls": cls})

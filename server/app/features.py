@@ -10,6 +10,8 @@ import re
 
 from . import community as cm
 from . import db
+from . import assets
+from . import textnorm as tn
 
 URL_RE = re.compile(r"(?:https?://)?((?:[\w-]+\.)+(?:com|cn|net|org|io|top|xyz|cc|me|info|vip|shop))(/[\w./?=&%#-]*)?", re.I)
 PHONE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
@@ -24,7 +26,13 @@ def norm(s: str) -> str:
 
 
 def content_hash(text: str) -> str:
-    return hashlib.sha1(norm(text).encode()).hexdigest()[:16] if norm(text) else ""
+    """去重用的内容哈希：只做保守归一化（NFKC、去零宽字符、合并空白、小写），保留标点和重复字，
+    避免「你好？」「你好！」或「啊」「啊啊啊」这类语气不同的内容被当成同一版本合并。近似重复另用 simhash。"""
+    import unicodedata
+    t = unicodedata.normalize("NFKC", text or "")
+    t = re.sub(r"[\u200b-\u200f\u2060-\u2064\ufeff]", "", t)
+    t = re.sub(r"\s+", " ", t).strip().lower()
+    return hashlib.sha1(t.encode()).hexdigest()[:16] if t else ""
 
 
 def _ts(s: str) -> dt.datetime:
@@ -148,19 +156,35 @@ def compute(case: dict, cfg: dict, hard_hits: list[dict] | None = None, injectio
 
     # ---- 内容特征 ----
     alltext = "\n".join(texts)
-    urls = [m.group(1) for m in URL_RE.finditer(alltext)]
-    f["n_phone"] = len(set(PHONE_RE.findall(alltext)))
-    f["n_id"] = len(set(ID_RE.findall(alltext)))
-    f["n_wx"] = len(set(WX_RE.findall(alltext))) + len(set(QQ_RE.findall(alltext)))
+    normtext = tn.normalize(alltext)          # 只用于匹配；原文保留在快照里作证据
+    ents = tn.extract_entities(alltext)
+    urls = ents["domain"]
+    f["entities"] = {k: v for k, v in ents.items() if v}
+    f["n_phone"] = len(ents["phone"])
+    f["n_id"] = len(ents["id_card"])
+    f["n_wx"] = len(ents["wechat"]) + len(ents["qq"]) + len(ents["telegram"])
     f["n_url"] = len(urls)
     f["n_url_external"] = sum(not _domain_ok(cfg, u) for u in urls)
     f["has_contact"] = bool(f["n_phone"] or f["n_wx"] or f["n_url_external"])
+    f["norm_text"] = normtext[:2000]
+    f["simhash"] = format(tn.simhash(cur), "016x") if cur else ""
+    ahits = assets.match(alltext, ents, acc or "", scen, f["content_hash"], f["simhash"])
+    f["asset_hits"] = ahits
+    f["asset_block"] = any(a["list"] == "block" and a["confidence"] >= 0.8 for a in ahits)
+    f["asset_exempt"] = any(a["list"] in ("exempt", "normal") for a in ahits)
+    qs = tn.quotes(cur)
+    f["has_quote"] = bool(qs)
     for k in ("marketing", "fraud", "insult", "porn", "rumor", "copyright", "impersonate", "address", "threat"):
-        f["lex_" + k] = _lex(cfg, k, alltext)
+        f["lex_" + k] = sorted(set(_lex(cfg, k, alltext)) | set(_lex(cfg, k, normtext)) |
+                               {a["value"] for a in ahits if a["type"] == "word" and a["category"] == k and a["list"] in ("block", "watch")})
+        # 风险词只出现在引号/转述里：可能是引用别人的话，单列出来给研判和人工看（不豁免）
+        f["quoted_" + k] = bool(f["lex_" + k]) and all(any(w in q for q in qs) for w in f["lex_" + k])
     f["marketing"] = bool(f["lex_marketing"])
     hh = hard_hits or []
     known = next((h for h in cfg.get("hard_rules", []) if h["id"] == "HR-KNOWN-SCAM"), {"exact": []})
-    f["known_scam_id"] = sorted(x for x in known.get("exact", []) if x and x in alltext)
+    flat_ents = {x for v in ents.values() for x in v}
+    f["known_scam_id"] = sorted({x for x in known.get("exact", []) if x and (x in alltext or x in normtext or x in flat_ents)} |
+                                {a["value"] for a in ahits if a["list"] == "block" and a["type"] in ("phone", "wechat", "qq", "telegram", "domain", "url")})
     f["hit_ids"] = sorted(h["id"] for h in hh)
     f["hit_protect"] = any(h["tier"] == "protect" for h in hh)
     f["hit_flag"] = any(h["tier"] == "flag" for h in hh)
@@ -175,12 +199,15 @@ def compute(case: dict, cfg: dict, hard_hits: list[dict] | None = None, injectio
     f["accused_new"] = _is_new(au) if au else False
     off = set(cfg.get("official_accounts", []))
     f["accused_official"] = acc in off
-    f["whitelisted"] = f["accused_official"] or acc in set(cfg.get("ad_registered_accounts", [])) or \
-        (bool(urls) and not f["n_url_external"] and not f["n_phone"] and not f["n_wx"])
+    # 白名单只豁免「营销/广告」类判断；含诈骗、威胁、隐私信息或黑名单资产时不豁免（修复 6.4 白名单过度豁免）
+    high_risk_signal = bool(f["lex_fraud"] or f["lex_threat"] or f["lex_address"] or f["n_id"] or f["known_scam_id"] or f["asset_block"])
+    f["whitelisted"] = not high_risk_signal and (f["accused_official"] or acc in set(cfg.get("ad_registered_accounts", [])) or
+                                                 (bool(urls) and not f["n_url_external"] and not f["n_phone"] and not f["n_wx"]))
     nick = (au or {}).get("nickname", "") + " " + (acc or "")
     f["impersonation_name"] = bool(re.search(cfg.get("official_name_pattern", "官方|管理员|客服|版主|运营"), nick)) and not f["accused_official"]
     rule = next((rid for rid, r in cfg["rules"].items() if r["scenario"] == scen), "")
-    vio = cm.violations(acc) if acc else []
+    # 只算被举报内容发布之前、未撤销的违规（修复 6.4 历史归因错误：之后的处罚、撤销的处罚都不算）
+    vio = [v for v in cm.violations(acc) if v["created_at"] <= created] if acc else []
     f["prior_same_category"] = sum(v["rule"] == rule for v in vio)
     f["prior_total"] = len(vio)
     bans = [v for v in vio if v["penalty"] == "ban"]
@@ -189,8 +216,75 @@ def compute(case: dict, cfg: dict, hard_hits: list[dict] | None = None, injectio
     sim = [p for p in rep_posts if cm.similarity(p["content"], cur) >= cfg.get("repeat_similarity", 0.8)]
     f["repeat_posts"] = len(sim)
     f["repeat_boards"] = len({p["board"] for p in sim} | ({row.get("board")} if row and row.get("board") else set()))
+    f.update(behavior(acc, created, cfg) if acc else {})
+    f.update(reporter_quality(rep, cfg) if rep else {})
+    f["entity_shared_accounts"] = entity_spread(flat_ents, acc, created) if flat_ents else 0
     f["_context"] = ctx
     return f
+
+
+WINDOWS = {"5m": 5 / 60, "1h": 1, "24h": 24, "7d": 24 * 7, "30d": 24 * 30}
+
+
+def behavior(acc: str, ref: str, cfg: dict) -> dict:
+    """被举报人行为特征（多时间窗口，以被举报内容的发布时间为参照，避免用「未来」数据）。
+    这些特征只用于排序、分流和调查，不能单独作为当前内容违规的依据。"""
+    out: dict = {}
+    u = cm.get_user(acc)
+    try:
+        out["acct_age_days"] = (_ts(ref) - dt.datetime.strptime(u["joined"][:10], "%Y-%m-%d")).days if u else None
+    except (TypeError, ValueError):
+        out["acct_age_days"] = None
+    hi = ref
+    posts = db.q("SELECT id, board, content, created_at FROM c_posts WHERE author=? AND created_at<=? AND created_at>=?",
+                 (acc, hi, _ago(24 * 30, ref)))
+    for name, h in WINDOWS.items():
+        lo = _ago(h, ref)
+        out[f"posts_{name}"] = sum(p["created_at"] >= lo for p in posts)
+    day = [p for p in posts if p["created_at"] >= _ago(24, ref)]
+    out["boards_24h"] = len({p["board"] for p in day})
+    out["dup_rate_24h"] = round(sum(any(tn.near_duplicate(p["content"], q["content"]) for q in day if q["id"] != p["id"])
+                                    for p in day) / len(day), 2) if len(day) > 1 else 0.0
+    out["ext_link_posts_7d"] = sum(bool(tn.extract_entities(p["content"])["domain"] or tn.extract_entities(p["content"])["wechat"]
+                                        or tn.extract_entities(p["content"])["phone"]) for p in posts if p["created_at"] >= _ago(24 * 7, ref))
+    avg_daily = out["posts_30d"] / 30
+    out["burst_ratio_24h"] = round(out["posts_24h"] / avg_daily, 2) if avg_daily else (float(out["posts_24h"]) if out["posts_24h"] else 0.0)
+    vio = [v for v in cm.violations(acc) if v["created_at"] <= ref]
+    out["violations_30d"] = sum(v["created_at"] >= _ago(24 * 30, ref) for v in vio)
+    dms = db.q("SELECT DISTINCT receiver FROM c_messages WHERE sender=? AND created_at>=? AND created_at<=?", (acc, _ago(24 * 7, ref), ref))
+    out["dm_targets_7d"] = len(dms)
+    return out
+
+
+def reporter_quality(rep: str, cfg: dict) -> dict:
+    """举报人质量：有效举报率、恶意举报记录、近 24 小时举报对象集中度。只调优先级，不拒绝高危举报。"""
+    u = cm.get_user(rep)
+    out: dict = {}
+    if u and u.get("reports_total"):
+        out["reporter_valid_rate"] = round(u["reports_valid"] / u["reports_total"], 2)
+    else:
+        out["reporter_valid_rate"] = None
+    out["reporter_malicious"] = db.one("""SELECT COUNT(*) n FROM audit a JOIN cases c ON c.id=a.case_id
+                                          WHERE c.reporter=? AND a.action='不予处罚' AND a.detail LIKE '%"malicious": true%'""", (rep,))["n"]
+    rows = db.q("SELECT accused FROM cases WHERE reporter=? AND kind='report' AND created_at>=?", (rep, _ago(24)))
+    out["reporter_target_concentration"] = round(max(Counter_(r["accused"] for r in rows).values()) / len(rows), 2) if rows else 0.0
+    return out
+
+
+def Counter_(it):
+    from collections import Counter
+    return Counter(it)
+
+
+def entity_spread(ents: set, acc: str, ref: str) -> int:
+    """同样的联系方式/链接 7 天内还被多少个其他账号发过（风险实体关联）。"""
+    rows = db.q("SELECT author, content FROM c_posts WHERE author!=? AND created_at>=? AND created_at<=?",
+                (acc or "", _ago(24 * 7, ref), ref))
+    authors = set()
+    for r in rows:
+        if any(e in r["content"] or e in tn.normalize(r["content"]) for e in ents):
+            authors.add(r["author"])
+    return len(authors)
 
 
 def _is_new(u: dict | None) -> bool:
@@ -200,7 +294,7 @@ def _is_new(u: dict | None) -> bool:
         return False
 
 
-PUBLIC_SKIP = ("_context",)
+PUBLIC_SKIP = ("_context", "_hits")
 
 
 def public(f: dict) -> dict:
