@@ -652,12 +652,26 @@ def load(name: str, version: str | None = None):
     return _loaded[key], {"version": version, "status": item["status"], "eligible": eligible}
 
 
+def _canary_version(name: str, case_id: int) -> str | None:
+    """V2 No.007：生命周期里该模型有灰度版本、且本案落在灰度比例内 → 用灰度版本推理。
+    灰度版本的分数只有在满足生效资格（批准的真实时间外评测与制品清单）且是注册表 active 时才进入 enforced；
+    否则和影子一样只记录。"""
+    try:
+        from . import lifecycle
+        c = lifecycle.canary("model", name)
+        if c and case_id and lifecycle.in_canary(str(case_id), c["canary_percent"], f"model:{name}"):
+            return c["spec"].get("ml_version")
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def infer(case_id: int, f: dict, text: str) -> dict:
     """对一个案件跑全部已登记模型（active 或最新 shadow），写推理日志，返回融合用信号。模型出错不影响主流程。"""
     out = {"ml_scores": {}, "ml_behavior": None, "ml_malicious_report": None, "ml_status": {}, "enforced": {}}
     for name in ("content", "behavior", "report"):
         try:
-            m, info = load(name)
+            m, info = load(name, _canary_version(name, case_id))
             if not m:
                 continue
             if name == "content":

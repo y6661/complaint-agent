@@ -820,3 +820,8 @@ app.include_router(_v3_router)
 from .admin_v4 import router as _v4_router  # noqa: E402
 
 app.include_router(_v4_router)
+
+# ================= V2 Batch 5：训练任务 / 知识库治理 / 大模型治理 =================
+from .admin_v5 import router as _v5_router  # noqa: E402
+
+app.include_router(_v5_router)

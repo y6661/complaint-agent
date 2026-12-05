@@ -69,6 +69,7 @@ set PYTHONIOENCODING=utf-8
 .venv\Scripts\python -m tests.test_batch2_data       # V2 Batch 2 数据链路 9 个用例
 .venv\Scripts\python -m tests.test_batch3_governance # V2 Batch 3 治理底座 16 个用例
 .venv\Scripts\python -m tests.test_batch4_strategy   # V2 Batch 4 初筛与策略 19 个用例
+.venv\Scripts\python -m tests.test_batch5_models     # V2 Batch 5 训练 / 知识库 / 大模型治理 15 个用例
 ```
 
 或在仓库根目录运行 `test.bat` 一次跑完。Batch 1 起服务默认 `APP_ENV=production`，本机开发请在 `.env` 里设 `APP_ENV=development`。

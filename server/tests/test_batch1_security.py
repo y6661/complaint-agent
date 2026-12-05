@@ -236,6 +236,9 @@ class BatchSecurity(unittest.TestCase):
         permit("admin governance_lead reviewer rule_manager auditor", "events events/{eid}")
         permit("admin governance_lead rule_manager model_manager auditor", "capabilities")
         permit("admin rule_manager", "rules/palette")
+        permit("admin model_manager auditor", "training/jobs training/jobs/{jid}")
+        permit("admin rule_manager model_manager", "kb/overview kb/evals")
+        permit("admin model_manager auditor ops", "llm/governance")
         schema_paths = main.app.openapi()["paths"]
         self.assertEqual(set(matrix), {path for path, route in schema_paths.items() if path.startswith("/admin/api/") and "get" in route})
 
@@ -264,8 +267,10 @@ class BatchSecurity(unittest.TestCase):
         summary.mkdir(parents=True)
         (summary / "summary.json").write_text('{"meta": {"samples": "nonexistent-audit-sample.jsonl"}}', encoding="utf-8")
         (summary / "results.jsonl").write_text("", encoding="utf-8")
+        from app import training  # noqa: F401  （建表）
+        jid = db.x("INSERT INTO training_jobs(algo,status,created_by,created_at) VALUES('majority','failed','test',?)", (db.now(),))
         for pattern, allowed in matrix.items():
-            url = pattern.format(cid=cid, sid=1 if "/sample/" in pattern else sid, tid=tid, aid=1,
+            url = pattern.format(jid=jid, cid=cid, sid=1 if "/sample/" in pattern else sid, tid=tid, aid=1,
                                  name="audit-matrix" if "/eval/" in pattern else knowledge_name,
                                  rule_id="R3-SPAM", kb="policy", rid=rid, did=did, oid=oid, eid=eid)
             params = {"q": "社区"} if pattern in ("/admin/api/search", "/admin/api/vectors-search") else {}
@@ -451,7 +456,9 @@ class BatchSecurity(unittest.TestCase):
         row_id = self.client.post("/admin/api/vectors", headers=headers("admin"),
                                   json={"kb": "violation", "text": text}).json()["id"]
         self.assertEqual(db.one("SELECT status FROM vec_items WHERE id=?", (row_id,))["status"], "pending")
-        vectors.set_status(row_id, "active", "staff:admin")
+        with self.assertRaises(ValueError):  # V2 No.008：新增人不能审核自己的条目
+            vectors.set_status(row_id, "active", "staff:admin")
+        vectors.set_status(row_id, "active", "staff:governance_lead")
         self.assertFalse(any(row["kb"] == "violation" for row in vectors.signals(text)["vec_top"]))
         case = self.add_case("05")
         cid = case["id"]

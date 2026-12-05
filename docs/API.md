@@ -112,3 +112,17 @@
 | POST | `/admin/api/assets/{aid}/enable` | assets.edit | 重新启用（转候选，需他人审核） |
 
 规则、衍生特征、初筛配置的创建、流转、审批、发布都用 `/admin/api/governance/*`（kind = `rule` / `derived_feature` / `triage`）。`POST /admin/api/assets/{aid}/review` 对黑名单资产生效额外要求 `assets.activate`。
+
+## V2 Batch 5：训练任务、知识库治理、大模型治理
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/admin/api/training/jobs` | model.read | 训练任务列表、可用算法 |
+| POST | `/admin/api/training/jobs` | model.train | 提交训练任务（冻结数据集 + 算法 + 对照评测）；登记的版本永远先是影子 |
+| GET | `/admin/api/training/jobs/{jid}` | model.read | 任务详情与日志 |
+| GET | `/admin/api/kb/overview` | kb.read | 各库生效检索配置、版本快照、待审核条目数 |
+| GET | `/admin/api/kb/evals` | kb.read | 检索评测记录 |
+| POST | `/admin/api/kb/eval` | kb.edit | 运行检索评测（留一法，不改配置） |
+| GET | `/admin/api/llm/governance` | llm.costs.read | 允许的模型、分层登记、调度策略、Prompt 版本、按模型 / 调度层的成本与质量统计 |
+
+模型（`model`）、检索配置（`kb_config`）、大模型登记（`llm_model`）、Prompt（`prompt`）、分级调度（`llm_dispatch`）的创建、流转、审批、发布都用 `/admin/api/governance/*`。`POST /admin/api/vectors/item/{id}/status` 激活待审核条目时，新增人不能审核自己的条目。

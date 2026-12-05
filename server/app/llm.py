@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from . import config, db
 
 PURPOSE: contextvars.ContextVar = contextvars.ContextVar("llm_purpose", default=("chat", ""))
+# V2 No.009：分级调度为本次调用指定的模型（只能是部署允许的模型，见 llmgov.allowed_models）
+MODEL_OVERRIDE: contextvars.ContextVar = contextvars.ContextVar("llm_model_override", default="")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS llm_calls (
@@ -102,7 +104,8 @@ class LLM:
         purpose = PURPOSE.get()[0]
         check_budget(purpose)
         retries = _envint("LLM_RETRIES", 2)
-        models = [self.model] + ([self.fallback] if self.fallback and self.fallback != self.model else [])
+        primary = MODEL_OVERRIDE.get() or self.model
+        models = [primary] + ([self.fallback] if self.fallback and self.fallback != primary else [])
         last = None
         n = 0
         for model in models:

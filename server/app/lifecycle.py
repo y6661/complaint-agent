@@ -46,7 +46,8 @@ STATE_CN = {"draft": "草稿", "testing": "测试中", "review": "待审批", "s
 KINDS = {
     "rule": "rules.edit", "rule_tree": "rules.edit", "triage": "rules.edit", "derived_feature": "rules.edit",
     "workflow": "rules.edit", "fusion_matrix": "rules.edit", "penalty_matrix": "system.config",
-    "model": "model.manage", "prompt": "model.manage", "llm_model": "model.manage", "kb_config": "kb.edit",
+    "model": "model.manage", "prompt": "model.manage", "llm_model": "model.manage", "llm_dispatch": "model.manage",
+    "kb_config": "kb.edit",
     "capability_config": "capability.manage", "golden_set": "model.manage", "experiment": "experiment.run",
 }
 
@@ -78,8 +79,22 @@ CHECKS: dict[str, list] = {}
 VALIDATORS: dict = {}
 
 
+# kind → [钩子(obj, frm, to, actor)]：状态真正改变前调用（to 也可能是 pause / resume）。
+# 钩子负责把生命周期状态同步到具体系统（如模型注册表切 active）；抛 ValueError 则本次变更不生效。
+HOOKS: dict[str, list] = {}
+
+
 def register_check(kind: str, fn):
     CHECKS.setdefault(kind, []).append(fn)
+
+
+def register_hook(kind: str, fn):
+    HOOKS.setdefault(kind, []).append(fn)
+
+
+def _hooks(o: dict, frm: str, to: str, actor: str):
+    for fn in HOOKS.get(o["kind"], []):
+        fn(o, frm, to, actor)
 
 
 def register_validator(kind: str, fn):
@@ -208,6 +223,12 @@ def transition(oid: int, to: str, actor: str, can=lambda perm: False, reason: st
         canary_percent = int(canary_percent)
         if not 1 <= canary_percent <= 50:
             raise ValueError("灰度比例须在 1–50% 之间")
+    try:
+        _hooks(o, frm, to, actor)
+    except ValueError as e:
+        log(actor, o["kind"], o["key"], o["version"], f"{frm}->{to}", {"status": frm}, {"error": str(e)}, reason, ticket,
+            result="rejected")
+        raise
     with db.transaction():
         approval_id = None
         if need:
@@ -241,6 +262,7 @@ def rollback(kind: str, key: str, actor: str, can=lambda perm: False, reason: st
     if not prev:
         raise ValueError("没有可回滚的稳定版本")
     cur = active(kind, key, include_paused=True)
+    _hooks(get(prev["id"]), "deprecated", "production", actor)
     with db.transaction():
         if cur:
             db.x("UPDATE gov_objects SET status='deprecated', paused=0, updated_at=? WHERE id=?", (db.now(), cur["id"]))
@@ -256,6 +278,7 @@ def pause(kind: str, key: str, paused: bool, actor: str, reason: str = "") -> di
     cur = active(kind, key, include_paused=True)
     if not cur:
         raise ValueError("没有生产版本可暂停")
+    _hooks(cur, "production", "pause" if paused else "resume", actor)
     db.x("UPDATE gov_objects SET paused=?, updated_at=? WHERE id=?", (int(paused), db.now(), cur["id"]))
     log(actor, kind, key, cur["version"], "pause" if paused else "resume", {"paused": cur["paused"]}, {"paused": paused}, reason)
     return get(cur["id"])
