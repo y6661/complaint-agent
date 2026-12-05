@@ -1,4 +1,4 @@
-# 02 系统架构（与 V1.1 代码逐一对应）
+# 02 系统架构（与 V2.0 Batch 5 main 代码对应）
 
 > 本文只描述 `main` 上真实存在的代码。每节标明：代码文件、输入、输出、依赖、**状态**。
 > 状态只有三种：
@@ -21,7 +21,7 @@ flowchart TB
   subgraph API[HTTP 层 server/app]
     MAIN[main.py /api/* /admin/api/*]
     V1[admin_v1.py /admin/api/*]
-    RBAC[rbac.py 7 种角色]
+    RBAC[rbac.py 8 类产品角色 / 9 个系统角色 ID]
   end
   subgraph CS[客服对话]
     AG[agent.py 分诊/快速通道/工具调用]
@@ -270,7 +270,7 @@ flowchart TD
 | 实验 | 后台「评估与实验」：把规则补丁在历史结果上回放（子进程，免费） |
 | Batch 1 资格 | 只收有有效目标快照的已结案帖子/评论/私信举报；账号类举报不进标注；导出逐案复查（见 BATCH1_SECURITY.md） |
 
-### 2.13b 真实数据准备链路（V2.0 Batch 2，未合并；离线，不影响任何案件）
+### 2.13b 真实数据准备链路（V2.0 Batch 2，已合并；离线，不影响任何案件）
 
 ```mermaid
 flowchart LR
@@ -297,12 +297,35 @@ flowchart LR
 | 状态 | 全部离线。导入样本不建案件、不进向量库、不参与去重复用、不进主流程；评测不改模型状态 |
 | 详细说明 | [BATCH2_DATA.md](BATCH2_DATA.md) |
 
+### 2.13c 治理底座（V2.0 Batch 3；管理与治理能力）
+
+- **统一生命周期**（`lifecycle.py`）：规则、模型、Prompt、知识库配置、工作流等治理对象共用版本状态机，支持审批、灰度、生产发布、回滚、暂停和依赖快照；创建者不能审批自己的版本。
+- **角色与临时授权**（`rbac.py`、`staff_access.py`）：8 类产品角色；`labeler` 是审核员的初标子角色，代码中保留独立 role ID。临时授权最长 72 小时，敏感操作要求二次验证。
+- **接口注册中心**（`capabilities.py`）：能力输入校验、权限、超时、降级、停用和调用统计；Agent 不能调用处罚能力。
+- **风险事件中心**（`events.py`）：举报 / 申诉被动同步、巡检事件、合并、关联和关闭；主动巡检目前只用模拟社区数据验证。
+- 详细边界见 [BATCH3_GOVERNANCE.md](BATCH3_GOVERNANCE.md)。
+
+### 2.13d 初筛与策略治理（V2.0 Batch 4）
+
+- **多标签初筛**（`triage.py`）：汇总规则、资产、模型和检索信号，输出风险标签及 T1/T2/T3 调度建议；`authority=recommend_only`，不直接改变案件去向。
+- **衍生特征**（`derived.py`）：只允许白名单表达式树，禁止任意代码；结果进入初筛特征。
+- **规则生命周期**（`rule_publish.py`）：规则版本经测试、审批、影子、灰度和生产；进灰度 / 生产前做校验与历史回放；暂停回到内置基线。
+- **风险资产生命周期**（`assets.py`）：候选、自动校验、人工审核、分级生效、停用 / 重新启用和申诉反馈；命中仍只是信号。
+- 详细说明见 [BATCH4_STRATEGY.md](BATCH4_STRATEGY.md)。
+
+### 2.13e 模型、知识库与 LLM 治理（V2.0 Batch 5）
+
+- **训练任务**（`training.py`）：基于冻结数据集，复用 Batch 2 的训练 / 评测和模型注册表；登记模型先为 shadow，生产资格需通过真实数据评测及批准清单。
+- **知识库治理**（`kbgov.py`）：检索参数按治理对象版本管理，记录知识库快照，支持留一法检索评测；检索结果不等于事实。
+- **LLM 治理**（`llmgov.py`）：模型分层登记、Prompt 版本、T1/T2/T3 分级调度、成本与质量统计；不调用大模型时转人工，Agent 工具仍只读。
+- 当前没有真实数据训练 / 评测结果；Batch 5 未调用付费大模型。详细说明见 [BATCH5_MODELS.md](BATCH5_MODELS.md)。
+
 ### 2.14 管理后台（离线工具，但审核动作生效）
 
 | 项 | 内容 |
 |---|---|
-| 代码 | `server/admin/index.html`（单文件原生 JS，侧边栏 23 个页面，Batch 2 分支 24 个：新增「样本与数据集」）；接口在 `main.py`、`admin_v1.py`、`admin_v2.py` |
-| 页面（23） | 数据看板、客服概览、审核队列、举报案件、标注与仲裁、待人工对话、工单、全部会话、知识库、纠错记录、规则中心、规则沙箱、风险资产 / 词库、特征中心、规则配置（JSON）、向量知识库、模型中心、评估与实验、评测明细、LLM 中心、运维（暂停/恢复/备份/清扫）、审计日志、社区数据 |
+| 代码 | `server/admin/index.html`（单文件原生 JS）；接口分布在 `main.py`、`admin_v1.py` 至 `admin_v5.py` |
+| 页面模块 | 数据看板、客服概览、审核队列、举报案件、样本与数据集、标注与仲裁、待人工对话、工单、知识库、纠错记录、规则中心 / 沙箱 / 编排、风险资产、特征中心、向量知识库、模型中心、训练任务、知识库配置与评测、大模型治理、风险事件、版本与发布、接口注册、临时授权、运维、审计 |
 | 访问 | `http://127.0.0.1:8790/admin`，在页面输入口令（`ADMIN_TOKEN` 或 `STAFF_TOKENS` 中的口令）。`main` 上用请求头 `X-Admin-Token`；Batch 1 起改为登录换 1 小时 HttpOnly 会话 Cookie，生产不再接受该请求头（仅 `APP_ENV=development` 兼容） |
 | 看板 | 显示「自动处罚授权：未授权」和当前模式 |
 
@@ -311,7 +334,7 @@ flowchart LR
 | 项 | 内容 |
 |---|---|
 | 代码 | `rbac.py`（`ROLES`、`PERMS`）、`main.admin_only/perm/require_admin`、`rules.audit`（表 `audit`）、`admin_v1._audit`；Batch 1 新增 `staff_access.py`（会话、对象分配：审核员只能看分配给自己的案件/会话/工单） |
-| 角色 | admin、reviewer、labeler、rule_manager、model_manager、ops、auditor |
+| 角色 | 8 类产品角色：`admin`、`governance_lead`、`rule_manager`、`model_manager`、`reviewer`、`qa`、`ops`、`auditor`；`labeler` 为审核员初标子角色（代码保留独立 role ID） |
 | 关键权限 | case.review = admin/reviewer；重处罚、撤销、改配置（`PUT /rules`，含授权开关）= admin；rules.edit = admin/rule_manager；model.manage = admin/model_manager；label.arbitrate = admin/reviewer；audit.view = admin/auditor/ops；ops.pause = admin/ops |
 | 审计 | 案件每一步（初筛、研判、复核、分流、执行、补偿）和配置/规则/资产/模型状态修改都记操作人和明细 |
 | 用户端鉴权 | 小程序 token = HMAC(uid)，密钥 `data/secret.key` 首次启动自动生成 |
@@ -332,11 +355,16 @@ flowchart LR
 | labels.py | labels |
 | llm.py | llm_calls |
 | binding.py | bind_codes |
-| staff_access.py（Batch 1） | staff_sessions、staff_assignments |
+| staff_access.py（Batch 1 / 3） | staff_sessions、staff_assignments、staff_grants |
 | ingest.py（Batch 2） | ingest_batches、ingest_records、ingest_rejects |
 | sample_labels.py（Batch 2） | sample_labels |
 | datasets.py（Batch 2） | datasets、dataset_items |
 | evaluation.py（Batch 2） | evaluations |
+| lifecycle.py（Batch 3） | gov_objects、gov_approvals、change_log |
+| events.py（Batch 3） | risk_events、risk_event_logs |
+| capabilities.py（Batch 3） | capability_calls |
+| training.py（Batch 5） | training_jobs |
+| kbgov.py（Batch 5） | kb_evals |
 
 所有表在 `import app.main` 时自动创建；`community.init()` 在表为空时导入 `mockdata/community.json`。
 
