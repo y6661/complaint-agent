@@ -87,6 +87,7 @@
       <button data-tab="corr">纠错记录</button>
       <div class="grp">策略</div>
       <button data-tab="registry">规则中心</button>
+      <button data-tab="ruleedit">规则编排 / 衍生特征</button>
       <button data-tab="sandbox">规则沙箱</button>
       <button data-tab="assets">风险资产 / 词库</button>
       <button data-tab="features">特征中心</button>
@@ -139,7 +140,7 @@ const pagePermissions = {
   review: "case.read", cases: "case.read", label: "label.read", data: "label.read", audit: "audit.view",
   kb: "policy.read", registry: "rules.registry", sandbox: "rules.sandbox", features: "features.read",
   rules: "rules.read", exp: "experiment.read", llm: "llm.costs.read", ops: "ops.run",
-  events: "event.read", release: "release.read", caps: "capability.read", grants: "grant.manage"
+  events: "event.read", release: "release.read", caps: "capability.read", grants: "grant.manage", ruleedit: "rules.read"
 };
 function showLogin() {
   sessionEpoch++;
@@ -202,7 +203,7 @@ function show(tab) {
     rules: rulesView, registry: registryView, audit: auditView, community: communityView, eval: evalView,
     dash: dashView, label: labelView, sandbox: sandboxView, assets: assetsView, features: featuresView, vectors: vectorsView,
     models: modelsView, exp: expView, llm: llmView, ops: opsView, data: () => dataView(),
-    events: () => eventsView(), release: () => releaseView(), caps: capsView, grants: grantsView})[tab]();
+    events: () => eventsView(), release: () => releaseView(), caps: capsView, grants: grantsView, ruleedit: ruleEditView})[tab]();
 }
 
 // ---------- 会话 ----------
@@ -440,6 +441,9 @@ async function openCase(id) {
       ${pre.reason?`<div class="muted">${esc(pre.reason)}</div>`:""}</div>
     ${pre.stages ? `<div class="muted" style="margin-top:6px">${Object.entries(pre.stages).map(([st, x]) =>
         `${STAGE_CN[st]||st}：生效 ${(x.applied||[]).map(h=>h.id).join("、")||"-"}；影子 ${(x.shadow||[]).map(h=>h.id).join("、")||"-"}${(x.conflicts||[]).length?"；冲突 "+x.conflicts.map(p=>p.join("/")).join("、"):""}`).join("<br>")}</div>` : ""}
+    ${pre.triage ? `<div class="muted" style="margin-top:6px"><b>初筛多标签（建议）</b>
+      ${pre.triage.labels.map(l => `<span class="tag ${l.high_risk ? "p-high" : ""}">${esc(l.label)} ${l.score}</span>`).join("") || "无明确标签"}
+      · 调度 T${pre.triage.tier}：${esc(pre.triage.plan.join(" → "))} · ${esc(pre.triage.reasons.join("；"))}</div>` : ""}
     ${c.risk && c.risk.next_action ? `<div class="summary" style="margin-top:6px"><b>风险识别（不是违规结论）</b> 类型 ${esc(c.risk.risk_type||"-")} · 等级 ${esc(c.risk.risk_level)}（含影子规则 ${esc(c.risk.risk_level_with_shadow)}）
       · 命中 ${(c.risk.matched_rules||[]).map(m=>m.id+(m.mode==="shadow"?"(影子)":"")).join("、")||"-"}
       ${c.risk.protection_action?`
@@ -880,10 +884,10 @@ async function assetsView() {
   const q = window.AQ || {};
   const d = await api("/admin/api/assets?" + new URLSearchParams(q));
   single(`<h3>风险资产 / 词库</h3>
-    <p class="muted">命中资产 ≠ 违规：资产只产出特征，由规则和复核决定怎么用。只有「已通过」且未过期的资产参与匹配；LLM 建议和批量导入一律先待审核，不能审核自己提交的。</p>
+    <p class="muted">命中资产 ≠ 违规：资产只产出特征，由规则和复核决定怎么用。生命周期：候选 → 自动校验 → 人工审核 → 分级生效（观察名单由审核员生效；黑名单需治理负责人 / 管理员）→ 过期 / 停用。只有生效且未过期的资产参与匹配；LLM 建议和批量导入一律先进候选，不能审核自己提交的。申诉撤销的案件会反馈到命中的资产。</p>
     <div class="row">类型 <select id="aType">${["", ...d.types].map(t => `<option ${t === (q.type || "") ? "selected" : ""}>${t}</option>`).join("")}</select>
       名单 <select id="aList">${["", ...d.lists].map(t => `<option ${t === (q.list || "") ? "selected" : ""}>${t}</option>`).join("")}</select>
-      状态 <select id="aStatus">${["", "pending", "approved", "rejected", "expired"].map(t => `<option ${t === (q.status || "") ? "selected" : ""}>${t}</option>`).join("")}</select>
+      状态 <select id="aStatus">${["", "pending", "approved", "rejected", "expired", "disabled"].map(t => `<option ${t === (q.status || "") ? "selected" : ""}>${t}</option>`).join("")}</select>
       <input id="aQ" placeholder="搜索值/证据" value="${esc(q.q || "")}"><button class="btn gray" onclick="window.AQ={type:$('#aType').value,list:$('#aList').value,status:$('#aStatus').value,q:$('#aQ').value};assetsView()">筛选</button>
       <button class="btn ghost" onclick="dl('/admin/api/assets-export?fmt=csv','assets.csv')">导出 CSV</button>
       <button class="btn ghost" onclick="importAssets()">导入（JSON）</button></div>
@@ -896,9 +900,14 @@ async function assetsView() {
     <table><tr><th>#</th><th>类型</th><th>值</th><th>名单</th><th>类别</th><th>置信度</th><th>来源/证据</th><th>状态</th><th>命中/人工定案/精确率</th><th>过期</th><th></th></tr>
     ${d.assets.map(a => `<tr><td>${a.id}</td><td>${a.type}</td><td><b>${esc(a.value)}</b>${a.variants.length ? `<div class=muted>变体：${a.variants.map(esc).join("、")}</div>` : ""}${a.exclude_context ? `<div class=muted>排除：${esc(a.exclude_context)}</div>` : ""}</td>
       <td>${a.list}</td><td>${esc(a.category)}</td><td>${a.confidence}</td><td class="muted">${a.source}<br>${esc(a.evidence)}</td>
-      <td>${a.status}<div class="muted">v${a.version} ${esc(a.created_by)}${a.reviewed_by ? " / " + esc(a.reviewed_by) : ""}</div></td>
+      <td>${esc(a.stage_cn)}${a.needs_review ? ' <span class="tag p-high">需复核</span>' : ""}<div class="muted">v${a.version} ${esc(a.created_by)}${a.reviewed_by ? " / " + esc(a.reviewed_by) : ""}</div>
+        ${a.verify && a.verify.at ? `<div class="${a.verify.ok ? "muted" : "bad"}">自动校验${a.verify.ok ? "通过" : "不通过：" + esc(a.verify.blocking.join("；"))}</div>` : ""}
+        ${a.appeal_reversals ? `<div class="muted">申诉撤销 ${a.appeal_reversals} 次</div>` : ""}</td>
       <td>${a.hits}${a.stats ? ` / ${a.stats.reviewed} / ${pct1(a.stats.precision)}` : ""}</td><td class="muted">${a.expires_at || "-"}</td>
       <td>${a.status === "pending" ? `<button class="btn" onclick="revAsset(${a.id},true)">通过</button> <button class="btn gray" onclick="revAsset(${a.id},false)">驳回</button>` : ""}
+        <button class="btn ghost" onclick="assetAct(${a.id},'verify')">校验</button>
+        ${["approved", "pending", "expired"].includes(a.status) ? `<button class="btn ghost" onclick="assetAct(${a.id},'disable')">停用</button>` : ""}
+        ${["disabled", "rejected", "expired"].includes(a.status) ? `<button class="btn ghost" onclick="assetAct(${a.id},'enable')">重新启用</button>` : ""}
         <button class="btn ghost" onclick="assetHist(${a.id})">历史</button></td></tr>`).join("")}</table><div id="aHist"></div>`);
 }
 async function addAsset() {
@@ -1151,6 +1160,134 @@ async function grRevoke(id) {
   if (!confirm("撤销这条临时授权？")) return;
   await api(`/admin/api/grants/${id}/revoke`, {method: "POST"});
   await grantsView();
+}
+// ---------- V2 Batch 4：规则可视化编排（No.005）/ 衍生特征（No.004） ----------
+let RE = {pal: null, tree: null, dexpr: null};
+const reLeaf = () => ({f: "", op: "truthy", v: ""});
+const reGroup = (g = "all") => ({g, neg: false, items: [reLeaf()]});
+function reToSpec(n) {
+  if (n.g) {
+    const body = {[n.g]: n.items.map(reToSpec)};
+    return n.neg ? {not: body} : body;
+  }
+  let v = n.v; try { v = v === "" ? undefined : JSON.parse(v); } catch (e) { /* 文本 */ }
+  const leaf = {f: n.f, op: n.op}; if (v !== undefined && !["truthy", "falsy", "exists"].includes(n.op)) leaf.v = v;
+  return n.neg ? {not: leaf} : leaf;
+}
+function reFind(path) { let n = RE.tree; for (const i of path) n = n.items[i]; return n; }
+function reEdit(path, k, val) { reFind(path)[k] = val; if (k !== "v") reRender(); }
+function reAdd(path, group) { reFind(path).items.push(group ? reGroup("any") : reLeaf()); reRender(); }
+function reDel(path) { const p = path.slice(0, -1), i = path[path.length - 1]; const g = reFind(p); g.items.splice(i, 1);
+  if (!g.items.length) g.items.push(reLeaf()); reRender(); }
+function reNode(n, path) {
+  const ps = JSON.stringify(path);
+  if (n.g) return `<div class="summary" style="margin:4px 0 4px ${path.length ? 16 : 0}px">
+    <select onchange='reEdit(${ps},"g",this.value)'><option value="all" ${n.g === "all" ? "selected" : ""}>全部满足（AND）</option>
+      <option value="any" ${n.g === "any" ? "selected" : ""}>任一满足（OR）</option></select>
+    <label><input type="checkbox" ${n.neg ? "checked" : ""} onchange='reEdit(${ps},"neg",this.checked)'> 取反（NOT）</label>
+    <button class="btn ghost" onclick='reAdd(${ps},false)'>+ 条件</button><button class="btn ghost" onclick='reAdd(${ps},true)'>+ 子组</button>
+    ${path.length ? `<button class="btn ghost" onclick='reDel(${ps})'>删除组</button>` : ""}
+    ${n.items.map((c, i) => reNode(c, [...path, i])).join("")}</div>`;
+  const feats = RE.pal.features;
+  return `<div class="row" style="margin-left:16px">
+    <label><input type="checkbox" ${n.neg ? "checked" : ""} onchange='reEdit(${ps},"neg",this.checked)'>非</label>
+    <input list="reFeats" value="${esc(n.f)}" placeholder="特征" onchange='reEdit(${ps},"f",this.value)' style="width:220px">
+    <select onchange='reEdit(${ps},"op",this.value)'>${RE.pal.ops.map(o => `<option ${o === n.op ? "selected" : ""}>${o}</option>`).join("")}</select>
+    <input value="${esc(n.v)}" placeholder='值（JSON，如 3、"fraud"、["a","b"]）' oninput='reEdit(${ps},"v",this.value)' style="width:200px">
+    <span class="muted">${esc((feats.find(x => x.name === n.f) || {}).logic || "")}</span>
+    <button class="btn ghost" onclick='reDel(${ps})'>删除</button></div>`;
+}
+function reRender() {
+  $("#reTree").innerHTML = reNode(RE.tree, []);
+  $("#reJson").textContent = JSON.stringify(reToSpec(RE.tree), null, 1);
+}
+function reSpec() {
+  const a = {type: $("#reAct").value};
+  if (a.type === "punish_candidate") a.penalty = $("#rePen").value;
+  if ($("#reLabel").value) a.label = $("#reLabel").value;
+  if ($("#reReason").value) a.reason = $("#reReason").value;
+  return {rule_name: $("#reName").value, rule_type: $("#reStage").value, risk_category: $("#reRisk").value,
+    category: $("#reCat").value || undefined, priority: +$("#rePri").value || 100, conditions: reToSpec(RE.tree), exclusions: {}, action: a};
+}
+async function ruleEditView() {
+  RE.pal = RE.pal || await api("/admin/api/rules/palette");
+  RE.tree = RE.tree || reGroup("all");
+  const p = RE.pal;
+  const rules = (await api("/admin/api/governance/objects?kind=rule")).objects;
+  const ders = (await api("/admin/api/governance/objects?kind=derived_feature")).objects;
+  single(`<h3>规则编排</h3>
+    <p class="muted">用条件树（AND / OR / NOT 可任意嵌套）+ 标准动作编排规则，保存为新版本后走统一生命周期：草稿 → 测试 → 审核 → 影子 → 审批 → 灰度 → 生产。
+    新规则一律先影子运行，不影响结果；进灰度前自动在历史案件上回放；确定性规则只能给轻处罚候选，重处罚必须人工。</p>
+    <datalist id="reFeats">${p.features.map(f => `<option value="${esc(f.name)}">${esc(f.group)} · ${esc(f.logic)}</option>`).join("")}</datalist>
+    <div class="row">规则编号 <input id="reKey" placeholder="如 R4-SPAM-LINK" style="width:150px"> 名称 <input id="reName" style="width:200px">
+      阶段 <select id="reStage">${p.stages.map(s => `<option ${s === "risk" ? "selected" : ""}>${s}</option>`).join("")}</select>
+      风险类型 <input id="reRisk" placeholder="spam / fraud …" style="width:90px">
+      分类 <select id="reCat"><option value=""></option>${p.categories.map(c => `<option>${c}</option>`).join("")}</select>
+      优先级 <input id="rePri" value="100" style="width:50px"></div>
+    <div id="reTree"></div>
+    <div class="row">动作 <select id="reAct">${Object.keys(p.actions).map(a => `<option ${a === "flag" ? "selected" : ""}>${a}</option>`).join("")}</select>
+      轻处罚 <select id="rePen">${p.light_penalties.map(x => `<option>${x}</option>`).join("")}</select>
+      标签 <input id="reLabel" style="width:110px"> 说明 <input id="reReason" style="width:200px">
+      <button class="btn gray" onclick="rePreview()">试跑（校验 + 冲突 + 回放）</button><button class="btn" onclick="reSubmit()">保存为新版本</button></div>
+    <details><summary>条件 JSON</summary><pre id="reJson" class="summary"></pre></details><div id="reOut"></div>
+    <h4>生命周期中的规则</h4><table><tr><th>编号</th><th>版本</th><th>状态</th><th>灰度</th><th>创建人</th><th>最近检查</th></tr>
+    ${rules.map(o => `<tr><td>${esc(o.key)}</td><td>v${o.version}</td><td>${esc(o.status)}${o.paused ? "（暂停）" : ""}</td><td>${o.status === "canary" ? o.canary_percent + "%" : ""}</td>
+      <td>${esc(o.created_by)}</td><td class="muted">${o.checks && o.checks.replay ? `回放命中 ${o.checks.replay.hits}/${o.checks.replay.scanned}，冲突 ${(o.checks.conflicts || []).length}` : ""}</td></tr>`).join("") ||
+      "<tr><td colspan=6 class=muted>暂无（流转、审批、发布在「版本与发布」页操作）</td></tr>"}</table>
+    <h3>衍生特征</h3>
+    <p class="muted">把已登记的特征组合成新特征（比率、分桶、比较、与或非、条件），不写代码。名字以 d_ 开头；同样走统一生命周期，规则要上生产，引用的衍生特征必须先上生产。引用其他衍生特征或嵌套较深的是「高级特征」，需写清说明和负责人。</p>
+    <div class="row">名字 <input id="dfName" placeholder="d_reports_per_day" style="width:170px"> 类型 <select id="dfType">${p.derived_types.map(t => `<option>${t}</option>`).join("")}</select>
+      缺失时 <input id="dfMiss" placeholder="null" style="width:60px"> 负责人 <input id="dfOwner" style="width:90px"> 说明 <input id="dfDesc" style="width:240px"></div>
+    <div class="row">算子 <select id="dfOp">${Object.entries(p.derived_ops).map(([k, v]) => `<option value="${k}">${k} · ${esc(v)}</option>`).join("")}</select>
+      参数 1 <input id="dfA1" list="reFeats" placeholder="特征名或数字" style="width:170px"> 参数 2 <input id="dfA2" list="reFeats" placeholder="特征名或数字（可空）" style="width:170px">
+      额外 <input id="dfExtra" placeholder='如 {"lo":0,"hi":1} / {"edges":[1,3,10]}' style="width:200px"></div>
+    <details><summary>高级：直接写表达式 JSON（填了以此为准）</summary><textarea id="dfJson" rows="4" placeholder='{"op":"ratio","args":[{"f":"reporter_reports_24h"},{"const":24}]}'></textarea></details>
+    <div class="row"><button class="btn gray" onclick="dfPreview()">试算（历史案件）</button><button class="btn" onclick="dfSubmit()">保存为新版本</button></div><div id="dfOut"></div>
+    <table><tr><th>名字</th><th>版本</th><th>状态</th><th>创建人</th></tr>${ders.map(o => `<tr><td>${esc(o.key)}</td><td>v${o.version}</td><td>${esc(o.status)}</td><td>${esc(o.created_by)}</td></tr>`).join("") ||
+      "<tr><td colspan=4 class=muted>暂无</td></tr>"}</table>
+    <h4>初筛调度配置（No.002）</h4><p class="muted">当前生效：${esc(JSON.stringify(p.triage_config))}。修改请在「版本与发布」新建 triage / default 版本。初筛只有建议权。</p>`);
+  reRender();
+}
+async function rePreview() {
+  const r = await api("/admin/api/rules/preview", {method: "POST", body: JSON.stringify({key: $("#reKey").value || "R-PREVIEW", spec: reSpec()})});
+  const x = r.replay;
+  $("#reOut").innerHTML = `<div class="summary"><b>${esc(r.describe)}</b>
+回放：扫描 ${x.scanned} 案，命中 ${x.hits}；人工定案 ${x.reviewed} 案，与人工一致率 ${x.precision_vs_staff ?? "-"}${x.diff ? `；相对现行版本 新增命中 ${x.diff.newly_hit}，不再命中 ${x.diff.no_longer_hit}` : ""}
+冲突：${r.conflicts.map(c => c.rules.join(" / ") + "：" + c.resolution).join("；") || "无"}
+${esc(x.note)}</div>`;
+}
+async function reSubmit() {
+  const key = $("#reKey").value.trim(); if (!key) return alert("先填规则编号");
+  const reason = prompt("变更原因") || "";
+  await api("/admin/api/governance/objects", {method: "POST", body: JSON.stringify({kind: "rule", key, spec: reSpec(), reason})});
+  alert("已保存为草稿版本，请到「版本与发布」提交测试和审核"); await ruleEditView();
+}
+function dfArg(s) { s = (s || "").trim(); if (s === "") return null; const n = Number(s); return isNaN(n) ? {f: s} : {const: n}; }
+function dfSpec() {
+  let expr;
+  if ($("#dfJson").value.trim()) expr = JSON.parse($("#dfJson").value);
+  else { expr = {op: $("#dfOp").value, args: [dfArg($("#dfA1").value), dfArg($("#dfA2").value)].filter(Boolean)};
+    if ($("#dfExtra").value.trim()) Object.assign(expr, JSON.parse($("#dfExtra").value)); }
+  let missing = null; try { missing = JSON.parse($("#dfMiss").value || "null"); } catch (e) { missing = $("#dfMiss").value; }
+  return {name: $("#dfName").value.trim(), type: $("#dfType").value, expr, missing, owner: $("#dfOwner").value, description: $("#dfDesc").value};
+}
+async function dfPreview() {
+  const r = await api("/admin/api/derived/preview", {method: "POST", body: JSON.stringify({spec: dfSpec()})});
+  $("#dfOut").innerHTML = `<div class="summary">级别 ${r.level === "advanced" ? "高级（需说明和负责人）" : "基础"} · 引用 ${r.refs.join("、")}
+历史 ${r.n} 案：缺失率 ${r.missing_rate ?? "-"}，最小 ${r.min ?? "-"}，最大 ${r.max ?? "-"}，均值 ${r.mean ?? "-"}${r.true_rate != null ? "，为真比例 " + r.true_rate : ""}
+样例：${esc(JSON.stringify(r.sample))}</div>`;
+}
+async function dfSubmit() {
+  const spec = dfSpec(); if (!spec.name) return alert("先填名字");
+  await api("/admin/api/governance/objects", {method: "POST", body: JSON.stringify({kind: "derived_feature", key: spec.name, spec, reason: prompt("变更原因") || ""})});
+  alert("已保存为草稿版本"); await ruleEditView();
+}
+async function assetAct(id, act) {
+  if (act === "verify") { const v = await api(`/admin/api/assets/${id}/verify`, {method: "POST"});
+    return alert((v.ok ? "自动校验通过" : "不通过：" + v.blocking.join("；")) + (v.warnings.length ? "\n提示：" + v.warnings.join("；") : "") +
+      `\n近期帖子命中 ${v.posts_hit}/${v.posts_scanned}；历史人工定案 违规 ${v.staff_cases.violation} / 不违规 ${v.staff_cases.no_violation}`); }
+  const reason = prompt(act === "disable" ? "停用原因" : "重新启用说明（会转为候选，需他人审核）"); if (reason === null) return;
+  await api(`/admin/api/assets/${id}/${act}`, {method: "POST", body: JSON.stringify({reason})}); assetsView();
 }
 </script>
 </body>
