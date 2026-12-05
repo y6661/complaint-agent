@@ -10,6 +10,8 @@ import os
 import sys
 import tempfile
 
+os.environ["APP_ENV"] = "development"
+os.environ["WX_APPID"] = os.environ["WX_SECRET"] = ""
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 os.environ["ADMIN_TOKEN"] = "test-admin-token"
 os.environ["STAFF_TOKENS"] = ("rev:reviewer:reviewer-token-1,lab:labeler:labeler-token-1,lab2:labeler:labeler-token-2,"
@@ -178,7 +180,7 @@ rules.save_cfg({**_cf, "auto_punish_authorized": True, "mode": "human_confirm_al
 add("P9191", "youhui_zhushou", "新款到货 加V：yh_daigou888 私聊领优惠券 y")
 k0 = report("lixing_d", "P9191", "广告")
 check(k0["status"] == "pending_review", "V1.1：授权打开但 mode=human_confirm_all → 仍然人工（全局模式约束所有自动处罚路径）")
-rules.save_cfg({**_cf, "auto_punish_authorized": True, "mode": "auto_light"})
+rules.save_cfg({**_cf, "auto_punish_authorized": True, "mode": "auto_light", "auto_enabled_scenes": {"spam": 0.9}})
 ks = [report("lixing_d", f"P91{i}", "广告") for i in range(3)]
 check([x["status"] for x in ks].count("executed") >= 1, "授权 + auto_light 后：确定性组合规则轻处罚可自动执行（经过复核闸门）")
 check(any(x["status"] == "pending_review" and "统一复核" in (x["route_reason"] or "") for x in ks) or
@@ -189,7 +191,7 @@ execs = executions.of_case(ex_case["id"])
 check(execs and execs[0]["status"] == "done" and [s["step"] for s in execs[0]["steps"]][-1] == "recompute", "执行记录：先记账后动手，完成后 done")
 check(rules.execute(ex_case["id"], "R-SPAM", "remove_content", "staff:x", from_status=("executed",)) is False, "幂等键：同一处罚不会执行第二次")
 set_mode("L2-BLOCKLIST", "shadow")
-rules.save_cfg({**rules.load_cfg(), "auto_punish_authorized": False, "mode": _cf["mode"]})
+rules.save_cfg({**rules.load_cfg(), "auto_punish_authorized": False, "mode": _cf["mode"], "auto_enabled_scenes": _cf["auto_enabled_scenes"]})
 
 # 急停
 cfg = rules.load_cfg()
@@ -213,9 +215,10 @@ rules.recompute_user = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("数�
 ok = rules.execute(k["id"], "R-HARASS", "remove_content", "staff:rev")
 rules.recompute_user = _orig
 k = rules.get_case(k["id"])
-check(not ok and k["status"] == "pending_review" and not cm.get_content("P9201")["hidden"] and
-      not cm.violations("chigua_c") or all(v["case_id"] != k["id"] for v in cm.violations("chigua_c")),
-      "执行中途出错：按步骤逆序补偿（恢复内容、撤销违规记录），案件转人工")
+check(not ok and k["status"] == "executing" and cm.get_content("P9201")["hidden"]
+      and any(v["case_id"] == k["id"] for v in cm.violations("chigua_c")),
+      "重算失败时整次补偿原子回滚，隐蔽内容和源处罚保持一致")
+executions.recover()
 check(executions.of_case(k["id"])[-1]["status"] == "compensated", "补偿后执行记录标记 compensated，可审计")
 ok = rules.execute(k["id"], "R-HARASS", "remove_content", "staff:rev")
 check(ok and rules.get_case(k["id"])["status"] == "executed", "补偿过的执行可以重新执行一次")
@@ -234,7 +237,9 @@ check(p0["index"] == 0 and p1["index"] == 3 and p2["index"] == 0, "严重/危害
 print("—— V0.5 向量检索 ——")
 check(vectors.mask_pii("电话13800138000 身份证110101199003071234 微信：abc_12345") ==
       "电话[手机号] 身份证[证件号] 微信：[微信号]", "PII 脱敏")
-v1 = vectors.add("violation", "加微信 abc_12345 刷单返利日赚三百", label="violation", scene="spam", data_source="human_labeled")
+prior = rules.create_case("lu_xiaolu", None, "P9201", "测试案例", None, "")
+rules.update_case(prior["id"], status="executed", decided_by="staff:admin")
+v1 = vectors.add("violation", "加微信 abc_12345 刷单返利日赚三百", label="violation", scene="spam", data_source="human_labeled", source_case=prior["id"])
 vectors.add("normal", "今天天气很好，周末一起去爬山吧", label="no_violation", scene="spam", data_source="human_labeled")
 vectors.add("policy", "禁止发布刷单、返利等引流信息", ref="p1", data_source="policy_doc")
 check(raises(vectors.add, "violation", "x 内容", data_source="model_inferred"), "模型推断的结论不能进违规/正常库")
@@ -282,7 +287,7 @@ cfg = rules.load_cfg()
 cfg["fusion"]["shadow_signals"] = False
 rec2 = decision.decide({"id": 0, "kind": "report"}, {"text_len": 20, "target_has_text": True}, pre,
                        {"ml_scores": {"any": 0.05}}, {"vec_violation_sim": 0.1, "vec_normal_sim": 0.95}, cfg)
-check(rec2["enforced_path"] == "vector_assist", "人工把融合信号切成生效后，影子路径才会成为实际路径")
+check(rec2["enforced_path"] == "llm_deep", "开启融合仍不消费未经批准的候选分数")
 rec3 = decision.decide({"id": 0, "kind": "report"}, {"high_risk": True}, {"next": "investigate", "risk": {"risk_level": "高"}}, {}, {})
 check(rec3["shadow_path"] == "high_risk_human", "高风险一律人工路径")
 check(decision.decide({"id": 0, "kind": "appeal"}, {}, {"next": "human"}, {}, {})["enforced_path"] == "appeal_review", "申诉一律人工复核")
@@ -290,7 +295,7 @@ k = rules.get_case(ks[0]["id"])
 check(decision.log_of(k["id"]) and decision.log_of(k["id"])[0]["matrix_row"], "每个案件的分流都写了日志（矩阵行、信号、版本）")
 
 print("—— V0.8 标注双审 / 仲裁 / 疑难样本 ——")
-lc = k["id"]
+lc = ex_case["id"]
 st = labels.add(lc, "violation", "staff:lab")
 check(st["status"] == "single" and st["final"] is None, "单人初标不定稿")
 check(raises(labels.add, lc, "violation", "staff:lab"), "同一人不能对同一案件初标两次")
@@ -384,7 +389,7 @@ kf = report("lixing_d", "P9301", "广告")
 check(kf["status"] == "pending_review" and "M09" in kf["route_reason"] and kf["id"] not in called,
       "融合路径 joint → 直接转人工，不调 LLM（主流程按决策执行）")
 rules._route_signals = lambda cid, pre: {"enforced_path": "ml_assist", "shadow_path": "ml_assist", "matrix_row": "M11",
-                                         "reason": "模型低分", "signals": {}, "model": {"scores": {"any": 0.01}}}
+                                         "reason": "模型低分", "signals": {}, "model": {"effective_scores": {"any": 0.01}}}
 add("P9302", "chigua_c", "今天天气不错，大家周末一起去公园玩吧！")
 kf = report("lixing_d", "P9302", "广告")
 check(kf["status"] == "dismissed" and kf["verdict"]["source"] == "fusion" and kf["id"] not in called,

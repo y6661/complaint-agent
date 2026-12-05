@@ -96,12 +96,13 @@ copy server\.env.example server\.env
 | `HOST` / `PORT` | `0.0.0.0` / `8790` | 注意 `start.bat` 里写死了 8790 |
 | `ADMIN_TOKEN` | 空 | 管理员口令，**必填**，否则后台进不去 |
 | `STAFF_TOKENS` | 空 | 其他后台账号：`名字:角色:口令`，逗号分隔；角色 admin、reviewer、labeler、rule_manager、model_manager、ops、auditor |
-| `WX_APPID` / `WX_SECRET` | 空 | 都填才调用微信 code2session；空 = 开发模式（设备随机 ID 当用户） |
+| `WX_APPID` / `WX_SECRET` | 空 | 生产必须两项都填；设备登录需显式 APP_ENV=development 且两项都空 |
 | `COMMUNITY_NAME` / `SERVICE_CONTACT` | 示例值 | 提示词和客服回复里用 |
 | `HISTORY_LIMIT` / `MAX_STEPS` / `UNRESOLVED_LIMIT` | 20 / 6 / 2 | 客服对话参数 |
 | `FAQ_MIN_SCORE` | 12 | 客服纠错快速通道命中阈值 |
 | `EMBEDDER` | `hash` | `st:models/embedder/bge-small-zh-v1.5` 启用句向量（相对路径按 `server/data` 解析）；加载失败自动退回哈希向量 |
-| `VEC_SIGNALS_ALLOW_UNTRUSTED` | 空 | 设 `1` 才让非可信来源向量条目参与线上信号，只用于排查 |
+| `APP_ENV` | production | 生产校验微信配置与后台口令；本机隔离环境显式设 development |
+| `MODEL_APPROVED_MANIFESTS` | 空 | 批准的真实时间外评测制品清单 SHA-256；留空只允许候选信号 |
 | `DATA_DIR` | `server/data` | 数据目录（数据库、模型、评测、备份都在这） |
 | `BACKUP_KEEP` | 14 | 备份保留份数 |
 
@@ -145,7 +146,7 @@ set EMBEDDER=st:models/embedder/bge-small-zh-v1.5
 | 无 Key 演示 | `demo.bat`，或 `cd server` 后 `.venv\Scripts\python -m tests.demo_server` | http://127.0.0.1:8791/admin ，口令 `demo-admin` / `demo-reviewer`（仅演示服务器有，数据在临时目录，关掉即失） |
 | 小程序 | 微信开发者工具导入 `miniprogram/`，测试号；本地调试勾选「不校验合法域名」；真机把 `miniprogram/utils/config.js` 改成电脑局域网 IP | — |
 
-后台访问：打开 `/admin`，输入 `ADMIN_TOKEN` 或 `STAFF_TOKENS` 中的口令（请求头 `X-Admin-Token`）。看板第一行应显示「自动处罚授权：未授权（所有处罚人工确认） · 模式：human_confirm_all」。
+后台访问：生产通过同源 HTTPS 打开 `/admin`，使用独立口令换取短会话。隔离开发环境兼容 `X-Admin-Token`。看板第一行应显示「自动处罚授权：未授权（所有处罚人工确认） · 模式：human_confirm_all」。
 
 ## 9. 测试
 

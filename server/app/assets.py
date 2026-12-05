@@ -133,6 +133,11 @@ def add(d: dict, actor: str, note: str = "") -> dict:
 
 
 def update(aid: int, changes: dict, actor: str, note: str = "") -> dict:
+    with db.transaction():
+        return _update(aid, changes, actor, note)
+
+
+def _update(aid: int, changes: dict, actor: str, note: str) -> dict:
     a = get(aid)
     if not a:
         raise ValueError("资产不存在")
@@ -151,6 +156,11 @@ def update(aid: int, changes: dict, actor: str, note: str = "") -> dict:
 
 
 def review(aid: int, approve: bool, actor: str, note: str = "") -> dict:
+    with db.transaction():
+        return _review(aid, approve, actor, note)
+
+
+def _review(aid: int, approve: bool, actor: str, note: str) -> dict:
     a = get(aid)
     if not a:
         raise ValueError("资产不存在")
@@ -160,7 +170,9 @@ def review(aid: int, approve: bool, actor: str, note: str = "") -> dict:
         raise ValueError("LLM 建议需要另一位人工审核")
     # V1.1：审核人不能是创建人，也不能是最近一次修改的人（数据层强制，接口之外也绕不过去）
     last = history(aid)
-    if actor == a["created_by"] or (last and last[0]["actor"] == actor):  # history 按时间倒序
+    key_editor = next((new["actor"] for new, old in zip(last, last[1:])
+                       if any(new["body"].get(k) != old["body"].get(k) for k in KEY_FIELDS)), a["created_by"])
+    if actor in {a["created_by"], key_editor} or (last and last[0]["actor"] == actor):
         raise ValueError("不能审核自己创建或最近修改的资产")
     db.x("UPDATE risk_assets SET status=?, reviewed_by=?, updated_at=? WHERE id=?",
          ("approved" if approve else "rejected", actor, db.now(), aid))

@@ -106,8 +106,14 @@ def decide(case: dict, f: dict, pre: dict, ml_sig: dict | None = None, vec_sig: 
     enforced = PRE_TO_PATH.get(pre.get("next"), "llm_deep") if case.get("kind", "report") == "report" else "appeal_review"
     shadow = row[2]
     use_signals = not fusion.get("shadow_signals", True)
-    if use_signals and row[0] in SHADOW_ONLY and pre.get("next") == "investigate":
-        enforced = shadow
+    live_scores = ml_sig.get("enforced") or {}
+    active_content = (ml_sig.get("ml_status") or {}).get("content")
+    if (use_signals and pre.get("next") == "investigate" and isinstance(active_content, dict)
+            and active_content.get("status") == "active" and active_content.get("eligible") is True):
+        live = discretize(f, pre, live_scores, vec_sig, fusion)
+        live_row = next(r for r in MATRIX if r[1](live, case.get("kind", "report")))
+        if live_row[0] in SHADOW_ONLY:
+            enforced = live_row[2]
     risk = pre.get("risk") or {}
     counter = []
     if s["asset_exempt"]:
@@ -121,7 +127,7 @@ def decide(case: dict, f: dict, pre: dict, ml_sig: dict | None = None, vec_sig: 
     rec = {
         "enforced_path": enforced, "shadow_path": shadow, "matrix_row": row[0], "strategy": "rules_first" if not use_signals else "fusion",
         "signals": s, "rules": [m["id"] for m in risk.get("matched_rules", [])] + ([pre["rule"]] if pre.get("rule") else []),
-        "model": {"scores": ml_sig.get("ml_scores"), "behavior": ml_sig.get("ml_behavior"),
+        "model": {"scores": ml_sig.get("ml_scores"), "effective_scores": live_scores.get("ml_scores"), "behavior": ml_sig.get("ml_behavior"),
                   "malicious_report": ml_sig.get("ml_malicious_report"), "status": ml_sig.get("ml_status")},
         "retrieval": vec_sig.get("vec_top", []), "counter_evidence": counter, "risk_level": risk.get("risk_level", ""),
         "reason": f"{row[0]} {row[3]}" + ("" if enforced == shadow else f"（实际按规则层：{PATHS[enforced]}）"),

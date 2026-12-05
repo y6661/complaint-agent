@@ -7,6 +7,8 @@ import os
 import sys
 import tempfile
 
+os.environ["APP_ENV"] = "development"
+os.environ["WX_APPID"] = os.environ["WX_SECRET"] = ""
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 os.environ["ADMIN_TOKEN"] = "test-admin"
 os.environ["LLM_API_KEY"] = "fake"

@@ -7,6 +7,8 @@
 import os
 import tempfile
 
+os.environ["APP_ENV"] = "development"
+os.environ["WX_APPID"] = os.environ["WX_SECRET"] = ""
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="complaint-demo-")
 os.environ["ADMIN_TOKEN"] = "demo-admin"
 os.environ["STAFF_TOKENS"] = "xiaowang:reviewer:demo-reviewer"
@@ -15,7 +17,7 @@ os.environ["LLM_API_KEY"] = os.environ.get("LLM_API_KEY", "") or "none"
 import uvicorn  # noqa: E402
 
 from app import investigator, rules  # noqa: E402
-from app.main import app  # noqa: E402
+from app.main import app, assign_object, Assignment  # noqa: E402
 
 VERDICTS = {
     "C2002": {"decision": "violation", "rule_id": "R-HARASS", "confidence": 0.93, "proposed_penalty": "mute_7d",
@@ -43,6 +45,7 @@ for reporter, target, reason in [("lu_xiaolu", "P1002", "发广告"), ("lu_xiaol
                                  ("jubao_kuangmo", "C2005", "他人身攻击"), ("amu_yuanchuang", "C2004", "阴阳怪气")]:
     c = rules.create_case(reporter, None, target, reason, None, "")
     rules.process(c["id"])
+    assign_object("case", c["id"], Assignment(name="xiaowang"), {"name": "admin"})
 
 from fastapi.responses import HTMLResponse  # noqa: E402
 
@@ -52,7 +55,7 @@ def demo_login(who: str, to: str = ""):
     """仅演示用：免输口令进入后台（截图脚本也用它）。"""
     to = "".join(ch for ch in to if ch.isalnum() or ch == "/")
     tok = "demo-admin" if who == "admin" else "demo-reviewer"
-    return f"<script>localStorage.setItem('adminToken','{tok}');location.replace('/admin'+({to!r}?'#'+{to!r}:''))</script>"
+    return f"<script>fetch('/admin/api/login', {{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{password:{tok!r}}})}}).then(r=>{{if(r.ok)location.replace('/admin'+({to!r}?'#'+{to!r}:''));}})</script>"
 
 
 if __name__ == "__main__":

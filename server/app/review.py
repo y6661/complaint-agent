@@ -33,13 +33,22 @@ def gate(case: dict, verdict: dict, ver: dict, action: str, penalty: str | None 
         checks["punish_authorized"] = cfg.get("auto_punish_authorized") is True
         if not checks["punish_authorized"]:
             reasons.append("自动处罚未授权（auto_punish_authorized=false），处罚一律人工确认")
-        checks["mode_allows"] = cfg.get("mode") != "human_confirm_all"
+        checks["mode_allows"] = cfg.get("mode") == "auto_light"
         if not checks["mode_allows"]:
             reasons.append("当前模式 human_confirm_all：所有处罚人工确认")
         heavy = penalty in cfg.get("heavy_penalties", [])
         checks["light_penalty"] = not heavy
         if heavy:
             reasons.append("重处罚必须人工确认")
+        checks["light_allowlisted"] = penalty in cfg.get("light_penalties", [])
+        if not checks["light_allowlisted"]:
+            reasons.append("处罚不在自动执行范围")
+        scenario = cfg["rules"].get(verdict.get("rule_id"), {}).get("scenario")
+        threshold = cfg.get("auto_enabled_scenes", {}).get(scenario)
+        confidence = verdict.get("confidence")
+        checks["scene_authorized"] = threshold is not None and isinstance(confidence, (int, float)) and confidence >= threshold
+        if not checks["scene_authorized"]:
+            reasons.append("规则所属场景未开放自动执行或置信度不足")
         since = (dt.datetime.now() - dt.timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
         n = db.one("""SELECT COUNT(*) n FROM cases WHERE accused=? AND status IN ('executed','appealed') AND decided_by='rules'
                       AND updated_at>=? AND id!=?""", (case["accused"], since, case["id"]))["n"]
@@ -51,9 +60,10 @@ def gate(case: dict, verdict: dict, ver: dict, action: str, penalty: str | None 
         if not checks["has_evidence"]:
             reasons.append("没有可核实的平台证据")
     elif action == "dismiss":
-        checks["no_high_risk"] = not high
-        if high:
-            reasons.append("初筛有生效的高风险信号（" + "、".join(m["id"] for m in high[:3]) + "），不能自动驳回")
+        checks["no_high_risk"] = not (high or rules._is_high_risk(case, cfg)
+                                     or ((case.get("prescreen") or {}).get("features") or {}).get("high_risk"))
+        if not checks["no_high_risk"]:
+            reasons.append("高风险案件不能自动驳回")
         acts = case.get("actions") or {}
         checks["not_protected"] = not acts.get("protect_hidden")
         if acts.get("protect_hidden"):
@@ -62,4 +72,6 @@ def gate(case: dict, verdict: dict, ver: dict, action: str, penalty: str | None 
         checks["no_injection"] = not inj
         if inj:
             reasons.append("被举报内容疑似注入审核指令")
+    else:
+        reasons.append("未知的自动动作")
     return {"allow": not reasons, "reasons": reasons, "checks": checks}
