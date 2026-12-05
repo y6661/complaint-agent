@@ -93,6 +93,7 @@
       <button data-tab="rules">规则配置（JSON）</button>
       <div class="grp">模型与检索</div>
       <button data-tab="vectors">向量知识库</button>
+      <button data-tab="data">样本与数据集</button>
       <button data-tab="models">模型中心</button>
       <button data-tab="exp">评估与实验</button>
       <button data-tab="eval">评测明细</button>
@@ -130,7 +131,7 @@ const pageRoles = {
 };
 const pagePermissions = {
   human: "support.read", sessions: "support.read", tickets: "support.read", assets: "assets.read", vectors: "kb.read",
-  review: "case.read", cases: "case.read", label: "label.read", audit: "audit.view",
+  review: "case.read", cases: "case.read", label: "label.read", data: "label.read", audit: "audit.view",
   kb: "policy.read", registry: "rules.registry", sandbox: "rules.sandbox", features: "features.read",
   rules: "rules.read", exp: "experiment.read", llm: "llm.costs.read", ops: "ops.run"
 };
@@ -194,7 +195,7 @@ function show(tab) {
     kb: kbView, corr: corrView, stats: statsView, review: () => casesView("pending_review"), cases: () => casesView(""),
     rules: rulesView, registry: registryView, audit: auditView, community: communityView, eval: evalView,
     dash: dashView, label: labelView, sandbox: sandboxView, assets: assetsView, features: featuresView, vectors: vectorsView,
-    models: modelsView, exp: expView, llm: llmView, ops: opsView})[tab]();
+    models: modelsView, exp: expView, llm: llmView, ops: opsView, data: () => dataView()})[tab]();
 }
 
 // ---------- 会话 ----------
@@ -740,6 +741,108 @@ async function doLabel(cid, label, arb, kind) {
   if (arb && note === null) return;
   await api(`/admin/api/labels/case/${cid}${arb ? "/arbitrate" : ""}`, {method: "POST", body: JSON.stringify({label, note: note || ""})});
   await labelView(kind);
+}
+// ---------- V2 Batch 2：导入样本 / 数据集 / 离线评测 ----------
+async function dataView(kind = "need_first") {
+  const can = p => ME.perms.includes(p);
+  const q = await api("/admin/api/data/label-queue?kind=" + kind);
+  const b = can("data.read") ? await api("/admin/api/data/batches") : null;
+  const ds = can("dataset.read") ? (await api("/admin/api/datasets")).datasets : null;
+  const ev = can("eval.read") ? await api("/admin/api/evaluations") : null;
+  const queues = [["need_first", "待初标"], ["need_second", "待第二人"]];
+  if (can("label.arbitrate")) queues.push(["disputed", "待仲裁"]);
+  const m = e => e.metrics.oot;
+  single(`<h3>样本与数据集</h3>
+    <p class="muted">导入的历史举报只用于标注、数据集和离线评测：不建案件、不进主流程、不触发任何处罚。文本入库前已脱敏，账号是假名。</p>
+    ${b ? `<h4>只读导入</h4>
+      ${can("data.ingest") ? `<div class="row">
+        <button class="btn gray" onclick="dataIngest('mock')">导入模拟论坛样本</button>
+        <select id="dFile">${b.imports.map(f => `<option>${esc(f)}</option>`).join("") || "<option value=''>data/imports/ 下没有 .jsonl</option>"}</select>
+        <select id="dSrc"><option value="synthetic">合成 / 演示数据</option><option value="real">真实论坛导出</option></select>
+        <button class="btn gray" onclick="dataIngest('file')">导入文件</button></div>` : ""}
+      <table><tr><th>批次</th><th>来源</th><th>数据类型</th><th>时间</th><th>结果</th></tr>
+      ${b.batches.slice(0, 20).map(x => `<tr><td>${x.id}</td><td>${esc(x.source)}</td><td>${esc(x.data_source)}</td><td>${esc(x.started_at)}</td>
+        <td>${esc(x.status)}：有效 ${x.stats.valid ?? 0} / 重复 ${x.stats.duplicate ?? 0} / 隔离 ${x.stats.quarantined ?? 0} / 拒收 ${x.stats.rejected ?? 0} / 已存在 ${x.stats.skipped_existing ?? 0}</td></tr>`).join("") || "<tr><td colspan=5 class=muted>还没有导入</td></tr>"}</table>` : ""}
+    <h4>样本标注</h4>
+    <p class="muted">两位标注员独立标注，分歧由独立审核员仲裁。一致率 ${q.agreement.agreement == null ? "-" : pct1(q.agreement.agreement)}，kappa ${q.agreement.kappa ?? "-"}（${q.agreement.double_labeled} 条）</p>
+    <div class="row">${queues.map(([k, t]) => `<button class="btn ${k === kind ? "" : "gray"}" onclick="dataView('${k}')">${t}</button>`).join("")}</div>
+    <table><tr><th>样本</th><th>场景</th><th>类型</th><th>举报时间</th><th></th></tr>
+    ${q.items.map(x => `<tr><td>#${x.id}</td><td>${esc(x.scene || "-")}</td><td>${esc(x.target_type)}</td><td>${esc(x.reported_at)}</td>
+      <td>${can("label.evidence") ? `<button class="btn ghost" onclick="openSample(${x.id},'${kind}')">查看</button>` : ""}</td></tr>`).join("") ||
+      "<tr><td colspan=5 class=muted>队列为空</td></tr>"}</table>
+    <div id="sample-detail"></div>
+    ${ds ? `<h4>数据集</h4>
+      ${can("dataset.manage") ? `<div class="row"><input id="dsName" placeholder="数据集名，如 forum-2026q4">
+        <select id="dsSrc"><option value="real">真实（verified_real）</option><option value="synthetic">合成</option></select>
+        <button class="btn gray" onclick="dsCreate()">生成新版本</button></div>` : ""}
+      <table><tr><th>ID</th><th>名称</th><th>来源</th><th>状态</th><th>条数（train/holdout/oot）</th><th>哈希</th><th></th></tr>
+      ${ds.map(d => { const sp = d.stats.splits || {}, n = k => Object.values(sp[k] || {}).reduce((a, c) => a + c, 0);
+        return `<tr><td>${d.id}</td><td>${esc(d.name)} v${d.version}</td><td>${esc(d.source)}</td><td>${esc(d.status)}</td>
+        <td>${d.stats.total}（${n("train")}/${n("holdout")}/${n("oot")}）</td><td class="muted">${esc((d.sha256 || "").slice(0, 12))}</td>
+        <td>${can("dataset.manage") && d.status === "draft" ? `<button class="btn ghost" onclick="dsFreeze(${d.id})">冻结</button>` : ""}
+          ${can("eval.run") && d.status === "frozen" ? `<button class="btn ghost" onclick="evRun(${d.id})">评测</button>` : ""}
+          ${can("label.quality") ? `<button class="btn ghost" onclick="dsQuality(${d.id})">质量报告</button>` : ""}</td></tr>`; }).join("") ||
+        "<tr><td colspan=7 class=muted>暂无</td></tr>"}</table>` : ""}
+    ${ev ? `<h4>离线评测（时间外推测试集 oot）</h4>
+      <table><tr><th>ID</th><th>数据集</th><th>评分器</th><th>阈值</th><th>oot 条数</th><th>AUC</th><th>精确率</th><th>召回率</th><th>ECE</th><th>门槛</th></tr>
+      ${ev.evaluations.map(e => `<tr><td>${e.id}</td><td>${e.dataset_id}</td><td>${esc(e.scorer)}${e.baseline_eval_id ? "（对照 #" + e.baseline_eval_id + "）" : ""}</td>
+        <td>${e.threshold > 1 ? "无" : e.threshold}</td><td>${m(e).n}</td><td>${m(e).auc ?? "-"}</td><td>${m(e).precision ?? "-"}</td><td>${m(e).recall ?? "-"}</td><td>${m(e).ece ?? "-"}</td>
+        <td>${e.passed ? "通过" : "未通过：" + esc(Object.entries(e.gates.checks).filter(([, v]) => !v).map(([k]) => k).join("、"))}</td></tr>`).join("") ||
+        "<tr><td colspan=10 class=muted>暂无</td></tr>"}</table>
+      <p class="muted">通过门槛也不会让任何模型自动生效：上线仍需人工把模型清单哈希加入 MODEL_APPROVED_MANIFESTS。</p>` : ""}
+    <div id="ds-quality"></div>`);
+}
+async function dataIngest(kind) {
+  const body = kind === "mock" ? {connector: "mock"} : {connector: "file", file: $("#dFile").value, data_source: $("#dSrc").value};
+  if (body.data_source === "real" && !confirm("确认这是真实论坛导出的数据？它会进入真实数据集。")) return;
+  const r = await api("/admin/api/data/ingest", {method: "POST", body: JSON.stringify(body)});
+  alert(`导入完成：有效 ${r.valid}，重复 ${r.duplicate}，隔离 ${r.quarantined}，拒收 ${r.rejected}，已存在 ${r.skipped_existing}`);
+  await dataView();
+}
+async function openSample(id, kind) {
+  const d = await api("/admin/api/data/records/" + id);
+  const detail = $("#sample-detail");
+  if (!detail) return;
+  detail.innerHTML = `<h4>样本 #${d.id} · ${esc(d.scene || "未分场景")} · ${esc(d.target_type)}</h4>
+    ${d.reason ? `<p class="muted">举报理由：${esc(d.reason)}</p>` : ""}
+    ${d.context.length ? `<div class="summary">${d.context.map(c => esc((c.author || "?") + "：" + c.text)).join("\n")}</div>` : ""}
+    <div class="summary"><b>被举报内容</b>\n${esc(d.text)}</div>
+    ${d.edits.length ? `<div class="summary"><b>编辑前版本</b>\n${d.edits.map(esc).join("\n")}</div>` : ""}
+    ${d.can_arbitrate ? `<p>初标意见：${d.votes.map(l => esc(LABEL_TEXT[l])).join(" / ")}</p>` : ""}
+    <div class="row">${d.can_label || d.can_arbitrate ? d.options.map(l =>
+      `<button class="btn gray" data-label="${esc(l)}" onclick="doSampleLabel(${d.id},this.dataset.label,${d.can_arbitrate},'${kind}')">${esc(LABEL_TEXT[l])}</button>`).join("") : ""}</div>`;
+}
+async function doSampleLabel(id, label, arb, kind) {
+  const note = arb ? prompt("仲裁理由") : "";
+  if (arb && note === null) return;
+  await api(`/admin/api/data/records/${id}/${arb ? "arbitrate" : "labels"}`, {method: "POST", body: JSON.stringify({label, note: note || ""})});
+  await dataView(kind);
+}
+async function dsCreate() {
+  const name = $("#dsName").value.trim(); if (!name) return;
+  const d = await api("/admin/api/datasets", {method: "POST", body: JSON.stringify({name, data_source: $("#dsSrc").value})});
+  alert(`已生成 ${d.name} v${d.version}：${d.stats.total} 条`);
+  await dataView();
+}
+async function dsFreeze(id) {
+  if (!confirm("冻结后条目不可修改，只能生成新版本。确认冻结？")) return;
+  await api(`/admin/api/datasets/${id}/freeze`, {method: "POST"});
+  await dataView();
+}
+async function evRun(id) {
+  const ev = await api("/admin/api/evaluations");
+  const scorer = prompt("评分器（" + ev.scorers.join(" / ") + "）", "content_lr"); if (!scorer) return;
+  const base = ev.evaluations.find(e => e.dataset_id === id && e.scorer === "content_lr");
+  const baseline = scorer !== "content_lr" && base ? base.id : null;
+  const e = await api("/admin/api/evaluations", {method: "POST", body: JSON.stringify({dataset_id: id, scorer, baseline_eval_id: baseline})});
+  alert(e.passed ? "评测通过门槛（仍不会自动生效）" : "评测完成，未通过门槛");
+  await dataView();
+}
+async function dsQuality(id) {
+  const r = await api("/admin/api/data/quality?dataset_id=" + id);
+  $("#ds-quality").innerHTML = `<h4>质量报告（数据集 #${id}）</h4>
+    <table>${r.issues.map(i => `<tr><td>${esc(i.severity)}</td><td>${esc(i.issue)}</td></tr>`).join("") || "<tr><td class=muted>未发现问题</td></tr>"}</table>
+    <pre class="summary">${esc(JSON.stringify({ingest: r.ingest, duplicates: r.duplicates, labels: r.labels, distribution: r.distribution, dataset: r.dataset}, null, 1))}</pre>`;
 }
 async function dl(url, name) {
   const r = await fetch(url); if (!r.ok) return alert(await r.text());

@@ -805,3 +805,8 @@ def eval_sample(name: str, sid: str):
 from .admin_v1 import router as _v1_router  # noqa: E402
 
 app.include_router(_v1_router)
+
+# ================= V2 Batch 2：数据接入 / 标注 / 数据集 / 评测 =================
+from .admin_v2 import router as _v2_router  # noqa: E402
+
+app.include_router(_v2_router)
