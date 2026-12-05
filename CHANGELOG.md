@@ -1,6 +1,18 @@
 # 更新日志
 
-## V2.0 Batch 2（2026-12-05，分支 `feat/v2-batch2`，基于 Batch 1，未合并）
+## V2.0 Batch 3（2026-12-05，分支 `feat/v2-batch3`）
+
+治理底座，说明见 `docs/BATCH3_GOVERNANCE.md`。不改主决策流程、不开启自动处罚。
+
+- **统一版本生命周期**（`lifecycle.py`）：草稿→测试→待审批→影子→灰度→生产→已替换/归档；审批与生产发布职责分离；进入审批和生产前自动检查；灰度 1–50% 稳定分流；回滚、单对象暂停；依赖快照；变更审计 `change_log`。
+- **角色与权限**：新增治理负责人 `governance_lead`、质检 `qa`，映射 8 类设计角色；新增 12 个权限点；临时授权（≤72 小时、必须写原因、不能自授、不能授予生产发布）；生产发布 / 回滚 / 授权需二次验证。
+- **环境**：`APP_ENV` 支持 development / test / staging / production；`config.strict()`、`config.real_execution()`。
+- **接口注册中心**（`capabilities.py`）：12 个标准能力，输入校验、权限、超时、降级、停用、调用统计；处罚能力只能由系统工作流经安全闸门调用。
+- **风险事件中心**（`events.py`）：举报 / 申诉同步为被动事件，主动巡检（发帖异常、近似重复簇、黑名单资产命中）只生成事件；合并、关联案件、关闭。
+- 后台新增「治理平台」4 个页面；`admin_v3.py` 接口。
+- 测试：新增 `test_batch3_governance`（16 个用例）；Batch 1 权限矩阵扩展；`test_v1` 角色断言更新。7 套测试全过。
+
+## V2.0 Batch 2（2026-12-05，分支 `feat/v2-batch2`，已合并到 main）
 
 真实数据准备链路，全部离线，不改主决策流程、不改模型状态、不开启自动处罚。说明见 `docs/BATCH2_DATA.md`。
 
@@ -15,7 +27,7 @@
 - 测试：新增 `test_batch2_data`（9 个用例）；Batch 1 的 GET 权限矩阵测试扩展覆盖新路由。6 套测试全过。
 - 交接文档同步 Batch 1 与 Batch 2 的变化（AGENT_ENTRYPOINT、01–05、DECISIONS、README）。
 
-## V2.0 Batch 1（2026-12-05，Codex，PR #1，分支 `codex/v2-batch1`，未合并）
+## V2.0 Batch 1（2026-12-05，Codex，PR #1，分支 `codex/v2-batch1`，已合并）
 
 安全加固，说明见 `docs/BATCH1_SECURITY.md`。
 

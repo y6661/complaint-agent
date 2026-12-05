@@ -10,7 +10,8 @@ os.environ["APP_ENV"] = "development"
 os.environ["WX_APPID"] = os.environ["WX_SECRET"] = ""
 os.environ["ADMIN_TOKEN"] = "test-admin-batch1"
 os.environ["STAFF_TOKENS"] = ",".join(
-    f"{r}:{r}:test-password-{r}" for r in ("reviewer", "labeler", "rule_manager", "model_manager", "ops", "auditor")
+    f"{r}:{r}:test-password-{r}" for r in ("reviewer", "labeler", "rule_manager", "model_manager", "ops", "auditor",
+                                         "governance_lead", "qa")
 ) + ",reviewer2:reviewer:test-password-reviewer2"
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 os.environ["LLM_API_KEY"] = ""
@@ -229,6 +230,11 @@ class BatchSecurity(unittest.TestCase):
         permit("admin labeler reviewer model_manager", "data/label-queue")
         permit("admin reviewer model_manager", "data/quality")
         permit("admin model_manager auditor", "datasets datasets/{did} evaluations")
+        permit("admin governance_lead rule_manager model_manager auditor ops", "governance/objects governance/objects/{oid}")
+        permit("admin governance_lead auditor", "governance/changes")
+        permit("admin", "grants")
+        permit("admin governance_lead reviewer rule_manager auditor", "events events/{eid}")
+        permit("admin governance_lead rule_manager model_manager auditor", "capabilities")
         schema_paths = main.app.openapi()["paths"]
         self.assertEqual(set(matrix), {path for path, route in schema_paths.items() if path.startswith("/admin/api/") and "get" in route})
 
@@ -249,6 +255,9 @@ class BatchSecurity(unittest.TestCase):
             sample_labels.add(valid[0], "violation", name)
         did = datasets.create("matrix", "synthetic", "test")["id"]
         rid = valid[1]
+        from app import events, lifecycle
+        oid = lifecycle.create("rule_tree", "matrix-test", {"when": {"all": []}, "actions": []}, "test")["id"]             if "rule_tree" in lifecycle.VALIDATORS else lifecycle.create("experiment", "matrix-test", {}, "test")["id"]
+        eid = events.add("passive", "manual", "user", "matrix-user", {"description": "测试"}, "test")["id"]
         knowledge_name = next(config.KNOWLEDGE_DIR.glob("*.md")).name
         summary = config.DATA_DIR / "eval" / "runs" / "audit-matrix"
         summary.mkdir(parents=True)
@@ -257,7 +266,7 @@ class BatchSecurity(unittest.TestCase):
         for pattern, allowed in matrix.items():
             url = pattern.format(cid=cid, sid=1 if "/sample/" in pattern else sid, tid=tid, aid=1,
                                  name="audit-matrix" if "/eval/" in pattern else knowledge_name,
-                                 rule_id="R3-SPAM", kb="policy", rid=rid, did=did)
+                                 rule_id="R3-SPAM", kb="policy", rid=rid, did=did, oid=oid, eid=eid)
             params = {"q": "社区"} if pattern in ("/admin/api/search", "/admin/api/vectors-search") else {}
             self.assertEqual(self.client.get(url, params=params).status_code, 401, url)
             for role in all_staff:

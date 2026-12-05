@@ -98,6 +98,11 @@
       <button data-tab="exp">评估与实验</button>
       <button data-tab="eval">评测明细</button>
       <button data-tab="llm">LLM 中心</button>
+      <div class="grp">治理平台</div>
+      <button data-tab="events">风险事件中心</button>
+      <button data-tab="release">版本与发布</button>
+      <button data-tab="caps">接口注册中心</button>
+      <button data-tab="grants">临时授权</button>
       <div class="grp">系统</div>
       <button data-tab="ops">运维</button>
       <button data-tab="audit">审计日志</button>
@@ -133,7 +138,8 @@ const pagePermissions = {
   human: "support.read", sessions: "support.read", tickets: "support.read", assets: "assets.read", vectors: "kb.read",
   review: "case.read", cases: "case.read", label: "label.read", data: "label.read", audit: "audit.view",
   kb: "policy.read", registry: "rules.registry", sandbox: "rules.sandbox", features: "features.read",
-  rules: "rules.read", exp: "experiment.read", llm: "llm.costs.read", ops: "ops.run"
+  rules: "rules.read", exp: "experiment.read", llm: "llm.costs.read", ops: "ops.run",
+  events: "event.read", release: "release.read", caps: "capability.read", grants: "grant.manage"
 };
 function showLogin() {
   sessionEpoch++;
@@ -195,7 +201,8 @@ function show(tab) {
     kb: kbView, corr: corrView, stats: statsView, review: () => casesView("pending_review"), cases: () => casesView(""),
     rules: rulesView, registry: registryView, audit: auditView, community: communityView, eval: evalView,
     dash: dashView, label: labelView, sandbox: sandboxView, assets: assetsView, features: featuresView, vectors: vectorsView,
-    models: modelsView, exp: expView, llm: llmView, ops: opsView, data: () => dataView()})[tab]();
+    models: modelsView, exp: expView, llm: llmView, ops: opsView, data: () => dataView(),
+    events: () => eventsView(), release: () => releaseView(), caps: capsView, grants: grantsView})[tab]();
 }
 
 // ---------- 会话 ----------
@@ -1001,6 +1008,150 @@ setInterval(async () => {
 // 深链接：/admin#cases/3 直接打开某个标签页和条目
 { const [t, id] = location.hash.slice(1).split("/"); if (t) { TAB = t; SEL = id ? +id : null; } }
 boot();
+// ---------- V2 Batch 3：风险事件中心 / 版本与发布 / 接口注册中心 / 临时授权 ----------
+const can3 = p => ME.perms.includes(p);
+async function eventsView(filter = {}) {
+  const qs = new URLSearchParams(filter).toString();
+  const d = await api("/admin/api/events" + (qs ? "?" + qs : ""));
+  const st = d.stats, kv = o => Object.entries(o || {}).map(([k, v]) => `${esc(d.sources[k] || k)} ${v}`).join(" · ") || "-";
+  single(`<h3>风险事件中心</h3>
+    <p class="muted">举报、申诉、人工线索（被动）和巡检发现（主动）都在这里统一成风险事件。主动巡检只生成事件，不建案、不处罚。</p>
+    <p>来源：${kv(st.by_source)}<br>状态：${kv(st.by_status)}</p>
+    <div class="row">
+      <select id="evMode"><option value="">全部模式</option><option value="active">主动</option><option value="passive">被动</option></select>
+      <select id="evStatus"><option value="">全部状态</option><option value="open">待处理</option><option value="linked">已关联案件</option><option value="merged">已合并</option><option value="closed">已关闭</option></select>
+      <input id="evQ" placeholder="编号 / 证据关键词">
+      <button class="btn gray" onclick="eventsView({mode:$('#evMode').value,status:$('#evStatus').value,q:$('#evQ').value})">筛选</button>
+      ${can3("event.patrol") ? `<button class="btn" onclick="evPatrol()">立即巡检</button>` : ""}
+      ${can3("event.manage") ? `<button class="btn gray" onclick="evAdd()">提交线索</button>` : ""}
+    </div>
+    <table><tr><th>编号</th><th>模式</th><th>来源</th><th>对象</th><th>标签</th><th>严重</th><th>状态</th><th>案件</th><th>时间</th><th></th></tr>
+    ${d.events.map(e => `<tr><td>${esc(e.no)}</td><td>${e.mode === "active" ? "主动" : "被动"}</td><td>${esc(d.sources[e.source] || e.source)}</td>
+      <td>${esc(e.subject_type)}:${esc(e.subject_id)}</td><td>${esc(e.labels.join(","))}</td><td>${esc(e.severity)}</td><td>${esc(e.status)}</td>
+      <td>${e.case_id || ""}</td><td>${esc(e.occurred_at)}</td><td><button class="btn ghost" onclick="evOpen(${e.id})">详情</button></td></tr>`).join("") ||
+      "<tr><td colspan=10 class=muted>暂无事件</td></tr>"}</table><div id="ev-detail"></div>`);
+}
+async function evOpen(id) {
+  const e = await api("/admin/api/events/" + id);
+  const ops = can3("event.manage") && !["merged", "closed"].includes(e.status) ? `<div class="row">
+    <button class="btn gray" onclick="evOp(${id},'link')">关联案件</button><button class="btn gray" onclick="evOp(${id},'merge')">合并到…</button>
+    <button class="btn gray" onclick="evOp(${id},'close')">关闭</button></div>` : "";
+  $("#ev-detail").innerHTML = `<h4>${esc(e.no)}</h4><div class="summary">${esc(JSON.stringify(e.evidence, null, 2))}</div>${ops}
+    <table><tr><th>时间</th><th>操作人</th><th>动作</th><th>内容</th></tr>${e.logs.map(l => `<tr><td>${esc(l.created_at)}</td><td>${esc(l.actor)}</td>
+    <td>${esc(l.action)}</td><td class="muted">${esc(l.detail)}</td></tr>`).join("")}</table>`;
+}
+async function evOp(id, op) {
+  const body = {};
+  if (op === "link") { const v = prompt("案件 ID"); if (!v) return; body.case_id = +v; }
+  if (op === "merge") { const v = prompt("并入的事件 ID"); if (!v) return; body.into = +v; }
+  if (op === "close") { const v = prompt("关闭原因"); if (!v) return; body.reason = v; }
+  await api(`/admin/api/events/${id}/${op}`, {method: "POST", body: JSON.stringify(body)});
+  await eventsView();
+}
+async function evPatrol() {
+  const r = await api("/admin/api/events/patrol", {method: "POST"});
+  alert(`巡检完成：发帖量异常 ${r.burst}，近似重复簇 ${r.cluster}，资产命中 ${r.asset_patrol}`);
+  await eventsView();
+}
+async function evAdd() {
+  const subject_id = prompt("涉及对象（用户名 / 帖子 ID / 私信 ID）"); if (!subject_id) return;
+  const description = prompt("线索描述"); if (!description) return;
+  const subject_type = /^[PC]\d+/i.test(subject_id) ? "content" : /^M\d+/i.test(subject_id) ? "message" : "user";
+  await api("/admin/api/events", {method: "POST", body: JSON.stringify({subject_type, subject_id, description})});
+  await eventsView();
+}
+
+async function releaseView(kind = "") {
+  const d = await api("/admin/api/governance/objects" + (kind ? "?kind=" + kind : ""));
+  const ch = can3("changes.read") ? (await api("/admin/api/governance/changes")).changes : null;
+  single(`<h3>版本与发布</h3>
+    <p class="muted">规则、模型、Prompt、工作流、融合与处罚矩阵等治理对象统一走：草稿 → 测试 → 待审批 → 影子 → 灰度 → 生产 → 已替换 / 归档。
+    审批和生产发布不能由创建者本人操作；生产发布与回滚需要重新输入本人口令。影子版本不参与正式处罚。</p>
+    <div class="row"><select id="gvKind" onchange="releaseView(this.value)"><option value="">全部类型</option>
+      ${Object.keys(d.kinds).map(k => `<option ${k === kind ? "selected" : ""}>${k}</option>`).join("")}</select>
+      ${can3("release.submit") ? `<button class="btn gray" onclick="gvCreate()">新建版本</button>` : ""}</div>
+    <table><tr><th>ID</th><th>类型</th><th>标识</th><th>版本</th><th>状态</th><th>灰度</th><th>创建人</th><th>更新</th><th>操作</th></tr>
+    ${d.objects.map(o => `<tr><td>${o.id}</td><td>${esc(o.kind)}</td><td>${esc(o.key)}</td><td>v${o.version}</td>
+      <td>${esc(d.states[o.status])}${o.paused ? "（已暂停）" : ""}</td><td>${o.status === "canary" ? o.canary_percent + "%" : ""}</td>
+      <td>${esc(o.created_by)}</td><td>${esc(o.updated_at)}</td>
+      <td>${(d.transitions[o.status] || []).map(t => `<button class="btn ghost" onclick="gvMove(${o.id},'${t}')">→${esc(d.states[t])}</button>`).join("")}
+        ${o.status === "production" && can3("release.pause") ? `<button class="btn ghost" onclick="gvPause('${esc(o.kind)}','${esc(o.key)}',${!o.paused})">${o.paused ? "恢复" : "暂停"}</button>` : ""}
+        ${o.status === "production" && can3("release.production") ? `<button class="btn ghost" onclick="gvRollback('${esc(o.kind)}','${esc(o.key)}')">回滚</button>` : ""}</td></tr>`).join("") ||
+      "<tr><td colspan=9 class=muted>暂无</td></tr>"}</table>
+    ${ch ? `<h4>变更审计</h4><table><tr><th>时间</th><th>操作人</th><th>对象</th><th>动作</th><th>原因</th><th>工单</th><th>审批</th><th>结果</th></tr>
+      ${ch.slice(0, 100).map(c => `<tr><td>${esc(c.at)}</td><td>${esc(c.actor)}</td><td>${esc(c.kind)}:${esc(c.key)} v${c.version ?? ""}</td>
+      <td>${esc(c.action)}</td><td>${esc(c.reason)}</td><td>${esc(c.ticket)}</td><td>${c.approval_id || ""}</td><td>${esc(c.result)}</td></tr>`).join("")}</table>` : ""}`);
+}
+async function gvCreate() {
+  const kind = prompt("对象类型（rule / rule_tree / model / prompt / workflow / fusion_matrix / penalty_matrix / kb_config / capability_config …）"); if (!kind) return;
+  const key = prompt("对象标识"); if (!key) return;
+  const spec = prompt("规格（JSON）", "{}"); if (spec === null) return;
+  const reason = prompt("变更原因") || "";
+  await api("/admin/api/governance/objects", {method: "POST", body: JSON.stringify({kind, key, spec: JSON.parse(spec), reason})});
+  await releaseView(kind);
+}
+async function gvMove(id, to) {
+  const body = {to, reason: prompt("原因 / 审批意见") || ""};
+  if (to === "canary") { const p = prompt("灰度比例（1–50）", "5"); if (!p) return; body.canary_percent = +p; }
+  if (to === "production") { body.ticket = prompt("关联工单（可空）") || ""; body.password = prompt("二次验证：请输入你本人的后台口令") || ""; }
+  await api(`/admin/api/governance/objects/${id}/transition`, {method: "POST", body: JSON.stringify(body)});
+  await releaseView($("#gvKind")?.value || "");
+}
+async function gvPause(kind, key, paused) {
+  const reason = prompt(paused ? "暂停原因" : "恢复原因"); if (reason === null) return;
+  await api("/admin/api/governance/pause", {method: "POST", body: JSON.stringify({kind, key, paused, reason})});
+  await releaseView($("#gvKind")?.value || "");
+}
+async function gvRollback(kind, key) {
+  const reason = prompt("回滚原因"); if (!reason) return;
+  const password = prompt("二次验证：请输入你本人的后台口令") || "";
+  await api("/admin/api/governance/rollback", {method: "POST", body: JSON.stringify({kind, key, reason, password})});
+  await releaseView($("#gvKind")?.value || "");
+}
+
+async function capsView() {
+  const d = await api("/admin/api/capabilities");
+  const SE = {read: "只读", llm: "模型调用（有费用）", write: "写操作", punish: "处罚（只经工作流 + 安全闸门）"};
+  single(`<h3>接口注册中心</h3>
+    <p class="muted">规则、模型、Agent 和工作流只能通过这里登记的标准接口取数和执行。处罚接口单独授权，只能由系统工作流经安全闸门调用；Agent 只能调用只读接口。后台只允许试调用只读接口。</p>
+    <table><tr><th>名称</th><th>说明</th><th>输入</th><th>输出</th><th>权限</th><th>副作用</th><th>超时</th><th>版本</th><th>近 7 天</th><th></th></tr>
+    ${d.capabilities.map(c => `<tr><td><b>${esc(c.name)}</b><br><span class="muted">${esc(c.title)}</span></td><td class="muted">${esc(c.description)}</td>
+      <td class="muted">${esc(JSON.stringify(c.inputs))}</td><td class="muted">${esc(JSON.stringify(c.outputs))}</td><td>${esc(c.perm)}</td>
+      <td>${esc(SE[c.side_effect] || c.side_effect)}</td><td>${c.timeout_s}s</td><td>${esc(c.version)}</td>
+      <td>${c.stats ? `${c.stats.n} 次 · 成功 ${c.stats.n ? Math.round(100 * c.stats.ok / c.stats.n) : "-"}% · ${Math.round(c.stats.avg_ms)}ms` : ""}${c.config && c.config.enabled === false ? "<br>已停用" : ""}</td>
+      <td>${c.side_effect === "read" ? `<button class="btn ghost" onclick="capTry('${esc(c.name)}')">试调用</button>` : ""}</td></tr>`).join("")}</table>
+    <div id="cap-out"></div>`);
+}
+async function capTry(name) {
+  const args = prompt("参数（JSON）", "{}"); if (args === null) return;
+  const r = await api(`/admin/api/capabilities/${name}/invoke`, {method: "POST", body: JSON.stringify({args: JSON.parse(args)})});
+  $("#cap-out").innerHTML = `<h4>${esc(name)}</h4><div class="summary">${esc(JSON.stringify(r, null, 2).slice(0, 4000))}</div>`;
+}
+
+async function grantsView() {
+  const d = await api("/admin/api/grants");
+  single(`<h3>临时授权</h3>
+    <p class="muted">给某位员工临时加一个权限点，最长 72 小时，到期自动失效。不能给自己授权；生产发布、授权管理、系统配置不能临时授予。授权需要二次验证。</p>
+    <div class="row"><input id="grName" placeholder="员工账号"><select id="grPerm">${d.perms.map(p => `<option>${esc(p)}</option>`).join("")}</select>
+      <input id="grHours" type="number" value="8" style="width:70px"> 小时 <input id="grReason" placeholder="原因（必填）">
+      <button class="btn" onclick="grAdd()">授权</button></div>
+    <table><tr><th>ID</th><th>员工</th><th>权限</th><th>授权人</th><th>原因</th><th>到期</th><th>状态</th><th></th></tr>
+    ${d.grants.map(g => `<tr><td>${g.id}</td><td>${esc(g.name)}</td><td>${esc(g.perm)}</td><td>${esc(g.granted_by)}</td><td>${esc(g.reason)}</td>
+      <td>${esc(g.expires_at)}</td><td>${g.revoked ? "已撤销" : "有效 / 已到期以时间为准"}</td>
+      <td>${g.revoked ? "" : `<button class="btn ghost" onclick="grRevoke(${g.id})">撤销</button>`}</td></tr>`).join("") ||
+      "<tr><td colspan=8 class=muted>暂无</td></tr>"}</table>`);
+}
+async function grAdd() {
+  const password = prompt("二次验证：请输入你本人的后台口令"); if (!password) return;
+  await api("/admin/api/grants", {method: "POST", body: JSON.stringify({name: $("#grName").value.trim(), perm: $("#grPerm").value,
+    hours: +$("#grHours").value, reason: $("#grReason").value, password})});
+  await grantsView();
+}
+async function grRevoke(id) {
+  if (!confirm("撤销这条临时授权？")) return;
+  await api(`/admin/api/grants/${id}/revoke`, {method: "POST"});
+  await grantsView();
+}
 </script>
 </body>
 </html>

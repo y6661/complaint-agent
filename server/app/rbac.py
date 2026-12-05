@@ -7,15 +7,21 @@
 - rule_manager   规则运营：规则/词库/风险资产/知识库编辑，规则沙箱，策略实验
 - model_manager  模型运营：模型注册表、向量知识库、实验
 - ops            运维：定时任务、执行恢复、急停开关、备份
-- auditor        审计员：只读，含审计日志（不能改任何东西）
+- auditor        审计员 / 观察者：只读，含审计日志（不能改任何东西）
+- governance_lead 治理负责人（V2 No.016）：审批发布、生产发布与回滚、风险事件、只读全局指标
+- qa             质检（V2 No.013）：质检抽检与纠错候选
+
+V2 产品设计的八种角色与这里的对应：超级管理员=admin，治理负责人=governance_lead，策略运营=rule_manager，
+算法工程师=model_manager，审核员=reviewer（labeler 是只做初标的审核员子角色），质检人员=qa，运维人员=ops，观察者=auditor。
+职责分离：创建者不能审批自己的发布（lifecycle 强制），临时授权见 staff_access.grant。
 
 STAFF_TOKENS 写法不变：名字:角色:口令（口令至少 12 位）。旧的 admin / reviewer 角色含义不变。
 """
 from __future__ import annotations
 
-ROLES = ("admin", "reviewer", "labeler", "rule_manager", "model_manager", "ops", "auditor")
-ROLE_CN = {"admin": "管理员", "reviewer": "审核员", "labeler": "标注员", "rule_manager": "规则运营", "model_manager": "模型运营",
-           "ops": "运维", "auditor": "审计员"}
+ROLES = ("admin", "reviewer", "labeler", "rule_manager", "model_manager", "ops", "auditor", "governance_lead", "qa")
+ROLE_CN = {"admin": "超级管理员", "reviewer": "审核员", "labeler": "标注员", "rule_manager": "策略运营", "model_manager": "算法工程师",
+           "ops": "运维", "auditor": "观察者 / 审计员", "governance_lead": "治理负责人", "qa": "质检人员"}
 
 PERMS = {
     "view": set(ROLES),
@@ -58,6 +64,19 @@ PERMS = {
     "dataset.manage": {"admin", "model_manager"},
     "eval.read": {"admin", "model_manager", "auditor"},
     "eval.run": {"admin", "model_manager"},
+    # V2 Batch 3：统一版本生命周期、风险事件、接口注册
+    "release.read": {"admin", "governance_lead", "rule_manager", "model_manager", "auditor", "ops"},
+    "release.submit": {"admin", "rule_manager", "model_manager", "governance_lead"},
+    "release.approve": {"admin", "governance_lead"},
+    "release.production": {"admin", "governance_lead"},
+    "release.pause": {"admin", "governance_lead", "ops"},
+    "event.read": {"admin", "governance_lead", "reviewer", "rule_manager", "auditor"},
+    "event.manage": {"admin", "governance_lead", "reviewer", "rule_manager"},
+    "event.patrol": {"admin", "governance_lead", "ops"},
+    "capability.read": {"admin", "governance_lead", "rule_manager", "model_manager", "auditor"},
+    "capability.manage": {"admin", "rule_manager", "model_manager"},
+    "grant.manage": {"admin"},
+    "changes.read": {"admin", "governance_lead", "auditor"},
 }
 
 

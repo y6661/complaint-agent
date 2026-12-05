@@ -318,7 +318,8 @@ check(fu["auto_judgment_rate"] == 0.2 and fu["closure"]["dedupe_close"] == 1 and
 check(fu["closure"]["open"] == 1 and fu["hidden_open"] == 1 and sum(fu["first_route"].values()) == 5, "待补证不算结案；每案只计一次")
 
 print("—— V0.9 角色权限 ——")
-check(set(rbac.ROLES) == {"admin", "reviewer", "labeler", "rule_manager", "model_manager", "ops", "auditor"}, "7 种角色")
+check(set(rbac.ROLES) == {"admin", "reviewer", "labeler", "rule_manager", "model_manager", "ops", "auditor",
+                          "governance_lead", "qa"}, "V2 No.016：8 类设计角色 + 标注员")
 me = c.get("/admin/api/me", headers=AUD).json()
 check(me["role"] == "auditor" and "audit.view" in me["perms"] and "case.review" not in me["perms"], "审计员只读")
 pend = db.one("SELECT id FROM cases WHERE status='pending_review' AND kind='report' LIMIT 1")
