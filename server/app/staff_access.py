@@ -121,3 +121,55 @@ def assigned_filter(staff: dict, kind: str, id_column: str) -> tuple[str, tuple]
     if staff["role"] == "admin":
         return "1=1", ()
     return f"{id_column} IN (SELECT object_id FROM staff_assignments WHERE kind=? AND name=?)", (kind, staff["name"])
+
+
+# ---------------- V2 No.016：临时授权与二次验证 ----------------
+with db._lock:
+    db._db.executescript("""
+        CREATE TABLE IF NOT EXISTS staff_grants (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, perm TEXT NOT NULL,
+            granted_by TEXT NOT NULL, reason TEXT DEFAULT '', created_at TEXT, expires_at TEXT NOT NULL, revoked INTEGER DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_staff_grants ON staff_grants(name, perm);
+    """)
+
+MAX_GRANT_HOURS = 72
+
+
+def grant(name: str, perm: str, granted_by: dict, hours: int, reason: str) -> dict:
+    """管理员给某个员工临时加一个权限点（最多 72 小时）。不能给自己授权；不能临时授予生产发布和授权管理本身。"""
+    import datetime as dt
+    if name == granted_by["name"]:
+        raise ValueError("不能给自己临时授权")
+    if name not in staff_table():
+        raise ValueError("没有这个员工账号")
+    if perm not in rbac.PERMS or perm in ("grant.manage", "system.config", "release.production"):
+        raise ValueError("这个权限点不能临时授予")
+    if not reason.strip():
+        raise ValueError("临时授权必须写明原因")
+    hours = max(1, min(int(hours), MAX_GRANT_HOURS))
+    exp = (dt.datetime.now() + dt.timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+    gid = db.x("INSERT INTO staff_grants(name,perm,granted_by,reason,created_at,expires_at) VALUES(?,?,?,?,?,?)",
+               (name, perm, granted_by["name"], reason[:300], db.now(), exp))
+    return db.one("SELECT * FROM staff_grants WHERE id=?", (gid,))
+
+
+def revoke_grant(gid: int):
+    db.x("UPDATE staff_grants SET revoked=1 WHERE id=?", (gid,))
+
+
+def has_grant(name: str, perm: str) -> bool:
+    return bool(db.one("SELECT 1 FROM staff_grants WHERE name=? AND perm=? AND revoked=0 AND expires_at>?",
+                       (name, perm, db.now())))
+
+
+def grants(active_only: bool = True) -> list[dict]:
+    sql = "SELECT * FROM staff_grants" + (" WHERE revoked=0 AND expires_at>?" if active_only else "") + " ORDER BY id DESC LIMIT 200"
+    return db.q(sql, (db.now(),) if active_only else ())
+
+
+def step_up(staff: dict, password: str):
+    """二次验证：高危操作（生产发布、回滚、全局急停、临时授权）要求重新输入本人口令。"""
+    found = staff_by_password(password or "")
+    if not found or found["name"] != staff["name"]:
+        raise HTTPException(403, "需要二次验证：请重新输入你本人的后台口令")

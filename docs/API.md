@@ -74,6 +74,28 @@
 | POST | `/ops/backup` | ops.run，SQLite 在线备份 |
 | GET | `/dashboard` `/roles` | 统一漏斗、角色权限表 |
 
-## V2 Batch 2：样本、数据集、评测（分支 feat/v2-batch2）
+## V2 Batch 2：样本、数据集、评测
 
 `/admin/api/data/*`、`/admin/api/datasets*`、`/admin/api/evaluations*` 的完整清单、方法和权限见 [BATCH2_DATA.md](BATCH2_DATA.md) 第 9 节。
+
+## V2 Batch 3：治理底座
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/admin/api/governance/objects?kind=&status=` | release.read | 治理对象版本列表、状态、可流转目标 |
+| GET | `/admin/api/governance/objects/{oid}` | release.read | 详情、审批记录、历史版本、检查预览 |
+| POST | `/admin/api/governance/objects` | release.submit + 对象类型权限 | 新建版本（草稿） |
+| PUT | `/admin/api/governance/objects/{oid}` | release.submit + 对象类型权限 | 修改草稿 |
+| POST | `/admin/api/governance/objects/{oid}/transition` | 普通流转 release.submit；审批 release.approve；生产 release.production + 二次验证 | 状态流转（`to`、`reason`、`ticket`、`canary_percent`、`password`） |
+| POST | `/admin/api/governance/rollback` | release.production + 二次验证 | 回滚到上一个稳定版本 |
+| POST | `/admin/api/governance/pause` | release.pause | 暂停 / 恢复单个生产对象 |
+| GET | `/admin/api/governance/changes?kind=&key=` | changes.read | 变更审计 |
+| GET / POST | `/admin/api/grants` | grant.manage（POST 需二次验证） | 临时授权列表 / 新增 |
+| POST | `/admin/api/grants/{gid}/revoke` | grant.manage | 撤销临时授权 |
+| GET | `/admin/api/events?mode=&source=&status=&subject=&q=` | event.read | 风险事件检索（先同步举报 / 申诉） |
+| GET | `/admin/api/events/{eid}` | event.read | 事件详情与处理记录 |
+| POST | `/admin/api/events` | event.manage | 人工提交线索 |
+| POST | `/admin/api/events/{eid}/link`、`/merge`、`/close` | event.manage | 关联案件 / 合并 / 关闭（需原因） |
+| POST | `/admin/api/events/patrol` | event.patrol | 主动巡检（只生成事件） |
+| GET | `/admin/api/capabilities` | capability.read | 接口注册中心清单与调用统计 |
+| POST | `/admin/api/capabilities/{name}/invoke` | capability.read + 该能力权限 | 试调用，只允许只读能力 |

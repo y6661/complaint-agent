@@ -571,7 +571,7 @@ def _set_status(name: str, version: str, status: str, actor: str, note: str):
         raise ValueError("没有这个模型版本")
     if status == "active" and v.get("synthetic_only"):
         raise ValueError("只用合成数据训练的模型不能上线（只能影子运行）")
-    if status == "active" and config.APP_ENV == "production" and not _eligible(MODEL_DIR / name / version, v):
+    if status == "active" and config.strict() and not _eligible(MODEL_DIR / name / version, v):
         raise ValueError("生效版本需要批准的真实时间外评测与制品清单")
     if status == "active":
         for x in m["versions"]:

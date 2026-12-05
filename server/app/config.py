@@ -26,8 +26,21 @@ LLM_THINKING = env("LLM_THINKING", "disabled")
 
 # 服务
 APP_ENV = env("APP_ENV", "production")
-if APP_ENV not in {"development", "production"}:
-    raise RuntimeError("APP_ENV 必须为 development 或 production")
+# V2 No.016 环境隔离：development 开发 | test 测试 | staging 预发布 | production 生产。
+# staging 与 production 采用同样严格的安全校验；只有 production 允许调用真实论坛的处罚写接口（REAL_EXECUTION）。
+# 各环境的数据库（DATA_DIR）、API 凭据和配置必须分开部署，不得共用。
+if APP_ENV not in {"development", "test", "staging", "production"}:
+    raise RuntimeError("APP_ENV 必须为 development / test / staging / production")
+
+
+def strict() -> bool:
+    """staging / production 都按生产口径做安全校验（读当前 APP_ENV，便于测试切换）。"""
+    return APP_ENV in {"staging", "production"}
+
+
+def real_execution() -> bool:
+    """只有 production 能执行真实处置；dev / test / staging 一律不执行真实处罚。"""
+    return APP_ENV == "production"
 HOST = env("HOST", "127.0.0.1")
 PORT = int(env("PORT", "8790"))
 ADMIN_TOKEN = env("ADMIN_TOKEN")  # 管理员口令（admin 角色），必填
@@ -45,9 +58,9 @@ if "*" in CORS_ORIGINS:
 
 
 def validate_http_config():
-    if bool(WX_APPID) != bool(WX_SECRET) or (APP_ENV == "production" and not WX_APPID):
+    if bool(WX_APPID) != bool(WX_SECRET) or (strict() and not WX_APPID):
         raise RuntimeError("必须同时配置 WX_APPID 和 WX_SECRET，设备登录仅限显式开发环境")
-    if APP_ENV == "production" and (not ADMIN_TOKEN or len(ADMIN_TOKEN) < 16):
+    if strict() and (not ADMIN_TOKEN or len(ADMIN_TOKEN) < 16):
         raise RuntimeError("生产管理口令至少需要 16 个字符")
 
 # 社区信息（演示用，可改成你自己的论坛）

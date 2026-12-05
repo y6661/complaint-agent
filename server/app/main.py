@@ -87,7 +87,7 @@ def staff_login(body: StaffLogin, request: Request, response: Response):
         raise HTTPException(401, "管理口令不对")
     token = staff_access.open_session(staff, peer, SECRET, request.cookies.get(staff_access.COOKIE, ""))
     response.set_cookie(staff_access.COOKIE, token, max_age=staff_access.STAFF_TTL, httponly=True,
-                        secure=config.APP_ENV == "production", samesite="strict", path="/admin")
+                        secure=config.strict(), samesite="strict", path="/admin")
     response.headers["Cache-Control"] = "no-store"
     rules.audit(0, actor(staff), "后台登录", {})
     return {"ok": True}
@@ -97,7 +97,7 @@ def staff_login(body: StaffLogin, request: Request, response: Response):
 def staff_logout(request: Request, response: Response):
     staff_access.same_origin(request)
     staff_access.close_session(request.cookies.get(staff_access.COOKIE, ""))
-    response.delete_cookie(staff_access.COOKIE, path="/admin", secure=config.APP_ENV == "production",
+    response.delete_cookie(staff_access.COOKIE, path="/admin", secure=config.strict(),
                            httponly=True, samesite="strict")
     return {"ok": True}
 
@@ -105,7 +105,7 @@ def staff_logout(request: Request, response: Response):
 def perm(p: str):
     """按权限点授权（V0.9）。"""
     def dep(staff: dict = Depends(admin_only)) -> dict:
-        if not rbac.can(staff["role"], p):
+        if not rbac.can(staff["role"], p) and not staff_access.has_grant(staff["name"], p):
             raise HTTPException(403, f"当前角色（{rbac.ROLE_CN.get(staff['role'], staff['role'])}）没有权限：{p}")
         return staff
     return dep
@@ -124,7 +124,7 @@ def actor(staff: dict) -> str:
 @app.get("/admin/api/me")
 def me(staff: dict = Depends(admin_only)):
     return {**staff, "role_cn": rbac.ROLE_CN.get(staff["role"], staff["role"]),
-            "perms": sorted(p for p in rbac.PERMS if rbac.can(staff["role"], p)),
+            "perms": sorted(p for p in rbac.PERMS if rbac.can(staff["role"], p) or staff_access.has_grant(staff["name"], p)),
             "ticket_meta": {"categories": agent.CATEGORIES, "status": agent.STATUS_CN}}
 
 
@@ -622,7 +622,7 @@ def put_rules(cfg: dict, staff: dict = Depends(require_admin)):
         protected = ("mode", "auto_punish_authorized", "auto_enabled_scenes", "fusion",
                      "heavy_penalties", "light_penalties", "high_risk_scenarios", "auto_daily_cap_per_user",
                      "injection_force_human")
-        if config.APP_ENV == "production" and any(cfg.get(key) != old.get(key) for key in protected):
+        if config.strict() and any(cfg.get(key) != old.get(key) for key in protected):
             raise HTTPException(403, "生效决策设置需要独立的部署授权")
         try:
             sandbox.new_rules_must_shadow(old.get("registry", []), cfg.get("registry", []))
@@ -810,3 +810,8 @@ app.include_router(_v1_router)
 from .admin_v2 import router as _v2_router  # noqa: E402
 
 app.include_router(_v2_router)
+
+# ================= V2 Batch 3：生命周期 / 风险事件 / 接口注册 =================
+from .admin_v3 import router as _v3_router  # noqa: E402
+
+app.include_router(_v3_router)
