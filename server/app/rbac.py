@@ -31,7 +31,7 @@ PERMS = {
     "label.read": {"admin", "labeler", "reviewer", "model_manager"},
     "label.evidence": {"admin", "labeler", "reviewer"},
     "label.quality": {"admin", "reviewer", "model_manager"},
-    "assets.read": {"admin", "reviewer", "rule_manager"},
+    "assets.read": {"admin", "reviewer", "rule_manager", "governance_lead"},
     "kb.read": {"admin", "rule_manager", "model_manager"},
     "policy.read": {"admin", "reviewer", "rule_manager", "model_manager"},
     "case.review": {"admin", "reviewer"},
@@ -43,7 +43,8 @@ PERMS = {
     "features.read": {"admin", "rule_manager", "model_manager", "auditor"},
     "rules.sandbox": {"admin", "rule_manager", "reviewer"},
     "assets.edit": {"admin", "rule_manager"},
-    "assets.review": {"admin", "rule_manager", "reviewer"},
+    "assets.review": {"admin", "rule_manager", "reviewer", "governance_lead"},
+    "assets.activate": {"admin", "governance_lead"},   # V2 No.006 分级生效：黑名单资产生效
     "kb.edit": {"admin", "rule_manager", "model_manager"},
     "model.manage": {"admin", "model_manager"},
     "model.read": {"admin", "model_manager", "auditor"},

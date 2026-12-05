@@ -109,7 +109,12 @@ PREFIXES = [n[:-1] for n in REGISTRY if n.endswith("*")]
 
 
 def known(name: str) -> bool:
-    return name in REGISTRY or any(name.startswith(p) for p in PREFIXES)
+    if name in REGISTRY or any(name.startswith(p) for p in PREFIXES):
+        return True
+    if name.startswith("d_"):  # V2 No.004：后台配置的衍生特征（derived.py，走统一生命周期）
+        from . import derived
+        return derived.known(name)
+    return False
 
 
 def unknown(names) -> list[str]:
@@ -117,4 +122,5 @@ def unknown(names) -> list[str]:
 
 
 def listing() -> list[dict]:
-    return [dict(v) for v in REGISTRY.values()]
+    from . import derived
+    return [dict(v) for v in REGISTRY.values()] + derived.listing()

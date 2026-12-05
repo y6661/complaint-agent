@@ -35,7 +35,9 @@ TRANSITIONS = {
     "deprecated": {"production", "archived"},
     "archived": set(),
 }
-APPROVAL = {("review", "shadow"): "release.approve", ("canary", "production"): "release.production",
+# 审批点：进入影子前审核（No.016 Review）、影子转灰度前审批（No.005 Shadow→Approval→Canary）、上生产需生产发布权
+APPROVAL = {("review", "shadow"): "release.approve", ("shadow", "canary"): "release.approve",
+            ("canary", "production"): "release.production",
             ("deprecated", "production"): "release.production"}
 STATE_CN = {"draft": "草稿", "testing": "测试中", "review": "待审批", "shadow": "影子运行", "canary": "灰度",
             "production": "生产", "deprecated": "已替换", "archived": "已归档"}
@@ -70,9 +72,9 @@ with db._lock:
     db._db.executescript(SCHEMA)
     db._db.commit()
 
-# kind → [检查函数(obj) -> 错误列表]；在 testing→review 与 →production 时运行
+# kind → [检查函数(obj) -> 错误列表]；进入 review、canary、production 前运行（obj["_to"] 是目标状态）
 CHECKS: dict[str, list] = {}
-# kind → 规格校验函数(spec) -> None（不合法抛 ValueError）；创建和修改草稿时运行
+# kind → 规格校验函数(spec, key) -> None（不合法抛 ValueError）；创建和修改草稿时运行
 VALIDATORS: dict = {}
 
 
@@ -139,7 +141,7 @@ def create(kind: str, key: str, spec: dict, actor: str, reason: str = "", depend
     if not isinstance(spec, dict):
         raise ValueError("规格必须是 JSON 对象")
     if kind in VALIDATORS:
-        VALIDATORS[kind](spec)
+        VALIDATORS[kind](spec, key)
     deps = {}
     for dk, dkey in depends_on or []:
         p = active(dk, dkey)
@@ -161,7 +163,7 @@ def update_draft(oid: int, spec: dict, actor: str, reason: str = "") -> dict:
     if o["status"] != "draft":
         raise ValueError("只有草稿可以修改；其他状态请新建版本")
     if o["kind"] in VALIDATORS:
-        VALIDATORS[o["kind"]](spec)
+        VALIDATORS[o["kind"]](spec, o["key"])
     with db.transaction():
         db.x("UPDATE gov_objects SET spec=?, spec_sha256=?, updated_at=? WHERE id=? AND status='draft'",
              (json.dumps(spec, ensure_ascii=False), _sha(spec), db.now(), oid))
@@ -173,7 +175,7 @@ def run_checks(o: dict) -> list[str]:
     errs = []
     if o["kind"] in VALIDATORS:
         try:
-            VALIDATORS[o["kind"]](o["spec"])
+            VALIDATORS[o["kind"]](o["spec"], o["key"])
         except ValueError as e:
             errs.append(str(e))
     for fn in CHECKS.get(o["kind"], []):
@@ -196,8 +198,8 @@ def transition(oid: int, to: str, actor: str, can=lambda perm: False, reason: st
             raise PermissionError(f"需要权限 {need}")
         if actor == o["created_by"]:
             raise PermissionError("职责分离：创建者不能审批或发布自己创建的版本")
-    if to in ("review", "production"):
-        errs = run_checks(o)
+    if to in ("review", "canary", "production"):
+        errs = run_checks(dict(o, _to=to))
         if errs:
             log(actor, o["kind"], o["key"], o["version"], f"{frm}->{to}", {"status": frm}, {"errors": errs}, reason, ticket,
                 result="rejected")
@@ -220,9 +222,11 @@ def transition(oid: int, to: str, actor: str, can=lambda perm: False, reason: st
                 db.x("UPDATE gov_objects SET status='deprecated', paused=0, updated_at=? WHERE id=?", (db.now(), r["id"]))
                 log(actor, o["kind"], o["key"], r["version"], "production->deprecated", {"status": "production"},
                     {"status": "deprecated", "replaced_by": o["version"]}, reason, ticket, approval_id)
+        fresh = (get(oid) or o)["checks"]  # 检查函数可能把回放 / 冲突结果写进了 checks，保留它们
         db.x("UPDATE gov_objects SET status=?, canary_percent=?, paused=0, checks=?, updated_at=? WHERE id=?",
-             (to, canary_percent if to == "canary" else 0, json.dumps({"at": db.now(), "ok": True}) if to in ("review", "production")
-              else json.dumps(o["checks"]), db.now(), oid))
+             (to, canary_percent if to == "canary" else 0,
+              json.dumps({**fresh, "at": db.now(), "ok": True}, ensure_ascii=False) if to in ("review", "canary", "production")
+              else json.dumps(fresh, ensure_ascii=False), db.now(), oid))
         log(actor, o["kind"], o["key"], o["version"], f"{frm}->{to}", {"status": frm},
             {"status": to, "canary_percent": canary_percent if to == "canary" else 0}, reason, ticket, approval_id)
     return get(oid)

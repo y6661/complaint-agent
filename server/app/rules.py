@@ -26,7 +26,7 @@ from . import assets
 from . import community as cm
 from . import config, db
 from . import features as feats
-from . import ruleset
+from . import derived, rule_publish, ruleset, triage
 
 log = logging.getLogger("rules")
 
@@ -342,7 +342,8 @@ def rules_version(cfg: dict) -> str:
     """规则集版本：配置版本 + 违规规则定义（含处罚矩阵）+ 注册表规则内容。历史「不违规」结论只在规则集版本一致时复用。
     只切换执行模式（影子/生效）不算规则变更；改条件、改动作、改处罚矩阵都算。"""
     body = json.dumps(cfg.get("rules", {}), ensure_ascii=False, sort_keys=True)
-    h = hashlib.sha1((body + ruleset.registry_hash(cfg.get("registry", []), with_mode=False)).encode()).hexdigest()[:10]
+    h = hashlib.sha1((body + ruleset.registry_hash(cfg.get("registry", []), with_mode=False) + rule_publish.version_tag())
+                     .encode()).hexdigest()[:10]
     return f"{cfg.get('version', 1)}-{h}"
 
 
@@ -395,7 +396,8 @@ def prescreen(case: dict) -> dict:
              |"needs_evidence"|"customer_service"|"reject", ...}"""
     cfg = load_cfg()
     cid = case["id"]
-    reg = cfg.get("registry", [])
+    # V2 No.005：内置规则表 + 生命周期里的规则版本（生产 / 灰度按案件号分流 / 影子）
+    reg = rule_publish.effective_registry(cfg.get("registry", []), case.get("no") or str(cid))
     res: dict = {"checks": [], "stages": {}, "flags": []}
     risk: dict = {"matched_rules": [], "evidence_ids": [], "protection_action": None}
 
@@ -426,6 +428,11 @@ def prescreen(case: dict) -> dict:
     if f["reason_empty"] and not case["scenario"]:
         f["scenario"] = _guess_scenario_from_text(cfg, "\n".join(texts))
         f["high_risk"] = f["scenario"] in cfg.get("high_risk_scenarios", [])
+    derived_vals = derived.apply(f)  # V2 No.004：衍生特征（只是值，不产生动作）
+    if derived_vals:
+        res["derived"] = derived_vals
+    # V2 No.002：多标签初筛 + 调度建议（只有建议权，不改变下面的去向）
+    res["triage"] = triage.assess(case, f, cfg, hits)
     update_case(cid, content_hash=f["content_hash"], content_version=f["content_version"])
     if f.get("asset_hits"):
         assets.record_hits(cid, f["asset_hits"])
@@ -1118,6 +1125,7 @@ def _resolve_appeal(appeal_id: int, actor: str, accept: bool, reason: str):
     orig = get_case(ap["parent_case"])
     if accept:
         revoke(orig["id"], actor, f"申诉成立：{reason}")
+        assets.appeal_feedback(orig["id"], actor)  # V2 No.006：申诉反馈到风险资产
         update_case(appeal_id, status="revoked", decided_by=actor, route_reason=reason)
         _notify_reporter(ap, f"你的申诉（{ap['no']}）已通过，原处罚已撤销。", "resolved", f"申诉成立：{reason}")
     else:

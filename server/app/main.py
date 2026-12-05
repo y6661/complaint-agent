@@ -815,3 +815,8 @@ app.include_router(_v2_router)
 from .admin_v3 import router as _v3_router  # noqa: E402
 
 app.include_router(_v3_router)
+
+# ================= V2 Batch 4：规则编排 / 衍生特征 / 初筛调度 =================
+from .admin_v4 import router as _v4_router  # noqa: E402
+
+app.include_router(_v4_router)

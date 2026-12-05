@@ -99,3 +99,16 @@
 | POST | `/admin/api/events/patrol` | event.patrol | 主动巡检（只生成事件） |
 | GET | `/admin/api/capabilities` | capability.read | 接口注册中心清单与调用统计 |
 | POST | `/admin/api/capabilities/{name}/invoke` | capability.read + 该能力权限 | 试调用，只允许只读能力 |
+
+## V2 Batch 4：规则编排、衍生特征、资产生命周期
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/admin/api/rules/palette` | rules.read | 编辑器选项：特征（含衍生特征）、算子、动作、阶段、衍生算子、初筛配置 |
+| POST | `/admin/api/rules/preview` | rules.sandbox | 规则试跑：校验、冲突、历史回放（不写库） |
+| POST | `/admin/api/derived/preview` | rules.sandbox | 衍生特征试算（不写库） |
+| POST | `/admin/api/assets/{aid}/verify` | assets.edit | 重新跑资产自动校验 |
+| POST | `/admin/api/assets/{aid}/disable` | assets.review | 停用资产（需原因） |
+| POST | `/admin/api/assets/{aid}/enable` | assets.edit | 重新启用（转候选，需他人审核） |
+
+规则、衍生特征、初筛配置的创建、流转、审批、发布都用 `/admin/api/governance/*`（kind = `rule` / `derived_feature` / `triage`）。`POST /admin/api/assets/{aid}/review` 对黑名单资产生效额外要求 `assets.activate`。

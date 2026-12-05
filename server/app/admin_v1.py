@@ -112,8 +112,36 @@ def asset_review(aid: int, body: ReviewIn, staff: dict = Depends(perm("assets.re
     a = assets.get(aid)
     if a and a["created_by"] == actor(staff) and a["source"] in ("manual", "import"):
         raise HTTPException(400, "不能审核自己提交的资产（需要另一人复核）")
-    a = _400(assets.review, aid, body.approve, actor(staff), body.note)
+    can = lambda p: rbac.can(staff["role"], p) or staff_access.has_grant(staff["name"], p)
+    try:
+        a = _400(assets.review, aid, body.approve, actor(staff), body.note, can)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
     _audit(staff, "审核风险资产", {"id": aid, "approve": body.approve})
+    return a
+
+
+class AssetReasonIn(BaseModel):
+    reason: str = ""
+
+
+@router.post("/assets/{aid}/verify")
+def asset_verify(aid: int, staff: dict = Depends(perm("assets.edit"))):
+    """V2 No.006：重新跑自动校验（不改状态）。"""
+    return _400(assets.verify, aid)
+
+
+@router.post("/assets/{aid}/disable")
+def asset_disable(aid: int, body: AssetReasonIn, staff: dict = Depends(perm("assets.review"))):
+    a = _400(assets.disable, aid, actor(staff), body.reason)
+    _audit(staff, "停用风险资产", {"id": aid, "reason": body.reason})
+    return a
+
+
+@router.post("/assets/{aid}/enable")
+def asset_enable(aid: int, body: AssetReasonIn, staff: dict = Depends(perm("assets.edit"))):
+    a = _400(assets.enable, aid, actor(staff), body.reason)
+    _audit(staff, "重新启用风险资产（转候选）", {"id": aid})
     return a
 
 

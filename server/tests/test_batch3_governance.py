@@ -45,7 +45,9 @@ class Governance(unittest.TestCase):
         lifecycle.transition(o["id"], "testing", creator, can_of("rule_manager"))
         lifecycle.transition(o["id"], "review", creator, can_of("rule_manager"))
         lifecycle.transition(o["id"], "shadow", approver, can_of("governance_lead"), "审批通过")
-        lifecycle.transition(o["id"], "canary", creator, can_of("rule_manager"), canary_percent=10)
+        with self.assertRaises(PermissionError):  # No.005：影子转灰度需要审批，且不能是创建者
+            lifecycle.transition(o["id"], "canary", creator, can_of("rule_manager"), canary_percent=10)
+        lifecycle.transition(o["id"], "canary", approver, can_of("governance_lead"), "影子结果可接受", canary_percent=10)
         return lifecycle.transition(o["id"], "production", approver, can_of("governance_lead"), "发布", "T-1")
 
     def test_lifecycle_path_and_illegal_jumps(self):
@@ -83,7 +85,7 @@ class Governance(unittest.TestCase):
             for to in ("testing", "review"):
                 lifecycle.transition(o["id"], to, "staff:rule_manager")
             lifecycle.transition(o["id"], "shadow", "admin", can_of("admin"))
-            lifecycle.transition(o["id"], "canary", "staff:rule_manager", canary_percent=80)
+            lifecycle.transition(o["id"], "canary", "admin", can_of("admin"), canary_percent=80)
         lifecycle.transition(o["id"], "archived", "staff:rule_manager")
         v2 = self.walk_to_production("experiment", "lc-roll", {"v": 2})
         self.assertEqual(lifecycle.active("experiment", "lc-roll")["id"], v2["id"])
@@ -155,7 +157,9 @@ class Governance(unittest.TestCase):
         self.assertEqual(c.post("/admin/api/governance/objects", json=spec, headers=headers("reviewer")).status_code, 403)
         self.assertEqual(c.post("/admin/api/governance/objects", json={**spec, "kind": "penalty_matrix"},
                                 headers=headers("rule_manager")).status_code, 403)
-        o = c.post("/admin/api/governance/objects", json={**spec, "kind": "rule"}, headers=headers("rule_manager")).json()
+        rule = {"rule_name": "接口测试规则", "rule_type": "risk", "risk_category": "spam", "priority": 50,
+                "conditions": {"f": "marketing", "op": "truthy"}, "action": {"type": "flag", "label": "接口测试"}}
+        o = c.post("/admin/api/governance/objects", json={**spec, "kind": "rule", "spec": rule}, headers=headers("rule_manager")).json()
         oid = o["id"]
         tr = lambda role, to, **kw: c.post(f"/admin/api/governance/objects/{oid}/transition", json={"to": to, **kw},
                                            headers=headers(role))
@@ -164,7 +168,8 @@ class Governance(unittest.TestCase):
         self.assertEqual(tr("rule_manager", "review").status_code, 200)
         self.assertEqual(tr("rule_manager", "shadow").status_code, 403)       # 无审批权 + 创建者
         self.assertEqual(tr("governance_lead", "shadow").status_code, 200)
-        self.assertEqual(tr("rule_manager2", "canary", canary_percent=5).status_code, 200)
+        self.assertEqual(tr("rule_manager2", "canary", canary_percent=5).status_code, 403)  # 无审批权
+        self.assertEqual(tr("governance_lead", "canary", canary_percent=5).status_code, 200)
         self.assertEqual(tr("governance_lead", "production").status_code, 403)  # 缺二次验证
         self.assertEqual(tr("governance_lead", "production", password="test-password-governance_lead").status_code, 200)
         self.assertEqual(c.get(f"/admin/api/governance/objects/{oid}", headers=headers("auditor")).json()["status"], "production")
@@ -219,7 +224,7 @@ class Governance(unittest.TestCase):
         for to in ("testing", "review"):
             lifecycle.transition(o["id"], to, "staff:model_manager")
         lifecycle.transition(o["id"], "shadow", "admin", can_of("admin"))
-        lifecycle.transition(o["id"], "canary", "staff:model_manager", canary_percent=1)
+        lifecycle.transition(o["id"], "canary", "admin", can_of("admin"), canary_percent=1)
         lifecycle.transition(o["id"], "production", "admin", can_of("admin"))
         r = capabilities.invoke("test.slow", {}, {"caller": "t", "system": True})
         self.assertTrue(r["fallback"])
@@ -228,7 +233,7 @@ class Governance(unittest.TestCase):
         for to in ("testing", "review"):
             lifecycle.transition(d["id"], to, "staff:model_manager")
         lifecycle.transition(d["id"], "shadow", "admin", can_of("admin"))
-        lifecycle.transition(d["id"], "canary", "staff:model_manager", canary_percent=1)
+        lifecycle.transition(d["id"], "canary", "admin", can_of("admin"), canary_percent=1)
         lifecycle.transition(d["id"], "production", "admin", can_of("admin"))
         with self.assertRaises(capabilities.CapabilityError) as e:
             capabilities.invoke("test.slow", {}, {"caller": "t", "system": True})

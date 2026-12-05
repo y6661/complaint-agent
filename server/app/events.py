@@ -166,7 +166,7 @@ def patrol(actor: str = "system:patrol", hours: int = 24) -> dict:
             out["cluster"] += 1
     since = (dt.datetime.now() - dt.timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
     for p in db.q("SELECT id, author, content, created_at FROM c_posts WHERE created_at>=? AND hidden=0 LIMIT 5000", (since,)):
-        hits = [h for h in assets.match(p["content"] or "", account=p["author"]) if h["list"] == "black"]
+        hits = [h for h in assets.match(p["content"] or "", account=p["author"]) if h["list"] == "block"]
         if hits:
             if add("active", "asset_patrol", "content", p["id"], {"author": p["author"], "hits": hits[:5]}, actor,
                    labels=sorted({h["category"] for h in hits if h.get("category")}), occurred_at=p["created_at"],

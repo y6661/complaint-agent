@@ -149,7 +149,7 @@ def stats(name: str, days: int = 7) -> dict:
             "p95_ms": ms[min(len(ms) - 1, int(len(ms) * 0.95))] if ms else None}
 
 
-def _validate_config(spec: dict):
+def _validate_config(spec: dict, key: str = ""):
     if set(spec) - {"enabled", "timeout_s", "on_error", "fallback_value", "note"}:
         raise ValueError("接口配置只支持 enabled / timeout_s / on_error / fallback_value / note")
     if "timeout_s" in spec and not (isinstance(spec["timeout_s"], (int, float)) and 0.1 <= spec["timeout_s"] <= 120):
