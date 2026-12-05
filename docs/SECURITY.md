@@ -2,6 +2,8 @@
 
 ## 鉴权与权限
 
+V2.0 Batch 1 当前行为以 [Batch 1 安全说明](BATCH1_SECURITY.md) 为准。下文保留 V1.1 交接基线。
+
 - 后台口令：`ADMIN_TOKEN`（管理员）+ `STAFF_TOKENS`（`名字:角色:口令`，逗号分隔）。口令只放 `server/.env`，该文件在 `.gitignore` 里。
 - 7 种角色：admin、reviewer（审核员）、labeler（标注员）、rule_manager（规则管理）、model_manager（模型管理）、ops（运维）、auditor（审计）。权限表见 `app/rbac.py`，也可用 `GET /admin/api/roles` 查看。
 - 关键约束：

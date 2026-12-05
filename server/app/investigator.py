@@ -172,7 +172,7 @@ def _tool(name: str, a: dict, scope: Scope) -> str:
         root = cm.get_content(t.get("parent_id") or "") or t
         rows = db.q("SELECT id, author, content, created_at, hidden FROM c_posts WHERE id=? OR parent_id=? ORDER BY created_at, id",
                     (root["id"], root["id"]))
-        return _wrap([r for r in rows if r["id"] in (root["id"], t["id"]) or r["created_at"] >= scope.since])
+        return _wrap([r for r in rows if scope.content_ok(cm.get_content(r["id"]))][:50])
     if name == "get_edit_history":
         c = cm.get_content(str(a.get("id", "")))
         return _wrap(cm.edit_history(c["id"]) or "没有编辑记录") if scope.content_ok(c) else DENIED
@@ -202,7 +202,8 @@ def _tool(name: str, a: dict, scope: Scope) -> str:
             return DENIED
         # 只返回判断搬运需要的字段，不带全文
         sims = [{"id": x["id"], "author": x["author"], "created_at": x["created_at"], "similarity": x["similarity"],
-                 "excerpt": x["content"][:60]} for x in cm.similar_contents(c["id"])]
+                 "excerpt": x["content"][:60]} for x in cm.similar_contents(c["id"])
+                if scope.content_ok(cm.get_content(x["id"]))]
         return _wrap(sims or "没有找到相似内容")
     if name == "search_rules":
         return "\n".join(f"【{c.title}】{c.text}" for _, c in INDEX.search(str(a.get("query", "")), 3))

@@ -21,6 +21,8 @@ import hashlib
 import json
 import math
 import random
+import re
+import threading
 from collections import Counter
 from pathlib import Path
 
@@ -28,6 +30,7 @@ from . import config, db
 from . import textnorm as tn
 
 MODEL_DIR = config.DATA_DIR / "models"
+_registry_lock = threading.RLock()
 LEAKY = {"prior_total", "prior_same_category", "violations_30d", "accused_status", "posted_after_ban"}
 
 SCHEMA = """
@@ -516,11 +519,18 @@ def registry() -> dict:
 
 def _save_reg(r: dict):
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    _reg_file().write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp = _reg_file().with_suffix(".pending")
+    tmp.write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(_reg_file())
 
 
 def save_model(name: str, model, meta: dict) -> str:
     """登记新版本（状态 shadow）。meta 需要：dataset（来源、哈希、条数、data_source 分布）、metrics、threshold。"""
+    with _registry_lock:
+        return _save_model(name, model, meta)
+
+
+def _save_model(name: str, model, meta: dict) -> str:
     body = json.dumps(model.dump(), ensure_ascii=False)
     ver = db.now().replace("-", "").replace(":", "").replace(" ", "-") + "-" + hashlib.sha1(body.encode()).hexdigest()[:6]
     base, k = ver, 1
@@ -532,7 +542,9 @@ def save_model(name: str, model, meta: dict) -> str:
     (d / "model.json").write_text(body, encoding="utf-8")
     if hasattr(model, "save_bin"):
         model.save_bin(d)
-    (d / "meta.json").write_text(json.dumps({**meta, "version": ver, "created_at": db.now()}, ensure_ascii=False, indent=1), encoding="utf-8")
+    files = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in d.iterdir() if p.is_file()}
+    manifest = {**meta, "version": ver, "created_at": db.now(), "files": files}
+    (d / "meta.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     r = registry()
     m = r["models"].setdefault(name, {"active": None, "versions": []})
     m["versions"].append({"version": ver, "status": "shadow", "created_at": db.now(), "metrics": meta.get("metrics", {}),
@@ -545,6 +557,11 @@ def save_model(name: str, model, meta: dict) -> str:
 def set_status(name: str, version: str, status: str, actor: str, note: str = "") -> dict:
     """status: shadow | active | retired。active 同一模型只有一个；切 active 是人工动作，写审计。
     只用合成数据训练的版本不能切 active（合成数据只做工程验证）。"""
+    with _registry_lock:
+        return _set_status(name, version, status, actor, note)
+
+
+def _set_status(name: str, version: str, status: str, actor: str, note: str):
     if status not in ("shadow", "active", "retired"):
         raise ValueError("status 只能是 shadow/active/retired")
     r = registry()
@@ -554,6 +571,8 @@ def set_status(name: str, version: str, status: str, actor: str, note: str = "")
         raise ValueError("没有这个模型版本")
     if status == "active" and v.get("synthetic_only"):
         raise ValueError("只用合成数据训练的模型不能上线（只能影子运行）")
+    if status == "active" and config.APP_ENV == "production" and not _eligible(MODEL_DIR / name / version, v):
+        raise ValueError("生效版本需要批准的真实时间外评测与制品清单")
     if status == "active":
         for x in m["versions"]:
             if x["status"] == "active":
@@ -580,45 +599,82 @@ def rollback(name: str, actor: str) -> dict:
 _loaded: dict = {}
 
 
+def _manifest(path: Path) -> tuple[dict, str]:
+    fn = path / "meta.json"
+    if not fn.is_file():
+        return {}, ""
+    raw = fn.read_bytes()
+    return json.loads(raw), hashlib.sha256(raw).hexdigest()
+
+
+def _eligible(path: Path, version: dict) -> bool:
+    meta, manifest_hash = _manifest(path)
+    dataset = meta.get("dataset") or {}
+    evaluation = meta.get("evaluation") or {}
+    approved = set(config.env("MODEL_APPROVED_MANIFESTS").split(","))
+    return bool(manifest_hash and manifest_hash in approved and version.get("synthetic_only") is False
+                and meta.get("synthetic_only") is False
+                and dataset.get("source") == "verified_real"
+                and re.fullmatch(r"[a-f0-9]{64}", dataset.get("sha256") or "")
+                and evaluation.get("temporal_holdout") is True and evaluation.get("passed") is True
+                and (meta.get("files") or {}).get("model.json"))
+
+
 def load(name: str, version: str | None = None):
     m = registry()["models"].get(name)
     if not m or not m["versions"]:
         return None, None
-    version = version or m.get("active") or m["versions"][-1]["version"]
-    key = (name, version)
+    active = next((v for v in m["versions"] if v["version"] == m.get("active") and v["status"] == "active"), None)
+    item = (next((v for v in m["versions"] if v["version"] == version), None) if version else
+            active or next((v for v in reversed(m["versions"]) if v["status"] == "shadow"), None))
+    if not item or item["status"] == "retired":
+        return None, None
+    version = item["version"]
+    path = MODEL_DIR / name / version
+    meta, fingerprint = _manifest(path)
+    eligible = item is active and _eligible(path, item)
+    key = (name, version, fingerprint)
     if key not in _loaded:
-        path = MODEL_DIR / name / version
         d = json.loads((path / "model.json").read_text(encoding="utf-8"))
+        files = meta.get("files") or {}
+        binary = {"content_sk": "model.pkl", "tabular_lgb": "model.lgb"}.get(d["kind"])
+        if binary and binary not in files:
+            raise ValueError("二进制模型缺少制品哈希")
+        for filename in ["model.json"] + ([binary] if binary else []):
+            if filename in files and hashlib.sha256((path / filename).read_bytes()).hexdigest() != files[filename]:
+                raise ValueError("模型文件与制品清单不匹配")
         if d["kind"] == "content_sk":
             _loaded[key] = SkContentModel.load(d, path)
         elif d["kind"] == "tabular_lgb":
             _loaded[key] = LgbTabularModel.load(d, path)
         else:
             _loaded[key] = ContentModel.load(d) if d["kind"] == "content" else TabularModel.load(d)
-    st = next(x["status"] for x in m["versions"] if x["version"] == version)
-    return _loaded[key], {"version": version, "status": st}
+    return _loaded[key], {"version": version, "status": item["status"], "eligible": eligible}
 
 
 def infer(case_id: int, f: dict, text: str) -> dict:
     """对一个案件跑全部已登记模型（active 或最新 shadow），写推理日志，返回融合用信号。模型出错不影响主流程。"""
-    out = {"ml_scores": {}, "ml_behavior": None, "ml_malicious_report": None, "ml_status": {}}
+    out = {"ml_scores": {}, "ml_behavior": None, "ml_malicious_report": None, "ml_status": {}, "enforced": {}}
     for name in ("content", "behavior", "report"):
         try:
             m, info = load(name)
-        except Exception as e:  # noqa: BLE001
-            out["ml_status"][name] = f"加载失败：{e}"
+            if not m:
+                continue
+            if name == "content":
+                sc = m.predict(text)
+                top = m.explain(text, "any") if "any" in m.heads else []
+                field, value = "ml_scores", sc
+            else:
+                s = m.predict(f)
+                sc = {"score": s}
+                top = m.explain(f)[:5]
+                field, value = ("ml_behavior" if name == "behavior" else "ml_malicious_report"), s
+        except Exception:
+            out["ml_status"][name] = "模型加载或推理失败"
             continue
-        if not m:
-            continue
-        if name == "content":
-            sc = m.predict(text)
-            top = m.explain(text, "any") if "any" in m.heads else []
-            out["ml_scores"] = sc
-        else:
-            s = m.predict(f)
-            sc = {"score": s}
-            top = m.explain(f)[:5]
-            out["ml_behavior" if name == "behavior" else "ml_malicious_report"] = s
+        out[field] = value
+        if info["eligible"]:
+            out["enforced"][field] = value
         out["ml_status"][name] = info
         if case_id:
             db.x("INSERT INTO ml_inferences(case_id,model,version,status,scores,top_features,created_at) VALUES(?,?,?,?,?,?,?)",

@@ -151,23 +151,27 @@ TRUSTED_SOURCES = ("staff_decided", "human_labeled", "policy_doc")
 
 
 def add(kb: str, text: str, ref: str = "", label: str = "", scene: str = "", rule_id: str = "", data_source: str = "",
-        source_case: int | None = None, added_by: str = "system", expires_at: str = "", meta: dict | None = None) -> int:
+         source_case: int | None = None, added_by: str = "system", expires_at: str = "", meta: dict | None = None,
+         status: str = "active") -> int:
     if kb not in KBS:
         raise ValueError(f"kb 只能是 {'/'.join(KBS)}")
     if data_source not in DATA_SOURCES:
         raise ValueError(f"data_source 必须显式指定，且只能是 {'/'.join(DATA_SOURCES)}")
     if data_source == "model_inferred" and kb in ("violation", "normal"):
         raise ValueError("模型推断的结论不能进违规/正常案例库")
+    if status not in ("active", "pending"):
+        raise ValueError("新增条目状态只能是 active 或 pending")
     t = mask_pii(text)[:4000]
     if not tn.squash(t):
         raise ValueError("文本为空")
     e = embedder()
     ref = ref or hashlib.sha1((kb + t).encode()).hexdigest()[:16]
     db.x("""INSERT INTO vec_items(kb,ref,text,label,scene,rule_id,data_source,source_case,added_by,status,created_at,expires_at,embedder,vector,meta)
-            VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?,?,?)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(kb, ref) DO UPDATE SET text=excluded.text, label=excluded.label, scene=excluded.scene, rule_id=excluded.rule_id,
-            data_source=excluded.data_source, source_case=excluded.source_case, added_by=excluded.added_by, status='active', vector=excluded.vector, embedder=excluded.embedder, meta=excluded.meta""",
-         (kb, ref, t, label, scene, rule_id, data_source, source_case, added_by, db.now(), expires_at, e.name, _pack(e.embed(t)),
+             data_source=excluded.data_source, source_case=excluded.source_case, added_by=excluded.added_by,
+             status=excluded.status, expires_at=excluded.expires_at, vector=excluded.vector, embedder=excluded.embedder, meta=excluded.meta""",
+          (kb, ref, t, label, scene, rule_id, data_source, source_case, added_by, status, db.now(), expires_at, e.name, _pack(e.embed(t)),
           json.dumps(meta or {}, ensure_ascii=False)))
     _cache.clear()
     return db.one("SELECT id FROM vec_items WHERE kb=? AND ref=?", (kb, ref))["id"]
@@ -176,7 +180,15 @@ def add(kb: str, text: str, ref: str = "", label: str = "", scene: str = "", rul
 def set_status(item_id: int, status: str, actor: str):
     if status not in ("active", "removed"):
         raise ValueError("status 只能是 active/removed")
+    if status == "active" and db.one("SELECT 1 FROM vec_items WHERE id=? AND status='removed' AND json_extract(meta,'$.invalidated')=1", (item_id,)):
+        raise ValueError("案件结论已失效，不能恢复旧条目")
     db.x("UPDATE vec_items SET status=?, meta=json_set(meta,'$.status_by',?) WHERE id=?", (status, actor, item_id))
+    _cache.clear()
+
+
+def invalidate_case(case_id: int, *, keep_kb: str = ""):
+    db.x("""UPDATE vec_items SET status='removed', meta=json_set(meta,'$.invalidated',1)
+            WHERE source_case=? AND kb IN ('violation','normal') AND kb!=?""", (case_id, keep_kb))
     _cache.clear()
 
 
@@ -212,7 +224,11 @@ def ingest_case(case_id: int, actor: str = "system") -> list[str]:
         lab, src = st["final"], ("synthetic" if synthetic else "human_labeled")
     if not lab:
         return []
-    add("violation" if lab == "violation" else "normal", text, ref=f"case-{c['id']}", label=lab, scene=c["scenario"] or "",
+    if c["status"] not in ("executed", "upheld", "dismissed"):
+        return []
+    kb = "violation" if lab == "violation" else "normal"
+    invalidate_case(c["id"], keep_kb=kb)
+    add(kb, text, ref=f"case-{c['id']}", label=lab, scene=c["scenario"] or "",
         rule_id=c.get("final_rule") or "", data_source=src, source_case=c["id"], added_by=actor)
     out.append("violation" if lab == "violation" else "normal")
     sysv = labels.system_view(c)
@@ -284,12 +300,22 @@ def _bm25(idx: dict, q: list[str], k1: float = 1.5, b: float = 0.75) -> list[flo
 
 
 def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "", label: str = "",
-           exclude_case: int | None = None, now: str | None = None, sources: tuple | None = None) -> list[dict]:
+           exclude_case: int | None = None, now: str | None = None, sources: tuple | None = None,
+           trusted_cases: bool = False) -> list[dict]:
     """mode: bm25 | vector | hybrid。返回 [{kb, id, ref, text, label, scene, score, bm25, cosine, source_case, data_source}]"""
     now = now or db.now()
     qv = embedder().embed(mask_pii(query))
     qt = tokens(mask_pii(query))
     cands = []
+    trusted = {}
+    if trusted_cases:
+        for row in db.q("""SELECT v.id,v.kb,v.source_case,v.data_source,c.status
+                           FROM vec_items v JOIN cases c ON c.id=v.source_case
+                           WHERE v.status='active' AND (v.expires_at='' OR v.expires_at>=?)
+                             AND v.data_source IN ('staff_decided','human_labeled')
+                             AND c.kind='report' AND c.decided_by LIKE 'staff:%'
+                             AND c.data_source='real' AND c.status IN ('executed','upheld','dismissed')""", (now,)):
+            trusted[row["id"]] = row
     for kb in kbs:
         idx = _load(kb, now)
         bm = _bm25(idx, qt) if mode in ("bm25", "hybrid") else [0.0] * len(idx["rows"])
@@ -302,6 +328,12 @@ def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "
                 continue
             if sources is not None and r["data_source"] not in sources:
                 continue
+            if trusted_cases:
+                provenance = trusted.get(r["id"])
+                if not provenance or r["source_case"] != provenance["source_case"] or r["data_source"] != provenance["data_source"]:
+                    continue
+                if r["kb"] != ("normal" if provenance["status"] == "dismissed" else "violation"):
+                    continue
             c = cos(qv, r["vec"]) if (mode != "bm25" and r["vec"] is not None) else 0.0
             cands.append({"kb": kb, "id": r["id"], "ref": r["ref"], "text": r["text"][:300], "label": r["label"], "scene": r["scene"],
                           "rule_id": r["rule_id"], "source_case": r["source_case"], "data_source": r["data_source"],
@@ -331,9 +363,8 @@ def signals(text: str, scene: str = "", exclude_case: int | None = None) -> dict
     if not tn.squash(text):
         return {"vec_violation_sim": 0.0, "vec_normal_sim": 0.0, "vec_top": []}
     # 线上信号只用可信来源（人工定案/人工标注/政策文档）；合成和模型推断的条目不参与路由
-    srcs = None if os.getenv("VEC_SIGNALS_ALLOW_UNTRUSTED") == "1" else TRUSTED_SOURCES
-    v = search(text, ("violation",), 3, "vector", scene=scene, exclude_case=exclude_case, sources=srcs)
-    n = search(text, ("normal",), 3, "vector", scene=scene, exclude_case=exclude_case, sources=srcs)
+    v = search(text, ("violation",), 3, "vector", scene=scene, exclude_case=exclude_case, trusted_cases=True)
+    n = search(text, ("normal",), 3, "vector", scene=scene, exclude_case=exclude_case, trusted_cases=True)
     top = sorted(v + n, key=lambda c: -c["cosine"])[:3]
     return {"vec_violation_sim": v[0]["cosine"] if v else 0.0, "vec_normal_sim": n[0]["cosine"] if n else 0.0,
             "vec_top": [{"kb": c["kb"], "label": c["label"], "cosine": c["cosine"], "source_case": c["source_case"]} for c in top]}

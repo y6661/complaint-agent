@@ -20,6 +20,11 @@ ROLE_CN = {"admin": "管理员", "reviewer": "审核员", "labeler": "标注员"
 PERMS = {
     "view": set(ROLES),
     "audit.view": {"admin", "auditor", "ops"},
+    "case.read": {"admin", "reviewer"},
+    "support.read": {"admin", "reviewer"},
+    "label.read": {"admin", "labeler", "reviewer", "model_manager"},
+    "assets.read": {"admin", "reviewer", "rule_manager"},
+    "kb.read": {"admin", "rule_manager", "model_manager"},
     "case.review": {"admin", "reviewer"},
     "case.heavy": {"admin"},
     "case.revoke": {"admin"},

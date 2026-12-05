@@ -8,6 +8,8 @@ import os
 import sys
 import tempfile
 
+os.environ["APP_ENV"] = "development"
+os.environ["WX_APPID"] = os.environ["WX_SECRET"] = ""
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 os.environ["ADMIN_TOKEN"] = "test-admin-token"
 os.environ["STAFF_TOKENS"] = "xiaowang:reviewer:test-reviewer-token"
@@ -76,12 +78,12 @@ k = report("lixing_d", "P1096", "广告")
 check(k["status"] == "pending_review" and "未授权" in (k["route_reason"] or ""),
       "V1.1：规则生效但未授权自动处罚（默认）→ 确定性规则也只能转人工，不会自动处罚")
 _cf = rules.load_cfg()
-rules.save_cfg({**_cf, "auto_punish_authorized": True, "mode": "auto_light"})
+rules.save_cfg({**_cf, "auto_punish_authorized": True, "mode": "auto_light", "auto_enabled_scenes": {"spam": 0.9}})
 add_post("P1097", "youhui_zhushou", "新款到货 加V：yh_daigou888 私聊领优惠券")
 k = report("lixing_d", "P1097", "广告")
 check(k["status"] == "executed" and k["final_penalty"] == "remove_content" and k["verdict"]["source"] == "hard_rule",
       "管理员授权自动处罚后：组合条件满足 → 轻处罚自动执行")
-rules.save_cfg({**rules.load_cfg(), "auto_punish_authorized": False, "mode": _cf["mode"]})
+rules.save_cfg({**rules.load_cfg(), "auto_punish_authorized": False, "mode": _cf["mode"], "auto_enabled_scenes": _cf["auto_enabled_scenes"]})
 vs = c.get("/admin/api/registry/L2-BLOCKLIST/versions", headers=ADMIN).json()
 r = c.post("/admin/api/registry/L2-BLOCKLIST/rollback", json={"version": 1}, headers=ADMIN)
 check(r.status_code == 200 and r.json()["execution_mode"] == "shadow" and r.json()["rule_version"] == 3 and len(vs) == 2,
@@ -114,6 +116,7 @@ VERDICTS["baozao_laoge"] = {
 k = report("lu_xiaolu", "暴躁老哥", "他一直骂我还私信骚扰")
 check(k["verification"]["passed"] and k["verification"]["penalty"] == "mute_7d", "证据核对通过（含编辑前版本），矩阵定为禁言 7 天")
 check(k["status"] == "pending_review", "默认模式 → 人工确认")
+c.put(f"/admin/api/assignments/case/{k['id']}", json={"name": "xiaowang"}, headers=ADMIN).raise_for_status()
 r1 = c.post(f"/admin/api/cases/{k['id']}/approve", json={"reason": "证据确凿"}, headers=REVIEWER)
 r2 = c.post(f"/admin/api/cases/{k['id']}/approve", json={"reason": "重复点击"}, headers=ADMIN)
 check(r1.status_code == 200 and r2.status_code == 409, "⑤ 防重复执行：第二次执行被拒（409）")
@@ -149,6 +152,7 @@ VERDICTS["P1003"] = {"decision": "violation", "rule_id": "R-PRIVACY", "severity"
                      "reasoning": "公开隐私", "evidence": [{"source": "content", "id": "P1003", "quote": "手机号13800001234"}]}
 k = report("lu_xiaolu", "P1003", "我的手机号被公开了")
 check(cm.get_content("P1003")["hidden"] == 1 and k["status"] == "pending_review", "初筛先隐藏（保护性），封禁进人工")
+c.put(f"/admin/api/assignments/case/{k['id']}", json={"name": "xiaowang"}, headers=ADMIN).raise_for_status()
 r = c.post(f"/admin/api/cases/{k['id']}/approve", json={}, headers=REVIEWER)
 check(r.status_code == 403, "③ 审核员（reviewer）不能确认封禁")
 r = c.post(f"/admin/api/cases/{k['id']}/approve", json={}, headers=ADMIN)
@@ -185,6 +189,7 @@ check(k2["status"] == "pending_review", "B 案（私信骚扰）进入审核")
 c.post(f"/admin/api/cases/{k2['id']}/approve", json={"penalty": "mute_30d", "reason": "情节恶劣"}, headers=ADMIN)
 until_b = cm.get_user("baozao_laoge")["mute_until"]
 ap = rules.create_appeal(rules.get_case(harass["id"]), None, "第一次是误会", None)
+c.put(f"/admin/api/assignments/case/{ap['id']}", json={"name": "xiaowang"}, headers=ADMIN).raise_for_status()
 check(c.post(f"/admin/api/cases/{ap['id']}/appeal", json={"accept": True}, headers=REVIEWER).status_code == 403, "审核员不能撤销处罚")
 c.post(f"/admin/api/cases/{ap['id']}/appeal", json={"accept": True, "reason": "误会"}, headers=ADMIN)
 u = cm.get_user("baozao_laoge")
@@ -277,6 +282,7 @@ k = report("lu_xiaolu", "P1206", "诈骗")
 check(k["prescreen"]["hard_hits"][0]["id"] == "HR-KNOWN-SCAM" and k["status"] == "pending_review"
       and k["verification"]["checklist"]["7_反向证据"] is False and k["risk"]["protection_action"]["until"],
       "V0.2：再出现这个号码先临时保护（带有效期）再研判；命中高危特征时「不违规」也不能自动驳回，交人工")
+c.put(f"/admin/api/assignments/case/{k['id']}", json={"name": "xiaowang"}, headers=ADMIN).raise_for_status()
 r = c.post(f"/admin/api/cases/{k['id']}/dismiss", json={"reason": "反诈提醒"}, headers=REVIEWER)
 check(r.status_code == 200 and not cm.get_content("P1206")["hidden"], "人工确认是反诈提醒 → 驳回并解除临时隐藏")
 print(f"全部通过（{N} 项）")

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
-from . import assets, config, db, decision, executions, featurereg, labels, llm, metrics, ml, rbac, rules, sandbox, vectors
+from . import assets, config, db, decision, executions, featurereg, labels, llm, metrics, ml, rbac, rules, sandbox, staff_access, vectors
 from .main import actor, admin_only, perm
 
 router = APIRouter(prefix="/admin/api")
@@ -82,7 +82,7 @@ class ImportIn(BaseModel):
     fmt: str = "json"
 
 
-@router.get("/assets", dependencies=[Depends(admin_only)])
+@router.get("/assets", dependencies=[Depends(perm("assets.read"))])
 def asset_list(type: str = "", list: str = "", status: str = "", q: str = ""):
     st = {s["asset_id"]: s for s in assets.stats()}
     rows = assets.listing(type, list, status, q)
@@ -117,7 +117,7 @@ def asset_review(aid: int, body: ReviewIn, staff: dict = Depends(perm("assets.re
     return a
 
 
-@router.get("/assets/{aid}/history", dependencies=[Depends(admin_only)])
+@router.get("/assets/{aid}/history", dependencies=[Depends(perm("assets.read"))])
 def asset_history(aid: int):
     return assets.history(aid)
 
@@ -179,12 +179,12 @@ class VecIn(BaseModel):
     expires_at: str = ""
 
 
-@router.get("/vectors", dependencies=[Depends(admin_only)])
+@router.get("/vectors", dependencies=[Depends(perm("kb.read"))])
 def vec_stats():
     return {"kbs": vectors.KBS, "stats": vectors.stats(), "embedder": vectors.embedder().name}
 
 
-@router.get("/vectors/{kb}", dependencies=[Depends(admin_only)])
+@router.get("/vectors/{kb}", dependencies=[Depends(perm("kb.read"))])
 def vec_list(kb: str, q: str = ""):
     return vectors.listing(kb, q)
 
@@ -192,7 +192,7 @@ def vec_list(kb: str, q: str = ""):
 @router.post("/vectors")
 def vec_add(body: VecIn, staff: dict = Depends(perm("kb.edit"))):
     i = _400(vectors.add, body.kb, body.text, label=body.label, scene=body.scene, rule_id=body.rule_id, added_by=actor(staff),
-             expires_at=body.expires_at, data_source="human_labeled")
+             expires_at=body.expires_at, data_source="imported", status="pending")
     _audit(staff, "向量知识库新增", {"kb": body.kb, "id": i})
     return {"id": i}
 
@@ -218,7 +218,7 @@ def vec_policy(staff: dict = Depends(perm("kb.edit"))):
     return {"chunks": n}
 
 
-@router.get("/vectors-search", dependencies=[Depends(admin_only)])
+@router.get("/vectors-search", dependencies=[Depends(perm("kb.read"))])
 def vec_search(q: str, mode: str = "hybrid", kb: str = "", k: int = 8):
     return vectors.search(q, (kb,) if kb else vectors.KBS, min(k, 50), mode if mode in ("bm25", "vector", "hybrid") else "hybrid")
 
@@ -259,13 +259,13 @@ def model_rollback(name: str, staff: dict = Depends(perm("model.manage"))):
     return v
 
 
-@router.get("/models-inferences", dependencies=[Depends(admin_only)])
+@router.get("/models-inferences", dependencies=[Depends(perm("model.manage"))])
 def model_inferences(case_id: int = 0, limit: int = 100):
     sql = "SELECT * FROM ml_inferences" + (" WHERE case_id=?" if case_id else "") + " ORDER BY id DESC LIMIT ?"
     return db.q(sql, (case_id, limit) if case_id else (limit,))
 
 
-@router.get("/anomalies", dependencies=[Depends(admin_only)])
+@router.get("/anomalies", dependencies=[Depends(perm("model.manage"))])
 def anomalies(hours: int = 24):
     return {"burst": ml.burst_anomalies(hours), "clusters": ml.simhash_clusters(max(hours, 24))}
 
@@ -278,12 +278,12 @@ class LabelIn(BaseModel):
     note: str = ""
 
 
-@router.get("/labels/queue", dependencies=[Depends(admin_only)])
+@router.get("/labels/queue", dependencies=[Depends(perm("label.read"))])
 def label_queue(kind: str = "need_first"):
     return {"items": labels.queue(kind), "agreement": labels.agreement()}
 
 
-@router.get("/labels/case/{cid}", dependencies=[Depends(admin_only)])
+@router.get("/labels/case/{cid}", dependencies=[Depends(perm("label.read"))])
 def label_case(cid: int):
     return labels.state(cid)
 
@@ -306,7 +306,7 @@ def label_arbitrate(cid: int, body: LabelIn, staff: dict = Depends(perm("label.a
     return st
 
 
-@router.get("/labels/hard", dependencies=[Depends(admin_only)])
+@router.get("/labels/hard", dependencies=[Depends(perm("label.read"))])
 def label_hard():
     return labels.hard_examples()
 
@@ -368,8 +368,9 @@ def llm_costs(days: int = 30):
                                 WHERE role='assistant' AND json_extract(meta,'$.fastpath') IS NOT NULL GROUP BY kind""")}
 
 
-@router.get("/routing/{cid}", dependencies=[Depends(admin_only)])
-def routing(cid: int):
+@router.get("/routing/{cid}")
+def routing(cid: int, staff: dict = Depends(perm("case.read"))):
+    staff_access.check_object(staff, "case", cid)
     return {"routing": decision.log_of(cid), "executions": executions.of_case(cid)}
 
 
@@ -387,10 +388,7 @@ class PauseIn(BaseModel):
 
 @router.post("/ops/pause")
 def ops_pause(body: PauseIn, staff: dict = Depends(perm("ops.pause"))):
-    cfg = rules.load_cfg()
-    cfg["auto_actions_paused"] = body.paused
-    rules.save_cfg(cfg)
-    _audit(staff, "自动动作急停" if body.paused else "解除自动动作急停", {"note": body.note})
+    rules.set_pause(body.paused, actor(staff), body.note)
     return {"auto_actions_paused": body.paused}
 
 

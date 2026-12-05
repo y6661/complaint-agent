@@ -14,11 +14,13 @@ import hashlib
 import itertools
 import json
 import logging
+import os
 import queue
 import re
-import shutil
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 from . import assets
 from . import community as cm
@@ -77,7 +79,8 @@ DECISIONS = ("violation", "no_violation", "uncertain")
 # ---------------- 配置 ----------------
 RULES_FILE = config.DATA_DIR / "rules.json"
 DEFAULT_FILE = config.SERVER_DIR / "rules.default.json"
-_cfg_lock = threading.Lock()
+_cfg_lock = threading.RLock()
+_auto_lock = threading.RLock()
 
 
 def load_cfg() -> dict:
@@ -85,11 +88,26 @@ def load_cfg() -> dict:
     if RULES_FILE.exists():
         cfg = json.loads(RULES_FILE.read_text(encoding="utf-8"))
         if cfg.get("version", 1) >= default["version"]:
-            return cfg
-        # 旧版本配置：备份后换成新模板
-        shutil.copy(RULES_FILE, RULES_FILE.with_suffix(f".v{cfg.get('version', 1)}.bak.json"))
-    RULES_FILE.write_text(json.dumps(default, ensure_ascii=False, indent=2), encoding="utf-8")
+            default = cfg
+        else:
+            default = {**default, **cfg, "mode": "human_confirm_all", "auto_punish_authorized": False,
+                       "auto_enabled_scenes": {}, "fusion": {**cfg.get("fusion", {}), "shadow_signals": True}}
+    pause = db.one("SELECT paused FROM safety_pause WHERE id=1")
+    if pause:
+        default["auto_actions_paused"] = bool(pause["paused"])
     return default
+
+
+with db._lock:
+    db._db.execute("CREATE TABLE IF NOT EXISTS safety_pause (id INTEGER PRIMARY KEY CHECK (id=1), paused INTEGER NOT NULL)")
+    db._db.commit()
+
+
+def set_pause(paused: bool, actor: str, note: str):
+    with _auto_lock:
+        db.x("INSERT INTO safety_pause(id,paused) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET paused=excluded.paused",
+             (paused,))
+        audit(0, actor, "自动动作急停" if paused else "解除自动动作急停", {"note": note})
 
 
 def save_cfg(cfg: dict):
@@ -119,8 +137,16 @@ def save_cfg(cfg: dict):
     ruleset.validate(cfg.get("registry", []))
     for pat in (cfg.get("risk_lexicon") or {}).values():
         re.compile(pat)
-    with _cfg_lock:
-        RULES_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _auto_lock, _cfg_lock:
+        temp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=RULES_FILE.parent, delete=False)
+        try:
+            with temp:
+                json.dump(cfg, temp, ensure_ascii=False, indent=2)
+                temp.flush()
+                os.fsync(temp.fileno())
+            Path(temp.name).replace(RULES_FILE)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
 
 
 # ---------------- 案件存取 ----------------
@@ -351,6 +377,8 @@ def _protect(case: dict, cid: int, why: str, hours: int | None, cfg: dict, actio
     h = hours or cfg.get("protect_hours", 48)
     now = dt.datetime.now()
     p = actions.setdefault("protect", {})
+    if _is_high_risk(case, cfg):
+        p["high_risk"] = True
     p["until"] = max(p.get("until", ""), (now + dt.timedelta(hours=h)).strftime("%Y-%m-%d %H:%M:%S"))
     p.setdefault("review_by", (now + dt.timedelta(hours=cfg.get("protect_review_hours", 12))).strftime("%Y-%m-%d %H:%M:%S"))
     p.setdefault("reasons", []).append(why)
@@ -402,6 +430,8 @@ def prescreen(case: dict) -> dict:
     if f.get("asset_hits"):
         assets.record_hits(cid, f["asset_hits"])
     res["features"] = {k: v for k, v in feats.public(f).items() if not k.startswith("lex_") or v}
+    if inj:
+        res["injection_suspect"] = inj
     res["context"] = f["_context"]
     risk["evidence_ids"] = [case["target_id"]] if f["target_exists"] and case["target_kind"] != "user" else []
 
@@ -547,6 +577,8 @@ def prescreen(case: dict) -> dict:
 
 def _save_protect(cid: int, actions: dict, risk: dict):
     if actions.get("protect"):
+        if any(m["mode"] == "enforce" and m["level"] == "high" for m in risk["matched_rules"]):
+            actions["protect"]["high_risk"] = True
         risk["protection_action"] = {"type": "hide", "content_ids": actions.get("protect_hidden", []), **actions["protect"]}
         update_case(cid, actions=actions)
 
@@ -697,10 +729,19 @@ def learn_identifiers(cid: int):
 
 
 def verify(case: dict, verdict: dict, format_errors: list[str] | None = None) -> dict:
+    from .investigator import Scope
     cfg = load_cfg()
+    scope = Scope(case, cfg)
     issues = list(format_errors or [])
     notes, checked = [], []
     for ev in verdict.get("evidence", []):
+        eid = (ev["id"] or "").strip().upper()
+        within_scope = (scope.content_ok(cm.get_content(eid)) if ev["source"] == "content"
+                        else scope.message_ok(cm.get_message(eid)) if ev["source"] == "message" else False)
+        if not within_scope:
+            issues.append(f"证据 {eid} 不在本案的可访问范围")
+            checked.append({"id": eid, "source": ev["source"], "exists": False, "role": ev.get("role", "violation")})
+            continue
         texts, author = _evidence_text(ev["source"], ev["id"])
         item = {"id": ev["id"], "source": ev["source"], "exists": bool(texts), "role": ev.get("role", "violation")}
         if not texts:
@@ -890,7 +931,8 @@ def recompute_user(username: str, actor: str = "rules"):
 
 
 def _hidden_by_other_cases(content_id: str, except_case: int) -> bool:
-    for r in db.q("SELECT id, actions FROM cases WHERE id!=? AND status IN ('executed','appealed','pending_review','investigating')",
+    for r in db.q("""SELECT id, actions FROM cases WHERE id!=?
+                     AND status IN ('executed','appealed','pending_review','investigating','received','screening','needs_evidence','executing')""",
                   (except_case,)):
         a = json.loads(r["actions"] or "{}")
         if content_id in a.get("hidden", []) or content_id in a.get("protect_hidden", []):
@@ -900,6 +942,26 @@ def _hidden_by_other_cases(content_id: str, except_case: int) -> bool:
 
 def execute(cid: int, rule_id: str, penalty: str, actor: str, note: str = "",
             from_status: tuple = ("pending_review", "investigating", "screening")) -> bool:
+    from . import executions, review
+    # Serialize the final safety check with configuration updates and other automatic actions.
+    with _auto_lock, executions.case_lock(cid):
+        case = get_case(cid)
+        if not case:
+            return False
+        if not actor.startswith("staff:"):
+            verdict = case.get("verdict") or {}
+            verification = case.get("verification") or {}
+            result = review.gate(case, verdict, verification, "execute", penalty)
+            if verdict.get("rule_id") != rule_id or not result["allow"]:
+                if claim(cid, from_status, "pending_review"):
+                    update_case(cid, route_reason="执行前统一复核未通过：" + "；".join(result["reasons"]))
+                return False
+        return _execute(cid, rule_id, penalty, actor, note, from_status)
+
+
+def _execute(cid: int, rule_id: str, penalty: str, actor: str, note: str, from_status: tuple) -> bool:
+    if db.one("SELECT 1 FROM executions WHERE case_id=? AND status IN ('started','compensating','compensation_pending')", (cid,)):
+        return False
     if not claim(cid, from_status, "executing"):
         log.warning("case %s not executable (already handled?)", cid)
         return False
@@ -913,7 +975,8 @@ def execute(cid: int, rule_id: str, penalty: str, actor: str, note: str = "",
     try:
         run = ex.Execution(cid, ex.key(case, rule_id, penalty), "execute", actor)
     except ex.Duplicate as e:
-        update_case(cid, status="pending_review", route_reason=f"重复执行被幂等键拦截：{e}")
+        outstanding = db.one("SELECT 1 FROM executions WHERE case_id=? AND status IN ('started','compensating','compensation_pending')", (cid,))
+        update_case(cid, status="executing" if outstanding else "pending_review", route_reason=f"重复执行被幂等键拦截：{e}")
         audit(cid, actor, "重复执行被拦截", {"reason": str(e)})
         return False
     try:
@@ -921,8 +984,10 @@ def execute(cid: int, rule_id: str, penalty: str, actor: str, note: str = "",
             ids = set()
             if case["target_kind"] == "content":
                 ids.add(case["target_id"])
-            for ev in case["verdict"].get("evidence", []):
-                c = cm.get_content(ev.get("id", ""))
+            for ev in case["verification"].get("evidence", []):
+                if ev.get("source") != "content" or not ev.get("quote_match") or ev.get("role") == "context":
+                    continue
+                c = cm.get_content((ev.get("id") or "").strip().upper())
                 if c and c["author"] == acc:
                     ids.add(c["id"])
             for i in sorted(ids):
@@ -936,44 +1001,71 @@ def execute(cid: int, rule_id: str, penalty: str, actor: str, note: str = "",
         actions["violation_id"] = vid
         actions["execution_id"] = run.id
         run.step("recompute", user=acc)
-        update_case(cid, status="executed", final_rule=rule_id, final_penalty=penalty, decided_by=actor, actions=actions)
         recompute_user(acc, actor)
-        run.done()
+        with db.transaction():
+            update_case(cid, status="executed", final_rule=rule_id, final_penalty=penalty, decided_by=actor, actions=actions)
+            run.done()
     except Exception as e:  # noqa: BLE001
         log.exception("execute case %s failed, compensating", cid)
         run.fail(f"{type(e).__name__}: {e}")
         return False
+    try:
+        _after_execution(case, cid, cfg, pinfo, rule_id, penalty, actor, actions, note)
+    except Exception:
+        log.exception("case %s executed, post-execution processing failed", cid)
+    return True
+
+
+def _after_execution(case, cid, cfg, pinfo, rule_id, penalty, actor, actions, note):
+    audit(cid, actor, "执行处罚", {"rule": rule_id, "penalty": penalty, "actions": actions, "note": note})
     if actor.startswith("staff:"):
         learn_identifiers(cid)
     _learn(cid, actor)
-    audit(cid, actor, "执行处罚", {"rule": rule_id, "penalty": penalty, "actions": actions, "note": note})
-
     rname = cfg["rules"][rule_id]["name"]
     _notify_accused(case, f"你的账号因「{rname}」被处理：{pinfo['name']}（案件 {case['no']}）。"
                           "如有异议，可在 30 天内通过客服提交申诉。")
     if case["kind"] == "report" and case["reporter"]:
         d = cfg.get("credibility_delta", {})
         cm.adjust_credibility(case["reporter"], d.get("valid", 3), valid=True, case_id=case["id"])
-        for m in db.q("SELECT reporter FROM cases WHERE parent_case=? AND status='merged'", (cid,)):
+        for m in db.q("SELECT id,reporter FROM cases WHERE parent_case=? AND status='merged'", (cid,)):
             cm.adjust_credibility(m["reporter"], d.get("valid", 3), valid=True, case_id=m.get("id"))
         _notify_reporter(get_case(cid), f"你举报的内容（案件 {case['no']}）经核实违反「{rname}」，已对被举报人做出处理。"
                                         "感谢你维护社区环境。", "resolved", f"举报成立，已按「{rname}」处理")
-    return True
+def _is_high_risk(case: dict, cfg: dict) -> bool:
+    risk = case.get("risk") or (case.get("prescreen") or {}).get("risk") or {}
+    return (case.get("scenario") in cfg.get("high_risk_scenarios", []) or risk.get("risk_level") == "高"
+            or bool(((case.get("actions") or {}).get("protect") or {}).get("high_risk")))
 
 
-def _release_protection(case: dict):
+def _release_protection(case: dict, *, human_confirmed: bool = False) -> bool:
+    if (case.get("actions") or {}).get("protect_hidden") and _is_high_risk(case, load_cfg()) and not human_confirmed:
+        return False
     for i in (case.get("actions") or {}).get("protect_hidden", []):
         if not _hidden_by_other_cases(i, case["id"]):
             cm.unhide_content(i)
+    return True
 
 
 def dismiss(cid: int, actor: str, reason: str, malicious: bool = False,
             from_status: tuple = ("pending_review", "investigating", "screening")) -> bool:
-    if not claim(cid, from_status, "dismissed"):
-        return False
+    from . import review
+    with _auto_lock:
+        case = get_case(cid)
+        if not case:
+            return False
+        if not actor.startswith("staff:"):
+            verdict = case.get("verdict") or {}
+            verification = case.get("verification") or {}
+            gate = review.gate(case, verdict, verification, "dismiss")
+            if not gate["allow"]:
+                if claim(cid, from_status, "pending_review"):
+                    update_case(cid, route_reason="驳回前统一复核未通过：" + "；".join(gate["reasons"]))
+                return False
+        if not claim(cid, from_status, "dismissed"):
+            return False
     case = get_case(cid)
     cfg = load_cfg()
-    _release_protection(case)
+    _release_protection(case, human_confirmed=actor.startswith("staff:"))
     update_case(cid, decided_by=actor, route_reason=reason)
     audit(cid, actor, "不予处罚", {"reason": reason, "malicious": malicious})
     _learn(cid, actor)
@@ -986,10 +1078,17 @@ def dismiss(cid: int, actor: str, reason: str, malicious: bool = False,
 
 
 def revoke(cid: int, actor: str, reason: str) -> bool:
+    with _auto_lock, db.transaction():
+        return _revoke(cid, actor, reason)
+
+
+def _revoke(cid: int, actor: str, reason: str) -> bool:
     if not claim(cid, ("executed", "appealed"), "revoked"):
         raise ValueError("只有已执行的处罚可以撤回（或已经撤回过）")
     case = get_case(cid)
     cm.revoke_violations(cid)
+    from . import vectors
+    vectors.invalidate_case(cid)
     restored = []
     for i in (case["actions"] or {}).get("hidden", []):
         if _hidden_by_other_cases(i, cid):
@@ -1004,6 +1103,11 @@ def revoke(cid: int, actor: str, reason: str) -> bool:
 
 
 def resolve_appeal(appeal_id: int, actor: str, accept: bool, reason: str):
+    with _auto_lock, db.transaction():
+        _resolve_appeal(appeal_id, actor, accept, reason)
+
+
+def _resolve_appeal(appeal_id: int, actor: str, accept: bool, reason: str):
     if not claim(appeal_id, ("pending_review",), "executing"):
         raise ValueError("该申诉已处理")
     ap = get_case(appeal_id)
@@ -1058,6 +1162,12 @@ def process(cid: int):
             _notify_reporter(case, pre["reason"] + "。感谢你的举报。", "resolved", pre["reason"])
             return
         if nxt == "reused_dismissed":
+            previous = case_by_no(pre.get("into", ""))
+            current = get_case(cid)
+            historical = bool(previous and previous["status"] == "dismissed"
+                              and previous.get("content_hash") == current.get("content_hash"))
+            # Prescreen already checks content version, policy version, and new evidence.
+            update_case(cid, verification={"passed": historical, "block_failed": []})
             dismiss(cid, "rules", pre["reason"], from_status=("screening",))
             return
         if nxt == "needs_evidence":
@@ -1173,7 +1283,7 @@ def _apply_fusion_path(cid: int, pre: dict, rec: dict) -> bool:
         audit(cid, "rules", "融合决策转人工", {"path": path, "row": rec["matrix_row"], "signals": rec.get("signals")})
         _notify_reporter(case, f"你的举报（案件 {case['no']}）已初步核实，正在人工复核。", "processing")
         return True
-    any_score = ((rec.get("model") or {}).get("scores") or {}).get("any")
+    any_score = ((rec.get("model") or {}).get("effective_scores") or {}).get("any")
     verdict = {"decision": "no_violation", "confidence": round(1 - any_score, 4) if isinstance(any_score, (int, float)) else 0.0,
                "source": "fusion", "evidence": [], "summary": f"融合决策 {rec['matrix_row']}：{rec['reason']}",
                # 内容模型和检索都读过被举报内容原文（_route_signals 用 _content_texts 取的当前版本），记为已读取
@@ -1211,6 +1321,12 @@ def sweep(now: str | None = None) -> dict:
     for c in db.q("SELECT id FROM cases WHERE status='needs_evidence'"):
         case = get_case(c["id"])
         dl = (case["actions"] or {}).get("evidence_deadline", "")
+        if dl and dl < now and (case["actions"] or {}).get("protect_hidden") and _is_high_risk(case, cfg):
+            if claim(case["id"], ("needs_evidence",), "pending_review"):
+                update_case(case["id"], priority=0, route_reason="高危临时保护仍有效，补证逾期转人工")
+                audit(case["id"], "rules", "保护期内补证到期转人工", {"deadline": dl})
+                out["escalated"].append(case["no"])
+            continue
         if dl and dl < now and claim(case["id"], ("needs_evidence",), "closed_insufficient"):
             _release_protection(case)
             update_case(case["id"], decided_by="rules", route_reason="补证期限已过，证据不足结案（不是不违规结论，有新证据可重新举报）")
@@ -1230,18 +1346,17 @@ def sweep(now: str | None = None) -> dict:
             audit(case["id"], "rules", "临时保护超过复核时限，提到最高优先级", {"review_by": p["review_by"]})
             out["escalated"].append(case["no"])
         if p.get("until") and p["until"] < now:
-            high = case["scenario"] in cfg.get("high_risk_scenarios", []) or (case.get("risk") or {}).get("risk_level") == "高"
+            high = _is_high_risk(case, cfg)
             if high:
                 # 高危内容不因超时自动恢复展示：持续保护并升级，只能由人工定案解除
                 p["extended"] = now
                 p["extend_count"] = p.get("extend_count", 0) + 1
-                p["until"] = (dt.datetime.now() + dt.timedelta(hours=cfg.get("protect_hours", 48))).strftime("%Y-%m-%d %H:%M:%S")
+                p["until"] = (_ts(now) + dt.timedelta(hours=cfg.get("protect_hours", 48))).strftime("%Y-%m-%d %H:%M:%S")
                 update_case(case["id"], priority=0, actions=acts)
                 audit(case["id"], "rules", "高危案件临时保护到期未定案：继续保护并升级（不自动恢复展示）",
                       {"until": p["until"], "extend_count": p["extend_count"]})
                 out["extended"].append(case["no"])
-            else:
-                _release_protection(case)
+            elif _release_protection(case):
                 p["released"] = now
                 acts["protect_hidden"] = []
                 update_case(case["id"], actions=acts)
@@ -1292,6 +1407,8 @@ def requeue_pending():
     """服务重启后，把还没处理的案件重新排队。"""
     for r in db.q("SELECT id FROM cases WHERE status='received'"):
         process_async(r["id"])
-    for r in db.q("SELECT id FROM cases WHERE status IN ('screening','investigating','executing')"):
+    from . import executions
+    executions.recover()
+    for r in db.q("SELECT id FROM cases WHERE status IN ('screening','investigating')"):
         update_case(r["id"], status="pending_review", route_reason="服务重启时处理中断，转人工")
         audit(r["id"], "system", "处理中断转人工")

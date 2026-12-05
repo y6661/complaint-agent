@@ -5,10 +5,12 @@ import datetime as dt
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 
 from . import config
 
-_lock = threading.Lock()
+_lock = threading.RLock()
+_transaction = threading.local()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -98,8 +100,28 @@ def xc(sql: str, args: tuple = ()) -> int:
     """执行并返回受影响行数（用于原子状态切换，防止重复执行）。"""
     with _lock:
         cur = _db.execute(sql, args)
-        _db.commit()
+        if not getattr(_transaction, "active", False):
+            _db.commit()
         return cur.rowcount
+
+
+@contextmanager
+def transaction():
+    """Atomic group of writes on the existing SQLite connection."""
+    with _lock:
+        if getattr(_transaction, "active", False):
+            yield
+            return
+        _db.execute("BEGIN IMMEDIATE")
+        _transaction.active = True
+        try:
+            yield
+            _db.commit()
+        except BaseException:
+            _db.rollback()
+            raise
+        finally:
+            _transaction.active = False
 
 
 def add_columns(table: str, cols: dict[str, str]):
@@ -113,7 +135,8 @@ def add_columns(table: str, cols: dict[str, str]):
 def x(sql: str, args: tuple = ()) -> int:
     with _lock:
         cur = _db.execute(sql, args)
-        _db.commit()
+        if not getattr(_transaction, "active", False):
+            _db.commit()
         return cur.lastrowid
 
 

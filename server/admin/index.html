@@ -70,7 +70,7 @@
 </div>
 <div id="app" hidden>
   <aside class="side">
-    <h1>投诉审核 · 运营后台</h1><div id="me"></div>
+    <h1>投诉审核 · 运营后台</h1><div id="me"></div><button class="btn ghost" onclick="signOut()">退出</button>
     <nav>
       <div class="grp">总览</div>
       <button data-tab="dash">数据看板</button>
@@ -108,23 +108,74 @@
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-let TOKEN = localStorage.getItem("adminToken") || "";
+localStorage.removeItem("adminToken");
 let ME = {role:""};
 let TAB = "dash", SEL = null, META = {categories:{}, status:{}};
 const PRI = {urgent:"紧急", high:"高", normal:"普通", low:"低"};
 
 async function api(path, opt = {}) {
-  const r = await fetch(path, {...opt, headers: {"Content-Type":"application/json", "X-Admin-Token": TOKEN, ...(opt.headers||{})}});
+  const r = await fetch(path, {...opt, headers: {"Content-Type":"application/json", ...(opt.headers||{})}});
   if (r.status === 403) { let m = "权限不足"; try { m = (await r.json()).detail || m; } catch (e) {} alert(m); throw new Error("403"); }
-  if (r.status === 401) { localStorage.removeItem("adminToken"); TOKEN=""; boot(); throw new Error("401"); }
+  if (r.status === 401) { showLogin(); throw new Error("401"); }
   if (!r.ok) { alert(await r.text()); throw new Error(r.status); }
   return r.json();
 }
-function saveTok() { TOKEN = $("#tok").value.trim(); localStorage.setItem("adminToken", TOKEN); boot(); }
-function boot() {
-  $("#login").hidden = !!TOKEN; $("#app").hidden = !TOKEN;
-  if (TOKEN) { api("/admin/api/me").then(m => { ME = m; $("#me").textContent = `${m.name} · ${m.role_cn||m.role}`; });
-    api("/admin/api/tickets?status=__none").then(d => { META = d; show(TAB); }); }
+const pageRoles = {
+  community: ["admin"], corr: ["admin"], eval: ["admin"], models: ["admin", "model_manager"],
+};
+const pagePermissions = {
+  human: "support.read", sessions: "support.read", tickets: "support.read", assets: "assets.read", vectors: "kb.read",
+  review: "case.read", cases: "case.read", label: "label.read", audit: "audit.view"
+};
+function showLogin() {
+  ME = {role:""};
+  $("#main").replaceChildren();
+  $("#me").textContent = "";
+  $("#login").hidden = false;
+  $("#app").hidden = true;
+}
+async function saveTok() {
+  const password = $("#tok").value.trim();
+  if (!password) return;
+  $("#tok").value = "";
+  try {
+    await api("/admin/api/login", {method:"POST", body:JSON.stringify({password})});
+    await boot();
+  } catch (e) {
+    if (e.message === "401") alert("管理口令不对");
+  }
+}
+async function signOut() {
+  await api("/admin/api/logout", {method:"POST"});
+  showLogin();
+}
+async function boot() {
+  try {
+    ME = await api("/admin/api/me");
+  } catch { showLogin(); return; }
+  META = ME.ticket_meta;
+  $("#me").textContent = ME.name + " · " + (ME.role_cn || ME.role);
+  const tabs = [...document.querySelectorAll("nav button")];
+  for (const button of tabs) {
+    const tab = button.dataset.tab;
+    button.hidden = (pageRoles[tab] && !pageRoles[tab].includes(ME.role))
+      || (pagePermissions[tab] && !ME.perms.includes(pagePermissions[tab])) || false;
+    button.style.display = button.hidden ? "none" : "";
+  }
+  if (!tabs.some(button => button.dataset.tab === TAB && !button.hidden)) { TAB = "dash"; SEL = null; }
+  $("#login").hidden = true;
+  $("#app").hidden = false;
+  show(TAB);
+}
+function assignmentButton(kind, id) {
+  if (ME.role !== "admin") return "";
+  return '<button class="btn ghost" onclick="assignRecord(\'' + kind + '\',' + id + ')">分配审核员</button>';
+}
+async function assignRecord(kind, id) {
+  const name = prompt("审核员账号");
+  if (!name?.trim()) return;
+  await api("/admin/api/assignments/" + kind + "/" + id, {method:"PUT",body:JSON.stringify({name:name.trim()})});
+  alert("已分配");
 }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { SEL = null; show(b.dataset.tab); });
 
@@ -168,7 +219,7 @@ async function openSession(id) {
     return `<div class="msg ${m.role}">${esc(m.content)}<div class="meta">${m.created_at.slice(11)} ${esc(cls)} ${esc(src)}${fix}</div></div>`;
   }).join("");
   $("#detail").innerHTML = `
-    <div class="row"><b>会话 #${s.id}</b><span class="tag">${s.mode}</span>
+    <div class="row"><b>会话 #${s.id}</b><span class="tag">${s.mode}</span>${assignmentButton("session", s.id)}
       ${d.tickets.map(t => `<span class="tag s-${t.status}">${t.no} ${esc(t.title)}</span>`).join("")}</div>
     ${s.summary ? `<div class="summary"><b>交接摘要</b>（${esc(s.handoff_reason)}）\n${esc(s.summary)}</div>` : ""}
     <div class="msgs">${msgs}</div>
@@ -213,7 +264,7 @@ async function openTicket(id) {
   const opts = (o, v) => Object.entries(o).map(([k,n]) => `<option value="${k}" ${k===v?"selected":""}>${n}</option>`).join("");
   $("#detail").innerHTML = `
     <h3>${esc(t.title)}</h3>
-    <div class="row"><span class="tag">${t.no}</span><span class="tag">${META.categories[t.category]||t.category}</span>
+    <div class="row"><span class="tag">${t.no}</span>${assignmentButton("ticket", t.id)}<span class="tag">${META.categories[t.category]||t.category}</span>
       <span class="tag">会话 #${t.session_id}</span><a href="#" onclick="SEL=${t.session_id};show('sessions');return false">查看对话</a></div>
     <div class="summary">${esc(t.detail)}${t.target?"\n涉及："+esc(t.target):""}</div>
     <h4>处理</h4>
@@ -223,7 +274,7 @@ async function openTicket(id) {
     <input id="tNote" placeholder="内部备注（仅记录在处理日志）" style="width:100%;margin-top:6px">
     <div class="row"><button class="btn" onclick="saveTicket(${t.id})">保存并通知用户</button></div>
     <h4>处理记录</h4>
-    ${logs.map(l => `<div class="muted">${l.created_at} [${l.actor}] ${esc(l.action)} ${esc(l.note)}</div>`).join("")}`;
+    ${logs.map(l => `<div class="muted">${l.created_at} [${esc(l.actor)}] ${esc(l.action)} ${esc(l.note)}</div>`).join("")}`;
 }
 async function saveTicket(id) {
   await api("/admin/api/tickets/" + id, {method:"POST", body: JSON.stringify({
@@ -236,7 +287,7 @@ async function kbView() {
   const files = await api("/admin/api/knowledge");
   const main = $("#main"); main.className = "";
   main.innerHTML = `<div class="panel list">
-      ${files.map(f => `<div class="item" onclick="openKb('${esc(f.name)}')">${esc(f.name)} <span class="muted">${f.size} B</span></div>`).join("")}
+      ${files.map(f => `<div class="item" data-name="${esc(f.name)}" onclick="openKb(this.dataset.name)">${esc(f.name)} <span class="muted">${f.size} B</span></div>`).join("")}
       <div class="item" onclick="newKb()">＋ 新建文档</div>
       <div style="padding:12px"><b>检索测试</b><div class="row"><input id="kq" style="flex:1" placeholder="模拟用户问题">
       <button class="btn" onclick="kbTest()">检索</button></div><div id="kres"></div></div>
@@ -244,7 +295,7 @@ async function kbView() {
 }
 async function openKb(name) {
   const d = await api("/admin/api/knowledge/" + encodeURIComponent(name));
-  $("#detail").innerHTML = `<div class="row"><b>${esc(name)}</b><button class="btn" onclick="saveKb('${esc(name)}')">保存</button></div>
+  $("#detail").innerHTML = `<div class="row"><b>${esc(name)}</b><button class="btn" data-name="${esc(name)}" onclick="saveKb(this.dataset.name)">保存</button></div>
     <textarea id="kbText" style="height:75vh;font-family:monospace">${esc(d.content)}</textarea>`;
 }
 async function saveKb(name) {
@@ -253,7 +304,7 @@ async function saveKb(name) {
 }
 function newKb() {
   const n = prompt("文件名（如 07-活动规则.md）"); if (!n) return;
-  $("#detail").innerHTML = `<div class="row"><b>${esc(n)}</b><button class="btn" onclick="saveKb('${esc(n)}')">保存</button></div>
+  $("#detail").innerHTML = `<div class="row"><b>${esc(n)}</b><button class="btn" data-name="${esc(n)}" onclick="saveKb(this.dataset.name)">保存</button></div>
     <textarea id="kbText" style="height:75vh;font-family:monospace"># 标题\n\n## 小节\n内容</textarea>`;
 }
 async function kbTest() {
@@ -353,10 +404,10 @@ async function openCase(id) {
     <h4>申诉处理</h4><input id="dReason" placeholder="理由（发给申诉人）" style="width:100%">
     <div class="row"><button class="btn" onclick="appeal(${c.id},true)">申诉成立，撤销处罚</button>
       <button class="btn gray" onclick="appeal(${c.id},false)">维持原处罚</button></div>`;
-  if (c.status === "executed") actions = `<h4>撤回</h4><input id="dReason" placeholder="撤回原因" style="width:100%">
+  if (c.status === "executed" && ME.role === "admin") actions = `<h4>撤回</h4><input id="dReason" placeholder="撤回原因" style="width:100%">
     <div class="row"><button class="btn gray" onclick="decide(${c.id},'revoke')">撤回处罚</button></div>`;
   const orig = d.original ? `<div class="summary"><b>原案件 ${d.original.no}</b>：${CM.rules[d.original.final_rule]||""} · ${CM.penalties[d.original.final_penalty]||""}
-      <a href="#" onclick="openCase(${d.original.id});return false">查看</a>\n申诉理由：${esc(c.reason)}</div>` : "";
+      ${ME.role === "admin" ? `<a href="#" onclick="openCase(${d.original.id});return false">查看</a>` : ""}\n申诉理由：${esc(c.reason)}</div>` : "";
   $("#detail").innerHTML = `
     <h3>${c.no} <span class="tag">${CM.status[c.status]||c.status}</span></h3>
     <div class="muted">举报人 ${esc(c.reporter)}（信用分 ${d.reporter?.credibility ?? "-"}） → 被举报人 ${esc(c.accused)}（状态 ${d.accused?.status ?? "-"}，历史违规 ${d.accused_violations.filter(x=>!x.revoked).length} 次）</div>
@@ -364,6 +415,7 @@ async function openCase(id) {
     <div class="summary" style="margin-top:8px"><b>举报描述（仅作线索）</b>\n${esc(c.reason)}${(c.attachments||[]).length?"\n附件说明："+esc(c.attachments.join("；")):""}</div>
     ${d.merged.length?`<div class="muted">合并的重复举报：${d.merged.map(m=>m.no+"("+esc(m.reporter)+")").join("、")}</div>`:""}
     <div class="row"><b>分流：</b>${esc(c.route_reason||"-")}</div>
+    ${assignmentButton("case", c.id)}
     ${actions}
     <h4>① 规则初筛</h4>
     <div>${(pre.checks||[]).map(x=>`<span class="tag">✓ ${esc(x)}</span>`).join("")}
@@ -392,7 +444,7 @@ ${pre.context.accused_other.slice(0,8).map(x=>esc(x.id+"："+x.content.slice(0,1
       ${(ver.issues||[]).map(x=>`<div class="bad">${esc(x)}</div>`).join("")}${(ver.notes||[]).map(x=>`<div class="muted">${esc(x)}</div>`).join("")}
       ${ver.checklist ? `<div style="margin-top:6px">${Object.entries(ver.checklist).map(([k,x]) => `<span class="tag ${x===false?"p-high":""}">${x===true?"✓":x===false?"✗":x===null?"–":"!"} ${esc(k.replace(/^\d+_/,""))}</span>`).join("")}</div>` : ""}` : '<p class="muted">无</p>'}
     <h4>平台原始数据</h4>${Object.entries(d.platform).map(([k,p]) => evBlock(k, p && (p.id||p.sender) ? p : null)).join("")}
-    <h4>审计时间线</h4><div class="tl">${d.audit.map(a => `<div><span class="muted">${a.created_at}</span> <b>${ACTOR[a.actor]||a.actor}</b> ${esc(a.action)}</div>`).join("")}</div>`;
+    <h4>审计时间线</h4><div class="tl">${d.audit.map(a => `<div><span class="muted">${a.created_at}</span> <b>${esc(ACTOR[a.actor]||a.actor)}</b> ${esc(a.action)}</div>`).join("")}</div>`;
 }
 async function decide(id, act, malicious) {
   const body = {reason: $("#dReason")?.value || "", rule: $("#dRule")?.value, penalty: $("#dPen")?.value, malicious: !!malicious};
@@ -459,14 +511,14 @@ async function registryView() {
     ${d.conflicts.length ? `<h4>可能冲突的规则</h4>` + d.conflicts.map(c => `<div class="ev"><b>${c.rules.join(" × ")}</b>（${c.actions.join(" / ")}，共用特征：${esc(c.shared_features.join("、") || "-")}）<div class="muted">${esc(c.resolution)}</div></div>`).join("") : ""}
     <div style="overflow-x:auto"><table class="rg"><tr><th>规则</th><th>层</th><th>条件</th><th>动作</th><th>模式</th><th>版本</th><th>生效命中</th><th>影子命中</th><th>被冲突裁掉</th><th>人工抽检准确率</th><th></th></tr>
     ${rs.map(r => { const h = r.hits || {}; return `<tr>
-      <td><b>${r.rule_id}</b> ${esc(r.rule_name)}${r.enabled?"":' <span class="tag">停用</span>'}</td>
+      <td><b>${esc(r.rule_id)}</b> ${esc(r.rule_name)}${r.enabled?"":' <span class="tag">停用</span>'}</td>
       <td>${STAGE_CN[r.rule_type]||r.rule_type}</td>
       <td class="muted" style="max-width:360px">${esc(r.conditions_text)}${r.exclusions_text?`<br>排除：${esc(r.exclusions_text)}`:""}</td>
       <td>${esc(r.action.type)}</td>
-      <td><select ${adm?"":"disabled"} onchange="setRuleMode('${r.rule_id}', this.value)">${["enforce","shadow","off"].map(m=>`<option value="${m}" ${r.execution_mode===m?"selected":""}>${MODE_CN[m]}</option>`).join("")}</select></td>
+      <td><select ${adm?"":"disabled"} data-id="${esc(r.rule_id)}" onchange="setRuleMode(this.dataset.id, this.value)">${["enforce","shadow","off"].map(m=>`<option value="${m}" ${r.execution_mode===m?"selected":""}>${MODE_CN[m]}</option>`).join("")}</select></td>
       <td>v${r.rule_version}</td><td>${h.enforce||0}</td><td>${h.shadow||0}</td><td>${h.blocked||0}</td>
       <td>${h.sampled ? pct(h.precision) + `（${h.sampled} 例）` : "-"}</td>
-      <td><button class="btn ghost" onclick="ruleVersions('${r.rule_id}')">版本</button></td></tr>`; }).join("")}</table></div>
+      <td><button class="btn ghost" data-id="${esc(r.rule_id)}" onclick="ruleVersions(this.dataset.id)">版本</button></td></tr>`; }).join("")}</table></div>
     <div id="rgVer"></div></div>`;
 }
 async function setRuleMode(id, mode) {
@@ -479,7 +531,7 @@ async function ruleVersions(id) {
   const vs = await api(`/admin/api/registry/${id}/versions`);
   $("#rgVer").innerHTML = `<h4>${id} 的版本历史</h4>` + (vs.map(v => `<div class="ev"><b>v${v.rule_version}</b> · ${esc(v.created_at)} · ${esc(v.actor)} · ${esc(v.note)}
     · 模式 ${MODE_CN[v.body.execution_mode]||v.body.execution_mode}
-    ${ME.role==="admin" ? `<button class="btn ghost" onclick="rollbackRule('${id}', ${v.rule_version})">回滚到此版本</button>` : ""}</div>`).join("")
+    ${ME.role==="admin" ? `<button class="btn ghost" data-id="${esc(id)}" onclick="rollbackRule(this.dataset.id, ${v.rule_version})">回滚到此版本</button>` : ""}</div>`).join("")
     || '<p class="muted">还没有改动过（第一次修改时会自动记下初始版本）</p>');
 }
 async function rollbackRule(id, v) {
@@ -550,7 +602,7 @@ async function evalRows(scene, trap) {
   const CN = {violation: "违规", no_violation: "不违规", uncertain: "判断不了"};
   $("#evRows").innerHTML = `<h4>判错的样本：${esc(scene || trap)}（${rows.length} 条）</h4>
     <table><tr><th>编号</th><th>标准答案</th><th>系统判定</th><th>置信度</th><th>去向</th><th>陷阱</th><th>研判摘要</th></tr>
-    ${rows.map(r => `<tr style="cursor:pointer" onclick="evalSample('${esc(r.id)}')"><td>${esc(r.id)}</td><td>${CN[r.label]}</td>
+    ${rows.map(r => `<tr style="cursor:pointer" data-id="${esc(r.id)}" onclick="evalSample(this.dataset.id)"><td>${esc(r.id)}</td><td>${CN[r.label]}</td>
       <td class="${r.pred === "violation" ? "bad" : ""}">${CN[r.pred]}</td><td>${r.confidence}</td>
       <td class="muted">${esc((r.route || r.status || "").slice(0, 40))}</td><td>${esc(r.trap || "")}</td><td>${esc((r.summary || "").slice(0, 60))}</td></tr>
       <tr id="ev-${esc(r.id)}" hidden><td colspan="7"></td></tr>`).join("")}</table>`;
@@ -576,7 +628,7 @@ async function auditView() {
   const main = $("#main"); main.className = "single";
   main.innerHTML = `<div class="panel detail"><table><tr><th>时间</th><th>案件</th><th>执行方</th><th>动作</th><th>详情</th></tr>
     ${rows.map(a => `<tr><td class="muted">${a.created_at}</td><td>${a.no?`<a href="#" onclick="SEL=${a.case_id};show('cases');return false">${a.no}</a>`:"-"}</td>
-      <td>${ACTOR[a.actor]||a.actor}</td><td>${esc(a.action)}</td><td class="muted">${esc(a.detail.slice(0,160))}</td></tr>`).join("")}</table></div>`;
+      <td>${esc(ACTOR[a.actor]||a.actor)}</td><td>${esc(a.action)}</td><td class="muted">${esc(a.detail.slice(0,160))}</td></tr>`).join("")}</table></div>`;
 }
 
 // ---------- 社区数据 ----------
@@ -665,7 +717,7 @@ async function doLabel(cid, label, arb) {
   labelView(arb ? "disputed" : "need_first");
 }
 async function dl(url, name) {
-  const r = await fetch(url, {headers: {"X-Admin-Token": TOKEN}}); if (!r.ok) return alert(await r.text());
+  const r = await fetch(url); if (!r.ok) return alert(await r.text());
   const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name; a.click();
 }
 
@@ -673,7 +725,7 @@ async function sandboxView() {
   const reg = (await api("/admin/api/registry")).rules;
   single(`<h3>规则沙箱</h3><p class="muted">在历史案件保存的特征上试跑一条规则：看会命中哪些案件、这些案件人工最后怎么定的。不写任何数据。新增规则保存时必须是影子模式。</p>
     <div class="row"><select id="sbPick" onchange="$('#sbRule').value=JSON.stringify(REG_[this.value],null,1)"><option value="">从现有规则复制…</option>
-      ${reg.map((r, i) => `<option value="${i}">${r.rule_id} ${esc(r.rule_name)}</option>`).join("")}</select>
+      ${reg.map((r, i) => `<option value="${i}">${esc(r.rule_id)} ${esc(r.rule_name)}</option>`).join("")}</select>
       <input id="sbLimit" value="500" style="width:80px"> 条 <button class="btn" onclick="runSandbox()">试跑</button></div>
     <textarea id="sbRule" rows="14" style="font-family:monospace;font-size:12px"></textarea><div id="sbOut"></div>`);
   window.REG_ = reg.map(r => { const x = {...r}; delete x.hits; delete x.conditions_text; delete x.exclusions_text; return x; });
@@ -754,7 +806,7 @@ async function vectorsView(kb = "violation") {
       <textarea id="vtext" rows="3"></textarea><button class="btn" onclick="api('/admin/api/vectors',{method:'POST',body:JSON.stringify({kb:$('#vkb').value,text:$('#vtext').value,label:$('#vlab').value,scene:$('#vsc').value,expires_at:$('#vexp').value})}).then(()=>vectorsView($('#vkb').value))">入库</button></details>
     <table><tr><th>#</th><th>文本（脱敏）</th><th>标签/场景</th><th>来源</th><th>状态</th><th></th></tr>
     ${rows.map(r => `<tr><td>${r.id}</td><td>${esc(r.text)}</td><td>${esc(r.label)} ${esc(r.scene)}</td><td class="muted">${r.data_source} ${r.source_case ? "案件#" + r.source_case : ""}<br>${esc(r.added_by)} ${r.created_at}</td>
-      <td>${r.status}${r.expires_at ? "<br>至 " + r.expires_at : ""}</td><td><button class="btn gray" onclick="api('/admin/api/vectors/item/${r.id}/status',{method:'POST',body:JSON.stringify({status:'${r.status === "active" ? "removed" : "active"}'})}).then(()=>vectorsView('${kb}'))">${r.status === "active" ? "下架" : "恢复"}</button></td></tr>`).join("")}</table>`);
+      <td>${r.status}${r.expires_at ? "<br>至 " + esc(r.expires_at) : ""}</td><td><button class="btn gray" onclick="api('/admin/api/vectors/item/${r.id}/status',{method:'POST',body:JSON.stringify({status:'${r.status === "active" ? "removed" : "active"}'})}).then(()=>vectorsView('${kb}'))">${r.status === "active" ? "下架" : "恢复"}</button></td></tr>`).join("")}</table>`);
 }
 async function vecSearch() {
   const r = await api(`/admin/api/vectors-search?q=${encodeURIComponent($("#vq").value)}&mode=${$("#vm").value}`);
@@ -765,12 +817,12 @@ async function modelsView() {
   const d = await api("/admin/api/models"), an = await api("/admin/api/anomalies");
   single(`<h3>模型中心</h3><p class="muted">所有模型默认影子运行（只记分数，不影响路由）。只用合成数据训练的版本禁止上线。上线/回滚是人工操作并写审计。训练：<code>python -m tools.train_content 样本.jsonl</code></p>
     ${Object.entries(d.models).map(([name, m]) => `<h4>${name} <span class="muted">当前上线：${m.active || "无"}</span>
-      <button class="btn ghost" onclick="api('/admin/api/models/${name}/rollback',{method:'POST'}).then(modelsView)">回滚到上一个上线版本</button></h4>
+      <button class="btn ghost" data-name="${esc(name)}" onclick="api('/admin/api/models/' + encodeURIComponent(this.dataset.name) + '/rollback',{method:'POST'}).then(modelsView)">回滚到上一个上线版本</button></h4>
       <table><tr><th>版本</th><th>状态</th><th>数据</th><th>指标（holdout）</th><th></th></tr>
       ${m.versions.slice().reverse().map(v => `<tr><td>${v.version}${v.synthetic_only ? ' <span class="tag p-high">仅合成数据</span>' : ""}</td><td>${v.status}</td>
         <td class="muted">${v.meta.dataset ? `训练 ${v.meta.dataset.n_train} / 校准 ${v.meta.dataset.n_calib || "-"} / 验证 ${v.meta.dataset.n_holdout}<br>${esc(v.meta.dataset.split || "")}` : ""}</td>
         <td>${Object.entries(v.metrics || {}).map(([h, x]) => `<div><b>${h}</b> AUC ${x.auc ?? "-"} · ECE ${x.ece ?? "-"} · 阈值 ${x.threshold} · P ${x.precision ?? "-"} · R ${x.recall ?? "-"}</div>`).join("")}</td>
-        <td>${["shadow", "active", "retired"].filter(s => s !== v.status).map(s => `<button class="btn gray" onclick="modelStatus('${name}','${v.version}','${s}')">${{shadow: "设为影子", active: "上线", retired: "下线"}[s]}</button>`).join(" ")}</td></tr>`).join("")}</table>`).join("") || "<p class=muted>还没有登记的模型</p>"}
+        <td>${["shadow", "active", "retired"].filter(s => s !== v.status).map(s => `<button class="btn gray" data-name="${esc(name)}" data-version="${esc(v.version)}" onclick="modelStatus(this.dataset.name,this.dataset.version,'${s}')">${{shadow: "设为影子", active: "上线", retired: "下线"}[s]}</button>`).join(" ")}</td></tr>`).join("")}</table>`).join("") || "<p class=muted>还没有登记的模型</p>"}
     <h4>异常检测（近 24 小时发帖量 z-score ≥ 3）</h4><table>${an.burst.map(b => `<tr><td>${esc(b.user)}</td><td>${b.posts} 帖</td><td>z=${b.z}</td></tr>`).join("") || "<tr><td class=muted>无</td></tr>"}</table>
     <h4>跨账号近似重复内容簇</h4><table>${an.clusters.slice(0, 30).map(c => `<tr><td>${c.size} 条</td><td>${c.accounts.map(esc).join("、")}</td><td class="muted">${c.posts.join(" ")}</td></tr>`).join("") || "<tr><td class=muted>无</td></tr>"}</table>`);
 }
@@ -812,7 +864,7 @@ async function pauseOps(p) { const note = prompt(p ? "急停原因" : "解除原
 
 // 待人工数量角标，每 10 秒刷新
 setInterval(async () => {
-  if (!TOKEN) return;
+  if (!ME.role) return;
   const s = await api("/admin/api/stats").catch(() => null); if (!s) return;
   const b = $("#nHuman"); b.hidden = !s.waiting_human; b.textContent = s.waiting_human;
   const rv = $("#nReview"); rv.hidden = !s.pending_review; rv.textContent = s.pending_review;

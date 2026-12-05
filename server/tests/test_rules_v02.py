@@ -10,6 +10,8 @@ import os
 import sys
 import tempfile
 
+os.environ["APP_ENV"] = "development"
+os.environ["WX_APPID"] = os.environ["WX_SECRET"] = ""
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 os.environ["ADMIN_TOKEN"] = "test-admin-token"
 os.environ["LLM_API_KEY"] = "fake"
@@ -312,8 +314,15 @@ check(cm.get_content("P3101")["hidden"] and rules.get_case(k["id"])["status"] ==
       "V0.4：风险等级为「高」的内容（命中已确认诈骗标识）保护到期不自动恢复展示，继续保护并升级")
 rk = dict(rules.get_case(k["id"])["risk"], risk_level="中")
 rules.update_case(k["id"], risk=rk)
+rules.sweep(now="2100-01-01 00:00:00")
+check(cm.get_content("P3101")["hidden"], "已确认高危的保护不会因后来风险标签变化自动解除")
+add("P3102", "chigua_c", "讨论普通社区话题")
+medium = rules.create_case("lu_xiaolu", None, "P3102", "确认范围", None, "harassment")
+cm.hide_content("P3102", "测试中风险保护")
+rules.update_case(medium["id"], status="pending_review", risk={"risk_level": "中"},
+                  actions={"protect_hidden": ["P3102"], "protect": {"until": "2000-01-01 00:00:00"}})
 rules.sweep(now="2099-01-01 00:00:00")
-check(not cm.get_content("P3101")["hidden"] and rules.get_case(k["id"])["status"] == "pending_review",
+check(not cm.get_content("P3102")["hidden"] and rules.get_case(medium["id"])["status"] == "pending_review",
       "非高危（中风险）保护到期仍未定案 → 自动解除隐藏，案件继续等人工")
 
 # ---- L5 十项复核 ----

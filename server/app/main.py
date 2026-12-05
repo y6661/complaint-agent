@@ -8,22 +8,30 @@ import json
 import logging
 import re
 import secrets
+import time
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import agent, community, config, db, rbac, rules, ruleset
-from .kb import INDEX
+from . import config
+
+config.validate_http_config()
+
+from . import agent, community, db, rbac, rules, ruleset, staff_access  # noqa: E402
+from .kb import INDEX  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("server")
 
+staff_access.staff_table()
 app = FastAPI(title="论坛投诉客服 Agent")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+if config.CORS_ORIGINS:
+    app.add_middleware(CORSMiddleware, allow_origins=config.CORS_ORIGINS,
+                       allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
 
 # 用户 token 的签名密钥：存在 data/ 下，首次启动自动生成
 _secret_file = config.DATA_DIR / "secret.key"
@@ -33,38 +41,65 @@ SECRET = _secret_file.read_text().strip().encode()
 
 
 def sign(uid: str) -> str:
-    mac = hmac.new(SECRET, uid.encode(), hashlib.sha256).hexdigest()[:32]
-    return base64.urlsafe_b64encode(f"{uid}|{mac}".encode()).decode()
+    payload = f"{uid}|{int(time.time()) + 86400}"
+    mac = hmac.new(SECRET, payload.encode(), hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode(f"{payload}|{mac}".encode()).decode()
 
 
 def current_user(authorization: str = Header("")) -> str:
     try:
-        raw = base64.urlsafe_b64decode(authorization.removeprefix("Bearer ").strip()).decode()
-        uid, mac = raw.rsplit("|", 1)
-    except Exception:
-        raise HTTPException(401, "未登录")
-    if not hmac.compare_digest(mac, hmac.new(SECRET, uid.encode(), hashlib.sha256).hexdigest()[:32]):
+        if not authorization.startswith("Bearer ") or len(authorization) > 2048:
+            raise ValueError
+        raw = base64.urlsafe_b64decode(authorization[7:].strip()).decode()
+        payload, mac = raw.rsplit("|", 1)
+        uid, expiry = payload.rsplit("|", 1)
+        if int(expiry) <= int(time.time()) or (uid.startswith("dev_") and not config.DEV_LOGIN):
+            raise ValueError
+    except (ValueError, UnicodeError):
+        raise HTTPException(401, "登录已失效")
+    if not hmac.compare_digest(mac.encode(), hmac.new(SECRET, payload.encode(), hashlib.sha256).hexdigest().encode()):
         raise HTTPException(401, "登录已失效")
     return uid
 
 
-def _staff_table() -> list[dict]:
-    """ADMIN_TOKEN = 管理员；STAFF_TOKENS = 名字:角色:口令,…（角色 admin 或 reviewer）。"""
-    out = []
-    if config.ADMIN_TOKEN:
-        out.append({"name": "admin", "role": "admin", "token": config.ADMIN_TOKEN})
-    for item in filter(None, (x.strip() for x in config.STAFF_TOKENS.split(","))):
-        name, role, tok = (item.split(":", 2) + ["", ""])[:3]
-        if role in rbac.ROLES and len(tok) >= 12:
-            out.append({"name": name, "role": role, "token": tok})
-    return out
+def admin_only(request: Request, x_admin_token: str = Header("")) -> dict:
+    """识别员工会话；角色与对象授权由调用方明确声明。"""
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        staff_access.same_origin(request)
+    st = staff_access.session_staff(request.cookies.get(staff_access.COOKIE, ""), SECRET)
+    if not st and config.APP_ENV == "development":
+        st = staff_access.staff_by_password(x_admin_token)
+    if st:
+        return {"name": st["name"], "role": st["role"]}
+    raise HTTPException(401, "后台会话已失效")
 
 
-def admin_only(x_admin_token: str = Header("")) -> dict:
-    for st in _staff_table():
-        if x_admin_token and hmac.compare_digest(x_admin_token.encode(), st["token"].encode()):
-            return {"name": st["name"], "role": st["role"]}
-    raise HTTPException(401, "管理口令不对")
+class StaffLogin(BaseModel):
+    password: str
+
+
+@app.post("/admin/api/login")
+def staff_login(body: StaffLogin, request: Request, response: Response):
+    staff_access.same_origin(request)
+    peer = staff_access.login_attempt(request)
+    staff = staff_access.staff_by_password(body.password)
+    if not staff:
+        raise HTTPException(401, "管理口令不对")
+    token = staff_access.open_session(staff, peer, SECRET, request.cookies.get(staff_access.COOKIE, ""))
+    response.set_cookie(staff_access.COOKIE, token, max_age=staff_access.STAFF_TTL, httponly=True,
+                        secure=config.APP_ENV == "production", samesite="strict", path="/admin")
+    response.headers["Cache-Control"] = "no-store"
+    rules.audit(0, actor(staff), "后台登录", {})
+    return {"ok": True}
+
+
+@app.post("/admin/api/logout")
+def staff_logout(request: Request, response: Response):
+    staff_access.same_origin(request)
+    staff_access.close_session(request.cookies.get(staff_access.COOKIE, ""))
+    response.delete_cookie(staff_access.COOKIE, path="/admin", secure=config.APP_ENV == "production",
+                           httponly=True, samesite="strict")
+    return {"ok": True}
 
 
 def perm(p: str):
@@ -89,7 +124,8 @@ def actor(staff: dict) -> str:
 @app.get("/admin/api/me")
 def me(staff: dict = Depends(admin_only)):
     return {**staff, "role_cn": rbac.ROLE_CN.get(staff["role"], staff["role"]),
-            "perms": sorted(p for p in rbac.PERMS if rbac.can(staff["role"], p))}
+            "perms": sorted(p for p in rbac.PERMS if rbac.can(staff["role"], p)),
+            "ticket_meta": {"categories": agent.CATEGORIES, "status": agent.STATUS_CN}}
 
 
 # ================= 小程序用户端 =================
@@ -100,21 +136,27 @@ class LoginIn(BaseModel):
 
 @app.post("/api/login")
 async def login(body: LoginIn):
-    if config.WX_APPID and config.WX_SECRET:
-        async with httpx.AsyncClient(timeout=10) as c:
-            r = await c.get("https://api.weixin.qq.com/sns/jscode2session", params={
-                "appid": config.WX_APPID, "secret": config.WX_SECRET,
-                "js_code": body.code, "grant_type": "authorization_code"})
-        data = r.json()
-        if not data.get("openid"):
-            raise HTTPException(400, f"微信登录失败：{data.get('errmsg', data)}")
+    if not config.DEV_LOGIN:
+        if not body.code:
+            raise HTTPException(400, "需要微信登录凭证")
+        try:
+            async with httpx.AsyncClient(timeout=10) as c:
+                r = await c.get("https://api.weixin.qq.com/sns/jscode2session", params={
+                    "appid": config.WX_APPID, "secret": config.WX_SECRET,
+                    "js_code": body.code, "grant_type": "authorization_code"})
+            r.raise_for_status()
+            data = r.json()
+        except (httpx.HTTPError, ValueError):
+            raise HTTPException(502, "微信登录服务暂不可用")
+        if not isinstance(data, dict) or not isinstance(data.get("openid"), str) or not data["openid"]:
+            raise HTTPException(400, "微信登录失败")
         uid = "wx_" + data["openid"]
     else:  # 开发模式：没有配置 AppSecret，用小程序生成的设备 ID 当用户
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", body.device_id or ""):
             raise HTTPException(400, "device_id 不合法")
         uid = "dev_" + body.device_id
     db.ensure_user(uid)
-    return {"token": sign(uid), "dev_mode": not (config.WX_APPID and config.WX_SECRET),
+    return {"token": sign(uid), "dev_mode": config.DEV_LOGIN,
             "community": config.COMMUNITY_NAME}
 
 
@@ -225,21 +267,24 @@ def stats():
             "sessions": total_sessions, "ai_resolve_rate": round(1 - handed / total_sessions, 3) if total_sessions else None}
 
 
-@app.get("/admin/api/sessions", dependencies=[Depends(admin_only)])
-def sessions(mode: str = ""):
+@app.get("/admin/api/sessions")
+def sessions(mode: str = "", staff: dict = Depends(perm("support.read"))):
     sql = """SELECT s.*, u.forum_uid,
              (SELECT content FROM messages WHERE session_id=s.id AND role='user' ORDER BY id DESC LIMIT 1) last_user_msg,
              (SELECT COUNT(*) FROM messages WHERE session_id=s.id) n_msgs
              FROM sessions s LEFT JOIN users u ON u.id=s.user_id"""
-    args: tuple = ()
+    scope, args = staff_access.assigned_filter(staff, "session", "s.id")
+    sql += " WHERE " + scope
     if mode:
-        sql += " WHERE s.mode=?"
-        args = (mode,)
+        sql += " AND s.mode=?"
+        args += (mode,)
     return db.q(sql + " ORDER BY s.updated_at DESC LIMIT 100", args)
 
 
-@app.get("/admin/api/sessions/{sid}", dependencies=[Depends(admin_only)])
-def session_detail(sid: int):
+@app.get("/admin/api/sessions/{sid}")
+def session_detail(sid: int, staff: dict = Depends(perm("support.read"))):
+    staff_access.check_object(staff, "session", sid)
+    rules.audit(0, actor(staff), "读取会话", {"id": sid})
     s = db.one("SELECT * FROM sessions WHERE id=?", (sid,))
     if not s:
         raise HTTPException(404)
@@ -247,8 +292,9 @@ def session_detail(sid: int):
     return {"session": s, "messages": db.messages(sid), "tickets": tickets}
 
 
-@app.post("/admin/api/sessions/{sid}/reply", dependencies=[Depends(perm("case.review"))])
-def staff_reply(sid: int, body: NoteIn):
+@app.post("/admin/api/sessions/{sid}/reply")
+def staff_reply(sid: int, body: NoteIn, staff: dict = Depends(perm("case.review"))):
+    staff_access.check_object(staff, "session", sid)
     if not db.one("SELECT id FROM sessions WHERE id=?", (sid,)):
         raise HTTPException(404)
     db.add_message(sid, "staff", body.text.strip())
@@ -256,17 +302,22 @@ def staff_reply(sid: int, body: NoteIn):
     return {"ok": True}
 
 
-@app.post("/admin/api/sessions/{sid}/release", dependencies=[Depends(perm("case.review"))])
-def release(sid: int):
+@app.post("/admin/api/sessions/{sid}/release")
+def release(sid: int, staff: dict = Depends(perm("case.review"))):
     """人工处理完，把会话交还给 AI。"""
+    staff_access.check_object(staff, "session", sid)
+    if not db.one("SELECT id FROM sessions WHERE id=?", (sid,)):
+        raise HTTPException(404)
     db.update_session(sid, mode="ai", unresolved=0)
     db.add_message(sid, "system", "人工客服已结束接待，后续由 AI 客服继续为你服务")
     return {"ok": True}
 
 
-@app.get("/admin/api/tickets", dependencies=[Depends(admin_only)])
-def tickets(status: str = "", category: str = ""):
-    sql, args = "SELECT t.*, u.forum_uid FROM tickets t LEFT JOIN users u ON u.id=t.user_id WHERE 1=1", []
+@app.get("/admin/api/tickets")
+def tickets(status: str = "", category: str = "", staff: dict = Depends(perm("support.read"))):
+    scope, params = staff_access.assigned_filter(staff, "ticket", "t.id")
+    sql = "SELECT t.*, u.forum_uid FROM tickets t LEFT JOIN users u ON u.id=t.user_id WHERE " + scope
+    args = list(params)
     if status:
         sql += " AND t.status=?"
         args.append(status)
@@ -278,8 +329,10 @@ def tickets(status: str = "", category: str = ""):
     return {"tickets": db.q(sql, tuple(args)), "categories": agent.CATEGORIES, "status": agent.STATUS_CN}
 
 
-@app.get("/admin/api/tickets/{tid}", dependencies=[Depends(admin_only)])
-def ticket_detail(tid: int):
+@app.get("/admin/api/tickets/{tid}")
+def ticket_detail(tid: int, staff: dict = Depends(perm("support.read"))):
+    staff_access.check_object(staff, "ticket", tid)
+    rules.audit(0, actor(staff), "读取工单", {"id": tid})
     t = db.get_ticket(tid)
     if not t:
         raise HTTPException(404)
@@ -293,8 +346,9 @@ class TicketUpdate(BaseModel):
     note: str = ""
 
 
-@app.post("/admin/api/tickets/{tid}", dependencies=[Depends(perm("case.review"))])
-def update_ticket(tid: int, body: TicketUpdate):
+@app.post("/admin/api/tickets/{tid}")
+def update_ticket(tid: int, body: TicketUpdate, staff: dict = Depends(perm("case.review"))):
+    staff_access.check_object(staff, "ticket", tid)
     t = db.get_ticket(tid)
     if not t:
         raise HTTPException(404)
@@ -302,7 +356,7 @@ def update_ticket(tid: int, body: TicketUpdate):
     if body.status and body.status not in agent.STATUS_CN:
         raise HTTPException(400, "状态不对")
     if fields or body.note:
-        db.update_ticket(tid, "staff", body.note, **fields)
+        db.update_ticket(tid, actor(staff), body.note, **fields)
     # 状态有变化时通知用户（写进他当前会话）
     if body.status and body.status != t["status"]:
         s = db.current_session(t["user_id"])
@@ -319,7 +373,7 @@ class CorrectionIn(BaseModel):
     message_id: int | None = None
 
 
-@app.get("/admin/api/corrections", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/corrections", dependencies=[Depends(require_admin)])
 def corrections():
     return db.q("SELECT * FROM corrections ORDER BY id DESC")
 
@@ -379,9 +433,12 @@ def kb_search(q: str):
 
 
 # ---------- 举报案件 ----------
-@app.get("/admin/api/cases", dependencies=[Depends(admin_only)])
-def cases(status: str = "", kind: str = ""):
+@app.get("/admin/api/cases")
+def cases(status: str = "", kind: str = "", staff: dict = Depends(perm("case.read"))):
     sql, args = "SELECT id,no,kind,reporter,accused,target_id,scenario,status,final_rule,final_penalty,route_reason,decided_by,created_at,updated_at FROM cases WHERE 1=1", []
+    scope, params = staff_access.assigned_filter(staff, "case", "id")
+    sql += " AND " + scope
+    args.extend(params)
     if status:
         sql += " AND status=?"
         args.append(status)
@@ -394,29 +451,58 @@ def cases(status: str = "", kind: str = ""):
             "penalties": {k: v["name"] for k, v in cfg["penalties"].items()}, "mode": cfg["mode"]}
 
 
-@app.get("/admin/api/cases/{cid}", dependencies=[Depends(admin_only)])
-def case_detail(cid: int):
+@app.get("/admin/api/cases/{cid}")
+def case_detail(cid: int, staff: dict = Depends(perm("case.read"))):
+    staff_access.check_object(staff, "case", cid)
+    rules.audit(cid, actor(staff), "读取案件", {})
     c = rules.get_case(cid)
     if not c:
         raise HTTPException(404)
+    from .investigator import Scope
+    scope = Scope(c, rules.load_cfg())
     ev_ids = {e.get("id", "").upper() for e in c["verdict"].get("evidence", [])}
     if c["target_kind"] in ("content", "message"):
         ev_ids.add(c["target_id"])
     platform = {}
     for i in sorted(x for x in ev_ids if x):
         if i.startswith("M"):
-            platform[i] = community.get_message(i)
+            message = community.get_message(i)
+            if scope.message_ok(message):
+                platform[i] = message
         else:
-            platform[i] = {**(community.get_content(i) or {}), "edits": community.edit_history(i)}
+            content = community.get_content(i)
+            if scope.content_ok(content):
+                platform[i] = {**content, "edits": community.edit_history(i)}
     extra = {}
     if c["kind"] == "appeal" and c["parent_case"]:
-        extra["original"] = rules.get_case(c["parent_case"])
+        original = rules.get_case(c["parent_case"])
+        if original:
+            extra["original"] = {k: original[k] for k in ("id", "no", "status", "final_rule", "final_penalty")}
     merged = db.q("SELECT no, reporter, reason FROM cases WHERE parent_case=? AND status='merged'", (cid,))
     audit_rows = db.q("SELECT * FROM audit WHERE case_id=? ORDER BY id", (cid,))
     return {"case": c, "audit": audit_rows, "platform": platform, "merged": merged,
             "reporter": community.get_user(c["reporter"]) if c["reporter"] else None,
             "accused": community.get_user(c["accused"]) if c["accused"] else None,
             "accused_violations": community.violations(c["accused"], include_revoked=True) if c["accused"] else [], **extra}
+
+
+class Assignment(BaseModel):
+    name: str
+
+
+@app.put("/admin/api/assignments/{kind}/{object_id}")
+def assign_object(kind: str, object_id: int, body: Assignment, staff: dict = Depends(require_admin)):
+    table = {"case": "cases", "session": "sessions", "ticket": "tickets"}.get(kind)
+    assignee = staff_access.staff_table().get(body.name)
+    if not table or not db.one(f"SELECT id FROM {table} WHERE id=?", (object_id,)):
+        raise HTTPException(404)
+    if not assignee or assignee["role"] != "reviewer":
+        raise HTTPException(400, "请选择有效的审核员")
+    db.x("""INSERT INTO staff_assignments(kind,object_id,name) VALUES(?,?,?)
+            ON CONFLICT(kind,object_id) DO UPDATE SET name=excluded.name""",
+         (kind, object_id, body.name))
+    rules.audit(object_id if kind == "case" else 0, actor(staff), "分配审核", {"kind": kind, "id": object_id, "name": body.name})
+    return {"ok": True}
 
 
 class Decision(BaseModel):
@@ -436,6 +522,7 @@ def _case_or_404(cid):
 
 @app.post("/admin/api/cases/{cid}/approve")
 def case_approve(cid: int, body: Decision, staff: dict = Depends(perm("case.review"))):
+    staff_access.check_object(staff, "case", cid)
     c = _case_or_404(cid)
     if c["kind"] != "report":
         raise HTTPException(400, "只有举报可以执行处罚")
@@ -457,6 +544,7 @@ def case_approve(cid: int, body: Decision, staff: dict = Depends(perm("case.revi
 
 @app.post("/admin/api/cases/{cid}/dismiss")
 def case_dismiss(cid: int, body: Decision, staff: dict = Depends(perm("case.review"))):
+    staff_access.check_object(staff, "case", cid)
     c = _case_or_404(cid)
     if c["kind"] != "report":
         raise HTTPException(400, "只有举报可以驳回")
@@ -477,6 +565,7 @@ def case_revoke(cid: int, body: Decision, staff: dict = Depends(require_admin)):
 
 @app.post("/admin/api/cases/{cid}/appeal")
 def case_appeal(cid: int, body: Decision, staff: dict = Depends(perm("case.review"))):
+    staff_access.check_object(staff, "case", cid)
     c = _case_or_404(cid)
     if c["kind"] != "appeal":
         raise HTTPException(400, "不是申诉")
@@ -491,6 +580,7 @@ def case_appeal(cid: int, body: Decision, staff: dict = Depends(perm("case.revie
 
 @app.post("/admin/api/cases/{cid}/rerun")
 def case_rerun(cid: int, staff: dict = Depends(perm("case.review"))):
+    staff_access.check_object(staff, "case", cid)
     c = _case_or_404(cid)
     if c["kind"] != "report" or not rules.claim(cid, ("pending_review", "needs_evidence"), "received"):
         raise HTTPException(409, "只有待审核的举报可以重新研判")
@@ -523,13 +613,21 @@ def get_rules():
 
 @app.put("/admin/api/rules")
 def put_rules(cfg: dict, staff: dict = Depends(require_admin)):
-    old = rules.load_cfg()
     from . import sandbox
-    try:
-        sandbox.new_rules_must_shadow(old.get("registry", []), cfg.get("registry", []))
-        rules.save_cfg(cfg)
-    except Exception as e:
-        raise HTTPException(400, f"配置有误：{e}")
+    with rules._auto_lock:
+        old = rules.load_cfg()
+        if cfg.get("auto_actions_paused", False) != old.get("auto_actions_paused", False):
+            raise HTTPException(409, "急停状态只能通过运维入口修改")
+        protected = ("mode", "auto_punish_authorized", "auto_enabled_scenes", "fusion",
+                     "heavy_penalties", "light_penalties", "high_risk_scenarios", "auto_daily_cap_per_user",
+                     "injection_force_human")
+        if config.APP_ENV == "production" and any(cfg.get(key) != old.get(key) for key in protected):
+            raise HTTPException(403, "生效决策设置需要独立的部署授权")
+        try:
+            sandbox.new_rules_must_shadow(old.get("registry", []), cfg.get("registry", []))
+            rules.save_cfg(cfg)
+        except (ValueError, TypeError, AttributeError) as e:
+            raise HTTPException(400, f"配置有误：{e}")
     changed = sorted(k for k in set(old) | set(cfg) if old.get(k) != cfg.get(k))
     rules.audit(0, actor(staff), "修改规则配置", {"changed": changed, "mode": cfg.get("mode"),
                                                  "auto_enabled_scenes": cfg.get("auto_enabled_scenes")})
@@ -567,6 +665,11 @@ def registry_versions(rule_id: str):
 
 
 def _update_rule(rule_id: str, fn, actor_: str, note: str):
+    with rules._auto_lock:
+        return _update_rule_locked(rule_id, fn, actor_, note)
+
+
+def _update_rule_locked(rule_id: str, fn, actor_: str, note: str):
     cfg = rules.load_cfg()
     reg = cfg.get("registry", [])
     i = next((k for k, r in enumerate(reg) if r["rule_id"] == rule_id), None)
@@ -610,8 +713,8 @@ def run_sweep(staff: dict = Depends(perm("ops.run"))):
     return rules.sweep()
 
 
-@app.get("/admin/api/audit", dependencies=[Depends(perm("audit.view"))])
-def audit_log(case_id: int | None = None, actor: str = ""):
+@app.get("/admin/api/audit")
+def audit_log(case_id: int | None = None, actor: str = "", staff: dict = Depends(perm("audit.view"))):
     sql, args = "SELECT a.*, c.no FROM audit a LEFT JOIN cases c ON c.id=a.case_id WHERE 1=1", []
     if case_id is not None:
         sql += " AND a.case_id=?"
@@ -619,10 +722,14 @@ def audit_log(case_id: int | None = None, actor: str = ""):
     if actor:
         sql += " AND a.actor=?"
         args.append(actor)
-    return db.q(sql + " ORDER BY a.id DESC LIMIT 500", tuple(args))
+    rows = db.q(sql + " ORDER BY a.id DESC LIMIT 500", tuple(args))
+    if staff["role"] != "admin":
+        for row in rows:
+            row["detail"] = "{}"
+    return rows
 
 
-@app.get("/admin/api/community", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/community", dependencies=[Depends(require_admin)])
 def community_data():
     return {"users": db.q("SELECT * FROM c_users ORDER BY username"),
             "posts": db.q("SELECT * FROM c_posts ORDER BY created_at"),
@@ -664,12 +771,12 @@ def eval_runs():
     return out
 
 
-@app.get("/admin/api/eval/runs/{name}", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/eval/runs/{name}", dependencies=[Depends(require_admin)])
 def eval_run(name: str):
     return json.loads((_eval_run_dir(name) / "summary.json").read_text(encoding="utf-8"))
 
 
-@app.get("/admin/api/eval/runs/{name}/rows", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/eval/runs/{name}/rows", dependencies=[Depends(require_admin)])
 def eval_rows(name: str, scene: str = "", trap: str = "", only_wrong: bool = True, limit: int = 200):
     d = _eval_run_dir(name)
     rows = [json.loads(l) for l in (d / "results.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -678,7 +785,7 @@ def eval_rows(name: str, scene: str = "", trap: str = "", only_wrong: bool = Tru
     return rows[:limit]
 
 
-@app.get("/admin/api/eval/runs/{name}/sample/{sid}", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/eval/runs/{name}/sample/{sid}", dependencies=[Depends(require_admin)])
 def eval_sample(name: str, sid: str):
     d = _eval_run_dir(name)
     meta = json.loads((d / "summary.json").read_text(encoding="utf-8")).get("meta", {})
