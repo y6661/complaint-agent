@@ -182,6 +182,12 @@ def set_status(item_id: int, status: str, actor: str):
         raise ValueError("status 只能是 active/removed")
     if status == "active" and db.one("SELECT 1 FROM vec_items WHERE id=? AND status='removed' AND json_extract(meta,'$.invalidated')=1", (item_id,)):
         raise ValueError("案件结论已失效，不能恢复旧条目")
+    cur = db.one("SELECT status, added_by FROM vec_items WHERE id=?", (item_id,))
+    if not cur:
+        raise ValueError("条目不存在")
+    # V2 No.008：后台新增的条目（pending）必须由另一个人审核生效
+    if status == "active" and cur["status"] == "pending" and cur["added_by"] == actor:
+        raise ValueError("不能审核自己新增的知识库条目（需要另一人复核）")
     db.x("UPDATE vec_items SET status=?, meta=json_set(meta,'$.status_by',?) WHERE id=?", (status, actor, item_id))
     _cache.clear()
 
@@ -363,11 +369,20 @@ def signals(text: str, scene: str = "", exclude_case: int | None = None) -> dict
     if not tn.squash(text):
         return {"vec_violation_sim": 0.0, "vec_normal_sim": 0.0, "vec_top": []}
     # 线上信号只用可信来源（人工定案/人工标注/政策文档）；合成和模型推断的条目不参与路由
-    v = search(text, ("violation",), 3, "vector", scene=scene, exclude_case=exclude_case, trusted_cases=True)
-    n = search(text, ("normal",), 3, "vector", scene=scene, exclude_case=exclude_case, trusted_cases=True)
+    # V2 No.008：top_k / 检索方式 / 最低相似度 / 是否参与 读各库的生产配置（没有生产配置时与原行为一致：k=3、向量、不设下限）
+    from . import kbgov
+    cv, cn = kbgov.config("violation"), kbgov.config("normal")
+
+    def _get(kb, c):
+        if not c["enabled"]:
+            return []
+        rows = search(text, (kb,), c["top_k"], c["mode"], scene=scene, exclude_case=exclude_case, trusted_cases=True)
+        return [r for r in rows if r["cosine"] >= c["min_sim"]]
+    v, n = _get("violation", cv), _get("normal", cn)
     top = sorted(v + n, key=lambda c: -c["cosine"])[:3]
-    return {"vec_violation_sim": v[0]["cosine"] if v else 0.0, "vec_normal_sim": n[0]["cosine"] if n else 0.0,
-            "vec_top": [{"kb": c["kb"], "label": c["label"], "cosine": c["cosine"], "source_case": c["source_case"]} for c in top]}
+    return {"vec_violation_sim": max((c["cosine"] for c in v), default=0.0), "vec_normal_sim": max((c["cosine"] for c in n), default=0.0),
+            "vec_top": [{"kb": c["kb"], "label": c["label"], "cosine": c["cosine"], "source_case": c["source_case"]} for c in top],
+            "kb_config_versions": {"violation": cv["_version"], "normal": cn["_version"]}}
 
 
 def stats() -> list[dict]:

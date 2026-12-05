@@ -48,6 +48,7 @@ PERMS = {
     "kb.edit": {"admin", "rule_manager", "model_manager"},
     "model.manage": {"admin", "model_manager"},
     "model.read": {"admin", "model_manager", "auditor"},
+    "model.train": {"admin", "model_manager"},          # V2 No.007：提交训练任务（训练 ≠ 上线，上线走生命周期审批）
     "label.first": {"admin", "reviewer", "labeler"},
     "label.arbitrate": {"admin", "reviewer"},
     "label.export": {"admin", "model_manager"},

@@ -227,23 +227,31 @@ def guess_scenario(case: dict) -> str:
     return "harassment"
 
 
-def investigate(case: dict) -> dict:
-    """研判入口：LLM 调用记为 investigate 用途（成本与客服对话分开统计、分开预算）。"""
-    from . import llm as _llm
+def investigate(case: dict, model: dict | None = None) -> dict:
+    """研判入口：LLM 调用记为 investigate 用途（成本与客服对话分开统计、分开预算）。
+    model 来自 llmgov.dispatch：该调度层登记的模型名与最大步数（只接受部署允许的模型）。"""
+    from . import llm as _llm, llmgov
     tok = _llm.PURPOSE.set(("investigate", case.get("no", "")))
+    mtok = None
+    if model and model.get("model") in llmgov.allowed_models():
+        mtok = _llm.MODEL_OVERRIDE.set(model["model"])
     try:
-        return _investigate(case)
+        return _investigate(case, int((model or {}).get("max_steps") or 12))
     finally:
+        if mtok is not None:
+            _llm.MODEL_OVERRIDE.reset(mtok)
         _llm.PURPOSE.reset(tok)
 
 
-def _investigate(case: dict) -> dict:
+def _investigate(case: dict, max_steps: int = 12) -> dict:
+    from . import llmgov
+    tpl, prompt_version, prompt_status = llmgov.prompt_for("investigate.system", case.get("no", ""))
     cfg = load_cfg()
     scen_key = guess_scenario(case)
     scen = SCENARIOS[scen_key]
     rules_txt = "\n".join(f"- {k}：{v['name']}" for k, v in cfg["rules"].items())
     pens = "、".join(f"{k}({v['name']})" for k, v in cfg["penalties"].items())
-    system = PROMPT.format(community=config.COMMUNITY_NAME, scenario_name=scen["name"], focus=scen["focus"],
+    system = (tpl or PROMPT).format(community=config.COMMUNITY_NAME, scenario_name=scen["name"], focus=scen["focus"],
                            checklist="\n".join(f"{i}. {c}" for i, c in enumerate(scen["checklist"], 1)),
                            rules=rules_txt, penalties=pens)
     brief = {
@@ -258,7 +266,7 @@ def _investigate(case: dict) -> dict:
     llm = get_llm()
     scope = Scope(case, cfg)
     trace = []
-    for step in range(12):
+    for step in range(max_steps):
         r = llm.chat(msgs, TOOLS)
         if not r.tool_calls:
             msgs.append({"role": "assistant", "content": r.content})
@@ -274,6 +282,7 @@ def _investigate(case: dict) -> dict:
             if c["name"] == "submit_verdict":
                 args["scenario"] = scen_key
                 args["trace"] = trace
+                args["prompt_version"] = {"version": prompt_version, "status": prompt_status}
                 args.setdefault("evidence", [])
                 return args
             res = _tool(c["name"], args, scope)

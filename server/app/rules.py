@@ -612,6 +612,8 @@ def validate_verdict(raw, cfg: dict) -> tuple[dict, list[str]]:
     if not isinstance(raw, dict):
         return {"decision": "uncertain", "evidence": [], "confidence": 0}, ["研判输出不是对象"]
     v: dict = {"scenario": raw.get("scenario"), "trace": raw.get("trace", [])[:30]}
+    if isinstance(raw.get("prompt_version"), dict):
+        v["prompt_version"] = raw["prompt_version"]
     d = raw.get("decision")
     if d not in DECISIONS:
         errs.append(f"decision 不合法：{d!r}")
@@ -1229,10 +1231,23 @@ def process(cid: int):
                 _notify_reporter(case, f"你的举报（案件 {case['no']}）已初步核实，正在人工复核。", "processing")
             return
 
-        # ② 研判
+        # ② 研判。V2 No.009：按初筛分级（T1/T2/T3）调度 —— 调用哪一层登记的大模型，或不调用大模型直接转人工。
+        # 不调用大模型时一律转人工，不会因此自动处理；没有生产版调度策略时全部调用（与原行为一致）。
+        from . import llmgov
+        disp = llmgov.dispatch(pre.get("triage"), case["no"])
+        pre["dispatch"] = disp
+        update_case(cid, prescreen=pre)
+        if disp["action"] == "human":
+            why = f"按大模型分级调度 T{disp['tier']} 不调用大模型，转人工"
+            update_case(cid, status="pending_review", route_reason=why)
+            audit(cid, "rules", "转人工", {"reason": why, "dispatch": disp})
+            _notify_reporter(case, f"你的举报（案件 {case['no']}）已受理，正在等待人工审核，结果会第一时间通知你。", "processing")
+            return
         update_case(cid, status="investigating")
         _notify_reporter(case, f"你的举报已受理（案件 {case['no']}），正在核查证据。", "processing")
-        raw = investigator.investigate(get_case(cid))
+        m = disp.get("model")
+        # 没有登记过该层模型（内置默认）时按原方式调用；登记了才传入该层的模型名与步数上限
+        raw = investigator.investigate(get_case(cid), m) if m and m.get("version") else investigator.investigate(get_case(cid))
         verdict, errs = validate_verdict(raw, cfg)
         update_case(cid, verdict=verdict, scenario=verdict.get("scenario") or case["scenario"])
         audit(cid, "agent", "研判意见", {**verdict, "format_errors": errs})

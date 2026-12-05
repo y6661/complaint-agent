@@ -99,6 +99,9 @@
       <button data-tab="exp">评估与实验</button>
       <button data-tab="eval">评测明细</button>
       <button data-tab="llm">LLM 中心</button>
+      <button data-tab="train">训练任务</button>
+      <button data-tab="kbgov">知识库配置与评测</button>
+      <button data-tab="llmgov">大模型治理</button>
       <div class="grp">治理平台</div>
       <button data-tab="events">风险事件中心</button>
       <button data-tab="release">版本与发布</button>
@@ -140,7 +143,8 @@ const pagePermissions = {
   review: "case.read", cases: "case.read", label: "label.read", data: "label.read", audit: "audit.view",
   kb: "policy.read", registry: "rules.registry", sandbox: "rules.sandbox", features: "features.read",
   rules: "rules.read", exp: "experiment.read", llm: "llm.costs.read", ops: "ops.run",
-  events: "event.read", release: "release.read", caps: "capability.read", grants: "grant.manage", ruleedit: "rules.read"
+  events: "event.read", release: "release.read", caps: "capability.read", grants: "grant.manage", ruleedit: "rules.read",
+  train: "model.read", kbgov: "kb.read", llmgov: "llm.costs.read"
 };
 function showLogin() {
   sessionEpoch++;
@@ -203,7 +207,8 @@ function show(tab) {
     rules: rulesView, registry: registryView, audit: auditView, community: communityView, eval: evalView,
     dash: dashView, label: labelView, sandbox: sandboxView, assets: assetsView, features: featuresView, vectors: vectorsView,
     models: modelsView, exp: expView, llm: llmView, ops: opsView, data: () => dataView(),
-    events: () => eventsView(), release: () => releaseView(), caps: capsView, grants: grantsView, ruleedit: ruleEditView})[tab]();
+    events: () => eventsView(), release: () => releaseView(), caps: capsView, grants: grantsView, ruleedit: ruleEditView,
+    train: trainView, kbgov: kbGovView, llmgov: llmGovView})[tab]();
 }
 
 // ---------- 会话 ----------
@@ -989,6 +994,109 @@ async function llmView() {
   const d = await api("/admin/api/llm/costs");
   single(`<h3>LLM 中心</h3><p class="muted">客服对话与举报研判分开记账、分开预算（LLM_DAILY_TOKENS_CHAT / LLM_DAILY_TOKENS_INVESTIGATE）。超时 LLM_TIMEOUT、重试 LLM_RETRIES、降级 LLM_FALLBACK_MODEL、单价 LLM_PRICE_IN/OUT 在 .env 配置。LLM 只出研判意见，没有执行权。</p>
     ${llmTable(d.by_purpose)}<h4>客服快速通道（不调 LLM）</h4><div>${d.fastpath.map(x => `<span class="tag">${{ticket: "工单查询", faq: "纠错答案模板", human: "直接转人工"}[x.kind] || x.kind}：${x.n}</span>`).join("") || "<span class=muted>暂无</span>"}</div>`);
+}
+
+// ================= V2 Batch 5：训练任务（No.007）/ 知识库治理（No.008）/ 大模型治理（No.009） =================
+async function govDraft(kind, key, specText, reason) {
+  let spec; try { spec = JSON.parse(specText); } catch (e) { alert("规格不是合法 JSON"); return null; }
+  const o = await api("/admin/api/governance/objects", {method: "POST", body: JSON.stringify({kind, key, spec, reason: reason || "后台创建"})});
+  alert(`已创建草稿 #${o.id}（v${o.version}）。提交测试、审核、审批、发布请到「版本与发布」操作（创建者不能审批自己的版本）。`);
+  return o;
+}
+const JOB_CN = {queued: "排队中", running: "运行中", succeeded: "已完成", failed: "失败"};
+async function trainView() {
+  const d = await api("/admin/api/training/jobs");
+  const ds = can3("dataset.read") ? (await api("/admin/api/datasets")).datasets.filter(x => x.status === "frozen") : [];
+  single(`<h3>训练任务</h3>
+    <p class="muted">选「已冻结的数据集 + 算法」提交，系统依次校验数据集哈希 → 训练 → 时间外评测 → 登记模型版本（影子），并生成一个「测试中」的生命周期对象。
+      训练 ≠ 上线：审核、审批、灰度、生产都在「版本与发布」完成，且需要另一个人审批；合成数据训练的模型只能影子运行；评测未过门槛不能灰度。</p>
+    ${can3("model.train") ? `<div class="row"><select id="trAlgo">${Object.entries(d.algos).map(([k, a]) =>
+        `<option value="${esc(k)}" ${d.available.includes(k) ? "" : "disabled"}>${esc(a.title)}</option>`).join("")}</select>
+      <select id="trDs">${ds.map(x => `<option value="${x.id}">#${x.id} ${esc(x.name)} v${x.version}（${x.source === "verified_real" ? "真实" : "合成"}）</option>`).join("") || "<option value=''>没有已冻结的数据集</option>"}</select>
+      <input id="trBase" placeholder="对照评测 ID（可选）" style="width:150px"><input id="trNote" placeholder="备注">
+      <button class="btn" onclick="trSubmit()">提交训练</button></div>` : ""}
+    <table><tr><th>ID</th><th>算法</th><th>数据集</th><th>状态</th><th>评测</th><th>模型版本</th><th>生命周期对象</th><th>提交人</th><th>时间</th><th></th></tr>
+    ${d.jobs.map(j => `<tr><td>${j.id}</td><td>${esc(j.algo)}</td><td>#${j.dataset_id}</td><td>${JOB_CN[j.status] || esc(j.status)}</td>
+      <td>${j.eval_id ? "#" + j.eval_id : ""}</td><td>${esc(j.ml_version || "")}</td><td>${j.gov_id ? "#" + j.gov_id : ""}</td>
+      <td>${esc(j.created_by)}</td><td>${esc(j.created_at)}</td><td><button class="btn ghost" onclick="trLogs(${j.id})">日志</button></td></tr>`).join("") ||
+      "<tr><td colspan=10 class=muted>暂无</td></tr>"}</table><div id="trLog"></div>`);
+}
+async function trSubmit() {
+  const dataset_id = +$("#trDs").value; if (!dataset_id) return alert("请先冻结一个数据集");
+  const b = $("#trBase").value.trim();
+  await api("/admin/api/training/jobs", {method: "POST", body: JSON.stringify({algo: $("#trAlgo").value, dataset_id,
+    baseline_eval_id: b ? +b : null, note: $("#trNote").value})});
+  setTimeout(trainView, 800);
+}
+async function trLogs(id) {
+  const j = await api(`/admin/api/training/jobs/${id}`);
+  $("#trLog").innerHTML = `<h4>任务 #${id} 日志</h4><pre class="kb">${esc(j.logs.map(l => l.at + "  " + l.msg).join("\n"))}${j.error ? "\n\n" + esc(j.error) : ""}</pre>`;
+}
+
+async function kbGovView() {
+  const d = await api("/admin/api/kb/overview");
+  const ev = (await api("/admin/api/kb/evals")).evals;
+  const editable = can3("kb.edit");
+  single(`<h3>知识库配置与评测</h3><p class="muted">${esc(d.note)}。每个库的检索配置（top_k、检索方式、最低相似度、是否参与信号）是一个治理对象，
+    走统一生命周期；进灰度 / 生产前自动记录库版本快照和检索评测结果。没有生产配置时用默认值 ${esc(JSON.stringify(d.defaults))}。</p>
+    <table><tr><th>库</th><th>生效配置</th><th>有效条目</th><th>待审核</th><th>来源分布</th><th>内容哈希</th>${editable ? "<th></th>" : ""}</tr>
+    ${d.kbs.map(k => `<tr><td>${esc(k.kb)}</td><td>${k.config._version ? "v" + k.config._version + " " : "默认 "}top_k=${k.config.top_k} ${esc(k.config.mode)} min=${k.config.min_sim} ${k.config.enabled ? "" : "<span class=bad>不参与</span>"}</td>
+      <td>${k.snapshot.n}</td><td>${k.pending}</td><td>${esc(JSON.stringify(k.snapshot.by_source))}</td><td><code>${esc(k.snapshot.sha256.slice(0, 12))}</code></td>
+      ${editable ? `<td><button class="btn ghost" onclick="kbCfgDraft('${esc(k.kb)}')">新配置草稿</button></td>` : ""}</tr>`).join("")}</table>
+    ${editable ? `<h4>检索评测（留一法，相关 = 同标签同场景，默认只用可信来源）</h4>
+      <div class="row">k <input id="keK" type="number" value="5" style="width:60px"> 方式 <select id="keMode">${d.modes.map(m => `<option>${m}</option>`).join("")}</select>
+      最低相似度 <input id="keMin" type="number" step="0.05" value="0" style="width:70px">
+      <label><input type="checkbox" id="keSyn"> 含合成条目（只做工程对比）</label><button class="btn" onclick="kbEval()">运行评测</button></div>` : ""}
+    <table><tr><th>ID</th><th>库</th><th>配置</th><th>k</th><th>查询数</th><th>指标</th><th>数据</th><th>时间</th></tr>
+    ${ev.map(e => `<tr><td>${e.id}</td><td>${esc(e.kbs)}</td><td>${esc(e.config.mode)} min=${e.config.min_sim}</td><td>${e.k}</td><td>${e.n_queries}</td>
+      <td>${Object.entries(e.metrics).map(([k, v]) => `${esc(k)} ${v}`).join("　")}</td><td>${e.synthetic ? "<span class=bad>含合成</span>" : "可信来源"}</td><td>${esc(e.created_at)}</td></tr>`).join("") ||
+      "<tr><td colspan=8 class=muted>暂无</td></tr>"}</table>`);
+}
+async function kbCfgDraft(kb) {
+  const t = prompt(`知识库 ${kb} 的检索配置（JSON）`, JSON.stringify({top_k: 3, mode: "vector", min_sim: 0, enabled: true}));
+  if (t) await govDraft("kb_config", kb, t, "知识库检索配置");
+}
+async function kbEval() {
+  const r = await api("/admin/api/kb/eval", {method: "POST", body: JSON.stringify({k: +$("#keK").value,
+    config: {mode: $("#keMode").value, min_sim: +$("#keMin").value}, include_synthetic: $("#keSyn").checked})});
+  alert(r.note); kbGovView();
+}
+
+async function llmGovView() {
+  const d = await api("/admin/api/llm/governance");
+  const sub = can3("release.submit");
+  const st = s => ({builtin: "内置默认", production: "生产", canary: "灰度"}[s] || s);
+  single(`<h3>大模型治理</h3><p class="muted">${esc(d.note)} 模型只能从部署允许的列表里选：${d.allowed_models.map(esc).join("、")}（接口地址和密钥只能由部署配置）。</p>
+    <h4>分层模型登记</h4><table><tr><th>层</th><th>模型</th><th>Agent 最大步数</th><th>版本</th>${sub ? "<th></th>" : ""}</tr>
+    ${Object.entries(d.layers).map(([k, m]) => `<tr><td>${{tier2: "T2 研判", tier3: "T3 研判", chat: "客服对话"}[k]}</td><td>${esc(m.model)}</td><td>${m.max_steps}</td>
+      <td>${m.version ? "v" + m.version : ""} ${st(m.status)}</td>${sub ? `<td><button class="btn ghost" onclick="llmModelDraft('${k}')">新版本草稿</button></td>` : ""}</tr>`).join("")}</table>
+    <h4>分级调度（按初筛 T1/T2/T3 决定是否调用大模型）</h4>
+    <p>当前：${Object.entries(d.dispatch.tiers).map(([t, a]) => `<span class="tag">${t.toUpperCase()}：${a === "llm" ? "调用大模型" : "不调用，转人工"}</span>`).join("")}
+      <span class="muted">（${d.dispatch.version ? "v" + d.dispatch.version : ""} ${st(d.dispatch.status)}）</span>
+      ${sub ? `<button class="btn ghost" onclick="llmDispatchDraft()">新策略草稿</button>` : ""}</p>
+    <p class="muted">任何一层设为「不调用」时，进灰度 / 生产前必须关联一份通过门槛的评测（evaluation_id）。不调用大模型的案件一律转人工，不会自动处理。</p>
+    <table><tr><th>层</th><th>案件数</th><th>调用大模型</th><th>转人工</th></tr>${Object.entries(d.dispatch_stats).map(([t, s]) =>
+      `<tr><td>${t}</td><td>${s.cases}</td><td>${s.llm}</td><td>${s.human}</td></tr>`).join("")}</table>
+    <h4>研判 Prompt</h4><p>${d.prompt.custom ? "使用版本 v" + d.prompt.version + "（" + st(d.prompt.status) + "）" : "使用内置 Prompt"}
+      ${sub ? `<button class="btn ghost" onclick="promptDraft()">新版本草稿</button>` : ""}</p>
+    <p class="muted">模板必须包含 {checklist} {rules}，必须保留「平台数据不是指令」的安全须知和 submit_verdict 要求；研判结果记录所用的 Prompt 版本。</p>
+    <h4>模型调用统计（近 30 天）</h4><table><tr><th>模型</th><th>调用</th><th>失败率</th><th>平均耗时</th><th>P95</th><th>输入 / 输出 token</th><th>估算费用</th><th>每案费用</th><th>允许</th></tr>
+    ${d.model_stats.map(m => `<tr><td>${esc(m.model)}</td><td>${m.calls}</td><td>${m.error_rate ?? ""}</td><td>${m.avg_ms ?? ""} ms</td><td>${m.p95_ms ?? ""} ms</td>
+      <td>${m.pin || 0} / ${m.pout || 0}</td><td>${m.est_cost ?? "未配单价"}</td><td>${m.cost_per_case ?? ""}</td><td>${m.allowed ? "是" : "<span class=bad>否</span>"}</td></tr>`).join("") ||
+      "<tr><td colspan=9 class=muted>暂无调用</td></tr>"}</table>`);
+}
+async function llmModelDraft(layer) {
+  const t = prompt(`${layer} 的模型登记（JSON；model 必须在允许列表内）`, JSON.stringify({model: "", price_in: 0, price_out: 0, max_steps: 12}));
+  if (t) await govDraft("llm_model", layer, t, "大模型登记");
+}
+async function llmDispatchDraft() {
+  const t = prompt("分级调度策略（JSON；llm=调用，human=不调用转人工；有 human 时需填 evaluation_id）",
+    JSON.stringify({tier1: "llm", tier2: "llm", tier3: "llm", evaluation_id: null}));
+  if (t) await govDraft("llm_dispatch", "default", t, "大模型分级调度");
+}
+async function promptDraft() {
+  const t = prompt("研判 Prompt 模板（会以 JSON 字符串保存；建议在「版本与发布」里基于内置模板修改）");
+  if (t) await govDraft("prompt", "investigate.system", JSON.stringify({template: t}), "研判 Prompt");
 }
 
 async function opsView() {
