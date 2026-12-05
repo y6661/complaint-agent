@@ -215,7 +215,7 @@ def transition(oid: int, to: str, actor: str, can=lambda perm: False, reason: st
         if actor == o["created_by"]:
             raise PermissionError("职责分离：创建者不能审批或发布自己创建的版本")
     if to in ("review", "canary", "production"):
-        errs = run_checks(dict(o, _to=to))
+        errs = run_checks(dict(o, _to=to, _from=frm, _actor=actor, _can_production=bool(can("release.production"))))
         if errs:
             log(actor, o["kind"], o["key"], o["version"], f"{frm}->{to}", {"status": frm}, {"errors": errs}, reason, ticket,
                 result="rejected")
@@ -270,7 +270,8 @@ def rollback(kind: str, key: str, actor: str, can=lambda perm: False, reason: st
         db.x("UPDATE gov_objects SET status='production', paused=0, updated_at=? WHERE id=?", (db.now(), prev["id"]))
         p = get(prev["id"])
         log(actor, kind, key, p["version"], "rollback", {"production": cur["version"] if cur else None},
-            {"production": p["version"]}, reason or "回滚到上一个稳定版本")
+            {"production": p["version"], "release_gate": "紧急回滚不经过八项发布校验和实验门禁（已审计豁免）"},
+            reason or "回滚到上一个稳定版本")
     return get(prev["id"])
 
 
@@ -281,7 +282,8 @@ def pause(kind: str, key: str, paused: bool, actor: str, reason: str = "") -> di
         raise ValueError("没有生产版本可暂停")
     _hooks(cur, "production", "pause" if paused else "resume", actor)
     db.x("UPDATE gov_objects SET paused=?, updated_at=? WHERE id=?", (int(paused), db.now(), cur["id"]))
-    log(actor, kind, key, cur["version"], "pause" if paused else "resume", {"paused": cur["paused"]}, {"paused": paused}, reason)
+    log(actor, kind, key, cur["version"], "pause" if paused else "resume", {"paused": cur["paused"]},
+        {"paused": paused, "release_gate": "安全暂停 / 恢复不经过发布门禁（已审计豁免）"}, reason)
     return get(cur["id"])
 
 
@@ -333,3 +335,6 @@ def history(kind: str, key: str) -> list[dict]:
 
 def approvals(oid: int) -> list[dict]:
     return db.q("SELECT * FROM gov_approvals WHERE object_id=? ORDER BY id", (oid,))
+
+
+from . import releasegate  # noqa: E402,F401  八项发布校验（注册为对所有类型生效的生产发布检查）

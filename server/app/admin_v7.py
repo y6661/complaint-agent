@@ -6,7 +6,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import cockpit, dr, experiments, kpi, reviewops, rules, staff_access
+from . import alerting, cockpit, dr, experiments, kpi, opsconfig, reviewops, rules, scheduler, staff_access
 from .admin_v3 import can_fn
 from .main import actor, perm
 
@@ -225,3 +225,47 @@ def dr_verify(name: str, staff: dict = Depends(perm("dr.run"))):
 @router.post("/dr/{name}/drill")
 def dr_drill(name: str, staff: dict = Depends(perm("dr.run"))):
     return _call(dr.drill, name, actor(staff))
+
+
+@router.post("/dr/{name}/offsite")
+def dr_offsite(name: str, staff: dict = Depends(perm("dr.run"))):
+    return _call(dr.offsite_copy, name, actor(staff))
+
+
+@router.post("/dr/{name}/offsite/verify")
+def dr_offsite_verify(name: str, staff: dict = Depends(perm("dr.run"))):
+    return _call(dr.offsite_verify, name)
+
+
+# ---------------- Aris 2026-12-06：运维参数、SLA 升级、外部告警 ----------------
+class OpsSettingIn(BaseModel):
+    value: dict
+
+
+@router.get("/ops/settings")
+def ops_settings(staff: dict = Depends(perm("ops.settings.read"))):
+    return {"settings": opsconfig.all_settings(), "sla_tiers": opsconfig.SLA_CN,
+            "scheduler": scheduler.runs(20)}
+
+
+@router.put("/ops/settings/{key}")
+def ops_setting_put(key: str, body: OpsSettingIn, staff: dict = Depends(perm("ops.settings"))):
+    return {"ok": True, "value": _call(opsconfig.put, key, body.value, actor(staff))}
+
+
+@router.post("/review/sla/sweep")
+def review_sla_sweep(staff: dict = Depends(perm("review.assign"))):
+    return {"escalated": reviewops.sla_sweep(actor(staff))}
+
+
+@router.get("/alerts/channels")
+def alert_channels(limit: int = 50, staff: dict = Depends(perm("alert.manage"))):
+    return {"channels": alerting.channel_status(), "policy": opsconfig.get("alert_policy"), "outbox": alerting.outbox(limit),
+            "state": alerting.db.q("SELECT * FROM alert_state ORDER BY last_seen DESC LIMIT 100")}
+
+
+@router.post("/alerts/dispatch")
+def alert_dispatch(staff: dict = Depends(perm("alert.manage"))):
+    r = alerting.dispatch()
+    rules.audit(0, actor(staff), "手动外发告警", {"deliveries": r["deliveries"], "active": r["active"]})
+    return r

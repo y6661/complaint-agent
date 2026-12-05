@@ -1303,16 +1303,19 @@ async function revOpsView() {
   const kc = can3("correction.read") ? await api("/admin/api/corrections/candidates") : null;
   const p = q.policy;
   single(`<h3>审核调度与质检</h3>
-    <p class="muted">审核策略 ${p.source === "lifecycle" ? "v" + p.version : "内置默认（只排序和提示 SLA，不开双人复核）"}；SLA：${esc(Object.entries(p.sla_hours).map(([k, v]) => k + " " + v + "h").join("、"))}；
-      双人复核：${p.double_review.heavy ? "重处罚 " : ""}${p.double_review.high_risk ? "高危 " : ""}${esc(p.double_review.scenarios.join("、"))}${!p.double_review.heavy && !p.double_review.high_risk && !p.double_review.scenarios.length ? "未开启" : ""}；
+    <p class="muted">审核策略 ${p.source === "lifecycle" ? "v" + p.version : "内置默认"}；SLA（响应 / 处理，分钟）：${esc(["urgent_high", "high", "normal", "low", "appeal"].map(k => (V8_RISK[k]) + " " + p.sla[k].response + "/" + p.sla[k].handle).join("、"))}
+      （运维参数 review_sla，超时只告警和升级，不自动处罚）；
+      强制双人独立盲审：重处罚、高危、重大证据冲突、重处罚申诉（底线，不能关闭）${p.double_review.scenarios.length ? "；另加场景：" + esc(p.double_review.scenarios.join("、")) : ""}；
       盲审：${p.blind ? "是" : "否"}；高危升级：${esc(p.escalate_high_risk_to || "未开启")}。
       修改审核策略：${can3("review.policy") ? '<button class="btn ghost" onclick="rpDraft()">新版本草稿</button>' : "需要治理负责人"}（走版本与发布审批）</p>
     <h4>待审队列（按风险、影响、等待时长排序）</h4>
     ${can3("review.assign") ? '<button class="btn" onclick="rvAuto()">按技能和负载自动分配</button>' : ""}
-    <table><tr><th>案件</th><th>类型</th><th>风险</th><th>复核方式</th><th>建议处罚</th><th>等待 / SLA</th><th>得分</th><th>审核员</th><th>意见数</th></tr>${q.items.map(x =>
-      `<tr><td>${esc(x.no)}</td><td>${x.kind === "appeal" ? "申诉" : "举报"}</td><td>${esc(x.risk)}</td><td>${esc(ov.tiers[x.tier] || x.tier)}</td>
+    ${can3("review.assign") ? '<button class="btn ghost" onclick="rvSweep()">SLA 超时升级（只记审计和告警）</button>' : ""}
+    <table><tr><th>案件</th><th>类型</th><th>风险</th><th>复核方式</th><th>建议处罚</th><th>已等待 / 响应 / 处理（分钟）</th><th>得分</th><th>审核员</th><th>意见数</th></tr>${q.items.map(x =>
+      `<tr><td>${esc(x.no)}</td><td>${x.kind === "appeal" ? "申诉" : "举报"}</td><td>${esc(x.risk_cn || x.risk)}</td><td>${esc(ov.tiers[x.tier] || x.tier)}${x.forced && x.forced.length ? '<br><span class="muted">强制：' + esc(x.forced.join("、")) + "</span>" : ""}</td>
        <td>${esc(x.proposed.join(" / "))}${x.heavy ? ' <span class="bad">重</span>' : ""}</td>
-       <td class="${x.overdue ? "bad" : ""}">${x.waited_h}h / ${x.sla_h}h</td><td>${x.score}</td><td>${esc(x.assignee || "未分配")}</td><td>${x.votes}</td></tr>`).join("") ||
+       <td>${x.waited_min} / <span class="${x.response_overdue ? "bad" : ""}">${x.response_min}${x.responded_at ? "（已响应）" : ""}</span> / <span class="${x.handle_overdue ? "bad" : ""}">${x.handle_min}</span>${x.escalate ? ' <span class="bad">升级</span>' : ""}</td>
+       <td>${x.score}</td><td>${esc(x.assignee || "未分配")}</td><td>${x.votes}</td></tr>`).join("") ||
       "<tr><td colspan=9 class=muted>暂无</td></tr>"}</table>
     ${qa ? `<h4>质检抽检（合格率 ${V7_PCT(qa.stats.pass_rate)}，待判定 ${qa.stats.open}）</h4>
       ${can3("qa.sample") ? '<button class="btn" onclick="qaSample()">按六类抽样（近 30 天）</button>' : ""}
@@ -1330,10 +1333,12 @@ async function revOpsView() {
 }
 async function rpDraft() {
   const ov = await api("/admin/api/review/overview");
-  const p = ov.policy; const t = prompt("审核策略（JSON；sla_hours / double_review / blind / escalate_high_risk_to(admin) / skills / max_load）",
-    JSON.stringify({sla_hours: p.sla_hours, double_review: p.double_review, blind: p.blind, escalate_high_risk_to: p.escalate_high_risk_to, skills: p.skills, max_load: p.max_load}));
+  const p = ov.policy; const t = prompt("审核策略（JSON；double_review.scenarios（额外双审场景）/ blind / escalate_high_risk_to(admin) / skills / max_load。SLA 在容灾页的运维参数里改）",
+    JSON.stringify({double_review: {scenarios: p.double_review.scenarios}, blind: p.blind, escalate_high_risk_to: p.escalate_high_risk_to, skills: p.skills, max_load: p.max_load}));
   if (t) await govDraft("review_policy", "default", t, "审核策略");
 }
+const V8_RISK = {urgent_high: "紧急高危", high: "一般高危", normal: "普通违规", low: "低风险", appeal: "申诉"};
+async function rvSweep() { const r = await api("/admin/api/review/sla/sweep", {method: "POST"}); alert(`新升级 ${r.escalated.length} 个案件（不改变案件状态）`); revOpsView(); }
 async function rvAuto() { const r = await api("/admin/api/review/auto-assign", {method: "POST"}); alert(`已分配 ${r.assigned.length} 个案件`); revOpsView(); }
 async function qaSample() { const r = await api("/admin/api/qa/sample", {method: "POST", body: JSON.stringify({days: 30, per_kind: 5})}); alert(`抽中 ${r.n} 个案件`); revOpsView(); }
 async function qaJudge(id, passed) {
@@ -1386,17 +1391,22 @@ async function drView() {
   const d = await api("/admin/api/dr/status");
   const sc = can3("scope.manage") ? await api("/admin/api/scopes") : null;
   single(`<h3>容灾备份与数据范围</h3>
-    <p>RPO 目标：${d.targets.rpo_hours ?? "未设定"} 小时，实测（最近备份距今）：${V7_NUM(d.measured.rpo_hours)} 小时
-      ${d.meets.rpo === null ? "" : d.meets.rpo ? '<span class="ok">达标</span>' : '<span class="bad">未达标</span>'}<br>
-      RTO 目标：${d.targets.rto_minutes ?? "未设定"} 分钟，实测（最近一次恢复演练耗时）：${V7_NUM(d.measured.rto_minutes)} 分钟
-      ${d.meets.rto === null ? "" : d.meets.rto ? '<span class="ok">达标</span>' : '<span class="bad">未达标</span>'}
-      ${d.targets.note ? `<br><span class="muted">${esc(d.targets.note)}</span>` : ""}</p>
+    <p>总体：${d.compliant ? '<span class="ok">达标</span>' : '<span class="bad">未达标</span>'}${d.gaps.length ? "<br>" + d.gaps.map(g => '<span class="bad">· ' + esc(g) + "</span>").join("<br>") : ""}</p>
+    <p>RPO 目标：${d.targets.rpo_hours} 小时，实测（最近备份距今）：${V7_NUM(d.measured.rpo_hours)} 小时
+      ${d.meets.rpo ? '<span class="ok">达标</span>' : '<span class="bad">未达标</span>'}<br>
+      RTO 目标：${d.targets.rto_minutes} 分钟，实测（最近一次成功恢复演练耗时）：${V7_NUM(d.measured.rto_minutes)} 分钟
+      ${d.meets.rto ? '<span class="ok">达标</span>' : '<span class="bad">未达标</span>'}<br>
+      定时备份：${esc(d.schedule.status)}${d.schedule.enabled ? "（每 " + d.schedule.interval_minutes + " 分钟）" : ""}${d.schedule.last_run ? "，上次 " + esc(d.schedule.last_run.started_at) + (d.schedule.last_run.ok ? "" : " 失败") : ""}<br>
+      异地加密备份：${esc(d.offsite.status)}${d.offsite.last_copy ? "，最近副本 " + esc(d.offsite.last_copy.backup) + (d.offsite.last_copy.ok ? "" : "（核对失败）") : ""}
+      <br><span class="muted">${esc(d.targets.source)}</span></p>
+    ${can3("ops.settings.read") ? '<button class="btn ghost" onclick="opsSettingsView()">运维参数（SLA / 容灾 / 告警）</button>' : ""}
+    ${can3("alert.manage") ? '<button class="btn ghost" onclick="alertView()">外部告警通道</button>' : ""}
     <p class="muted">全量备份包含数据库（案件、审计日志、规则 / Prompt / 工作流 / 模型版本、向量原文与版本、标注、数据集、实验）、rules.json、模型文件、知识库原文、导入和上传文件；
       不含密钥（需要单独保管）。恢复演练在临时目录进行，不碰线上数据。</p>
     ${can3("dr.run") ? '<button class="btn" onclick="drBackup()">立即全量备份</button>' : ""}
     <table><tr><th>备份</th><th>时间</th><th>文件数</th><th>大小</th><th>案件 / 审计</th><th></th></tr>${d.backups.map(b =>
       `<tr><td>${esc(b.name)}</td><td>${esc(b.created_at)}</td><td>${b.files}</td><td>${(b.bytes / 1048576).toFixed(2)} MB</td><td>${b.row_counts.cases ?? "-"} / ${b.row_counts.audit ?? "-"}</td>
-       <td>${can3("dr.run") ? `<button class="btn ghost" onclick="drAct('${esc(b.name)}','verify')">校验</button><button class="btn ghost" onclick="drAct('${esc(b.name)}','drill')">恢复演练</button>` : ""}</td></tr>`).join("") ||
+       <td>${can3("dr.run") ? `<button class="btn ghost" onclick="drAct('${esc(b.name)}','verify')">校验</button><button class="btn ghost" onclick="drAct('${esc(b.name)}','drill')">恢复演练</button>${d.offsite.ready ? `<button class="btn ghost" onclick="drAct('${esc(b.name)}','offsite')">写异地加密副本</button><button class="btn ghost" onclick="drAct('${esc(b.name)}','offsite/verify')">核对异地副本</button>` : ""}` : ""}</td></tr>`).join("") ||
       "<tr><td colspan=6 class=muted>还没有全量备份</td></tr>"}</table>
     <h4>恢复演练记录</h4><table><tr><th>时间</th><th>备份</th><th>结果</th><th>耗时</th><th>执行人</th></tr>${d.drills.map(x =>
       `<tr><td>${esc(x.created_at)}</td><td>${esc(x.backup)}</td><td>${x.ok ? '<span class="ok">通过</span>' : '<span class="bad">失败</span>'}</td><td>${x.seconds}s</td><td>${esc(x.actor)}</td></tr>`).join("") ||
@@ -1409,9 +1419,38 @@ async function drView() {
 async function drBackup() { const r = await api("/admin/api/dr/backup", {method: "POST"}); alert(`备份完成：${r.name}，${r.files} 个文件，用时 ${r.seconds}s`); drView(); }
 async function drAct(name, act) {
   const r = await api(`/admin/api/dr/${encodeURIComponent(name)}/${act}`, {method: "POST"});
-  alert(act === "verify" ? (r.ok ? `校验通过（${r.checked} 个文件）` : "校验失败：" + r.mismatched.join("、")) : (r.ok ? `演练通过，用时 ${r.seconds}s` : "演练失败：" + JSON.stringify(r)));
+  alert(act === "verify" ? (r.ok ? `校验通过（${r.checked} 个文件）` : "校验失败：" + r.mismatched.join("、")) : act === "drill" ? (r.ok ? `演练通过，用时 ${r.seconds}s` : "演练失败：" + JSON.stringify(r))
+    : (r.ok ? "异地副本核对一致" : "异地副本核对失败"));
   drView();
 }
+// ---------- Aris 2026-12-06：运维参数与外部告警 ----------
+async function opsSettingsView() {
+  const d = await api("/admin/api/ops/settings");
+  single(`<h3>运维参数</h3><p class="muted">只影响排序、提示、备份和告警，不影响任何案件的判定和处罚；修改留审计。密钥和 Webhook 地址只放服务器环境变量，这里只填变量名。</p>
+    <table><tr><th>参数</th><th>当前值</th><th>修改人</th><th></th></tr>${Object.entries(d.settings).map(([k, s]) =>
+      `<tr><td>${esc(s.name)}<br><span class="muted">${esc(k)}</span></td><td><code>${esc(JSON.stringify(s.value))}</code></td><td>${esc(s.updated_by || "默认")}${s.updated_at ? "<br>" + esc(s.updated_at) : ""}</td>
+       <td>${can3("ops.settings") ? `<button class="btn ghost" onclick="opsSettingsEdit('${esc(k)}')">修改</button>` : ""}</td></tr>`).join("")}</table>
+    <h4>定时任务记录</h4><table><tr><th>时间</th><th>任务</th><th>结果</th><th>耗时</th></tr>${d.scheduler.map(r =>
+      `<tr><td>${esc(r.started_at)}</td><td>${esc(r.task)}</td><td>${r.ok ? '<span class="ok">成功</span>' : '<span class="bad">失败</span>'}</td><td>${r.seconds}s</td></tr>`).join("") || "<tr><td colspan=4 class=muted>暂无</td></tr>"}</table>`);
+}
+async function opsSettingsEdit(key) {
+  const d = await api("/admin/api/ops/settings");
+  const t = prompt(`${d.settings[key].name}（JSON）`, JSON.stringify(d.settings[key].value));
+  if (!t) return;
+  let value; try { value = JSON.parse(t); } catch (e) { alert("不是合法 JSON"); return; }
+  await api(`/admin/api/ops/settings/${encodeURIComponent(key)}`, {method: "PUT", body: JSON.stringify({value})}); opsSettingsView();
+}
+async function alertView() {
+  const d = await api("/admin/api/alerts/channels");
+  single(`<h3>外部告警通道</h3><p class="muted">默认不启用、不发送。外发内容只有告警名称、级别、数量和说明，不带案件编号和用户信息，并对数字、邮箱、链接参数打码。
+      去重 ${d.policy.dedupe_minutes} 分钟，每小时最多 ${d.policy.max_per_hour} 条，恢复通知 ${d.policy.recovery_notice ? "开" : "关"}。</p>
+    <table><tr><th>通道</th><th>状态</th><th>最低级别</th></tr>${Object.values(d.channels).map(c =>
+      `<tr><td>${esc(c.name)}</td><td>${esc(c.status)}</td><td>${esc(c.min_level || "-")}</td></tr>`).join("")}</table>
+    <button class="btn" onclick="alertDispatch()">立即检查并外发</button>
+    <h4>外发记录</h4><table><tr><th>时间</th><th>通道</th><th>类型</th><th>级别</th><th>内容</th><th>结果</th></tr>${d.outbox.map(o =>
+      `<tr><td>${esc(o.created_at)}</td><td>${esc(o.channel)}</td><td>${o.kind === "recovery" ? "恢复" : "告警"}</td><td>${esc(o.level)}</td><td>${esc(o.text)}</td><td>${esc(o.status)}</td></tr>`).join("") || "<tr><td colspan=6 class=muted>暂无</td></tr>"}</table>`);
+}
+async function alertDispatch() { const r = await api("/admin/api/alerts/dispatch", {method: "POST"}); alert(`当前告警 ${r.active} 条，外发 ${r.deliveries.length} 条（${r.deliveries.map(x => x.status).join("、") || "无"}）`); alertView(); }
 async function scEdit(name) {
   const t = prompt(`${name} 的数据范围（JSON；留空 = 取消限制）`, '{"scenarios": [], "environments": [], "operations": [], "production_release": true}');
   if (t === null) return;

@@ -8,7 +8,11 @@
 - 不包含密钥（secret.key、脱敏密钥、.env）：密钥要单独保管，清单里只列出需要另外恢复的文件名。
 每个文件记录 SHA-256，verify() 重新计算核对；drill() 把备份复制到临时目录打开、做完整性检查、核对行数，
 记录实际恢复耗时（RTO 实测）和最近一次备份距今的时间（RPO 实测）。演练不碰线上数据库。
-RPO / RTO 目标在 rules.json 的 dr_targets（rpo_hours / rto_minutes）里配置，系统不预设，需要你决定。
+RPO / RTO 目标（Aris 2026-12-06 决策 4）：RPO ≤ 1 小时、RTO ≤ 120 分钟，管理员可在运维参数 dr_targets 里调整。
+定时备份（dr_schedule，默认关闭）由 scheduler.py 的后台线程执行；异地加密备份（dr_offsite，默认关闭）把备份打包、
+加密后写到另一个目录（另一块盘 / 另一台机器的共享目录 / 网盘挂载目录），写完立即解密核对哈希。
+加密用可选依赖 cryptography（Fernet）；没装、没配密钥、没配目录时如实显示「不可用 / 未配置」，绝不写未加密的异地副本。
+没有备份、没有演练、没有定时任务时，status() 如实显示「未达标 / 未配置」，不估算、不伪造。
 """
 from __future__ import annotations
 
@@ -26,6 +30,10 @@ from . import config, db
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS dr_drills (
   id INTEGER PRIMARY KEY AUTOINCREMENT, backup TEXT, ok INTEGER, seconds REAL, detail TEXT, actor TEXT, created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS dr_offsite_copies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, backup TEXT, path TEXT, sha256 TEXT, bytes INTEGER, ok INTEGER, detail TEXT,
+  actor TEXT, created_at TEXT
 );
 """
 with db._lock:
@@ -148,23 +156,134 @@ def drill(name: str, actor: str) -> dict:
     return {"backup": name, "ok": ok, "seconds": secs, **detail}
 
 
+# ---------------- 异地加密备份 ----------------
+def _cipher(key_env: str):
+    """返回 Fernet 加密器；缺依赖或缺密钥时抛 RuntimeError（调用方如实显示，不降级成明文）。"""
+    try:
+        from cryptography.fernet import Fernet  # 可选依赖，见 DEPENDENCIES.md
+    except ImportError:
+        raise RuntimeError("不可用：没有安装可选依赖 cryptography，不能加密，所以不写异地副本")
+    raw = config.env(key_env, "")
+    if not raw:
+        raise RuntimeError(f"未配置：环境变量 {key_env} 没有设置加密密钥")
+    import base64
+    try:
+        return Fernet(raw.encode())
+    except (ValueError, TypeError):
+        return Fernet(base64.urlsafe_b64encode(hashlib.sha256(raw.encode()).digest()))
+
+
+def offsite_state() -> dict:
+    from . import opsconfig
+    o = opsconfig.get("dr_offsite")
+    st = {"enabled": o["enabled"], "target_dir": o["target_dir"], "key_env": o["key_env"], "ready": False}
+    if not o["enabled"]:
+        st["status"] = "未启用"
+        return st
+    if not o["target_dir"] or not Path(o["target_dir"]).is_absolute():
+        st["status"] = "未配置：没有填写异地目录"
+        return st
+    if not Path(o["target_dir"]).exists():
+        st["status"] = "未配置：异地目录不存在或没有挂载"
+        return st
+    try:
+        _cipher(o["key_env"])
+    except RuntimeError as e:
+        st["status"] = str(e)
+        return st
+    st["ready"], st["status"] = True, "已配置（系统无法判断目录是否真在异地，请确认是另一台机器或网盘挂载）"
+    return st
+
+
+def offsite_copy(name: str, actor: str) -> dict:
+    import io
+    import zipfile
+    from . import opsconfig, rules
+    base = _dir(name)
+    st = offsite_state()
+    if not st["ready"]:
+        raise ValueError(f"异地加密备份{st['status']}")
+    o = opsconfig.get("dr_offsite")
+    f = _cipher(o["key_env"])
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in sorted(base.rglob("*")):
+            if p.is_file():
+                z.write(p, str(p.relative_to(base)).replace("\\", "/"))
+    plain = buf.getvalue()
+    digest = hashlib.sha256(plain).hexdigest()
+    token = f.encrypt(plain)
+    out = Path(o["target_dir"]) / f"{name}.zip.enc"
+    tmp = out.with_suffix(".tmp")
+    tmp.write_bytes(token)
+    tmp.replace(out)
+    ok = hashlib.sha256(f.decrypt(out.read_bytes())).hexdigest() == digest
+    (Path(o["target_dir"]) / f"{name}.sha256").write_text(digest + "\n", encoding="utf-8")
+    detail = {"plain_bytes": len(plain), "encrypted": True, "verified_decrypt": ok}
+    db.x("INSERT INTO dr_offsite_copies(backup,path,sha256,bytes,ok,detail,actor,created_at) VALUES(?,?,?,?,?,?,?,?)",
+         (name, str(out), digest, len(token), int(ok), json.dumps(detail, ensure_ascii=False), actor, db.now()))
+    rules.audit(0, actor, "异地加密备份", {"backup": name, "ok": ok, "bytes": len(token)})
+    if not ok:
+        raise ValueError("异地副本解密核对不一致，请检查目标目录")
+    return {"backup": name, "path": str(out), "sha256": digest, "bytes": len(token), **detail}
+
+
+def offsite_verify(name: str) -> dict:
+    """完整性校验：解密异地副本，核对打包时记录的 SHA-256。"""
+    from . import opsconfig
+    st = offsite_state()
+    if not st["ready"]:
+        raise ValueError(f"异地加密备份{st['status']}")
+    o = opsconfig.get("dr_offsite")
+    p = Path(o["target_dir"]) / f"{name}.zip.enc"
+    rec = db.one("SELECT sha256 FROM dr_offsite_copies WHERE backup=? ORDER BY id DESC LIMIT 1", (name,))
+    if not p.exists() or not rec:
+        raise ValueError("没有这份异地副本")
+    ok = hashlib.sha256(_cipher(o["key_env"]).decrypt(p.read_bytes())).hexdigest() == rec["sha256"]
+    return {"backup": name, "ok": ok}
+
+
+def _age_hours(ts: str | None):
+    if not ts:
+        return None
+    return round((dt.datetime.now() - dt.datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S")).total_seconds() / 3600, 2)
+
+
 def status() -> dict:
-    from . import rules
-    t = rules.load_cfg().get("dr_targets") or {}
+    from . import opsconfig
+    t = opsconfig.get("dr_targets")
+    sch = opsconfig.get("dr_schedule")
     bs = listing()
-    age = None
-    if bs:
-        age = round((dt.datetime.now() - dt.datetime.strptime(bs[0]["created_at"], "%Y-%m-%d %H:%M:%S")).total_seconds() / 3600, 2)
+    age = _age_hours(bs[0]["created_at"]) if bs else None
     last = db.one("SELECT * FROM dr_drills ORDER BY id DESC LIMIT 1")
     if last:
         last["detail"] = json.loads(last["detail"] or "{}")
-    rto_min = round(last["seconds"] / 60, 3) if last else None
+    rto_min = round(last["seconds"] / 60, 3) if last and last["ok"] else None
+    run = db.one("SELECT * FROM scheduler_runs WHERE task='dr_backup' ORDER BY id DESC LIMIT 1") \
+        if db.one("SELECT 1 FROM sqlite_master WHERE name='scheduler_runs'") else None
+    off = offsite_state()
+    last_off = db.one("SELECT backup, ok, bytes, created_at FROM dr_offsite_copies ORDER BY id DESC LIMIT 1")
+    meets = {"rpo": age is not None and age <= t["rpo_hours"], "rto": rto_min is not None and rto_min <= t["rto_minutes"],
+             "schedule": bool(sch["enabled"]), "offsite": bool(off["ready"] and last_off and last_off["ok"])}
+    gaps = []
+    if age is None:
+        gaps.append("没有任何备份，RPO 未达标")
+    elif not meets["rpo"]:
+        gaps.append(f"最近一次备份在 {age} 小时前，超过 RPO {t['rpo_hours']} 小时")
+    if rto_min is None:
+        gaps.append("没有成功的恢复演练，RTO 无实测值，未达标")
+    elif not meets["rto"]:
+        gaps.append(f"最近一次演练恢复用了 {rto_min} 分钟，超过 RTO {t['rto_minutes']} 分钟")
+    if not sch["enabled"]:
+        gaps.append("定时备份未启用：RPO 无法持续保证")
+    if not meets["offsite"]:
+        gaps.append("异地加密备份" + off["status"] if not off["ready"] else "异地加密备份还没有成功的副本")
     return {"backups": bs, "latest_age_hours": age, "last_drill": last,
-            "targets": {"rpo_hours": t.get("rpo_hours"), "rto_minutes": t.get("rto_minutes"),
-                        "note": "" if t else "RPO / RTO 目标没有设定，需要你决定（rules.json 的 dr_targets）"},
-            "meets": {"rpo": (age is not None and age <= t["rpo_hours"]) if t.get("rpo_hours") else None,
-                      "rto": (rto_min is not None and rto_min <= t["rto_minutes"]) if t.get("rto_minutes") else None},
+            "targets": {"rpo_hours": t["rpo_hours"], "rto_minutes": t["rto_minutes"], "source": "运维参数 dr_targets（管理员可调整）"},
+            "meets": meets, "compliant": all(meets.values()), "gaps": gaps,
             "measured": {"rpo_hours": age, "rto_minutes": rto_min},
+            "schedule": {**sch, "status": "已启用" if sch["enabled"] else "未启用", "last_run": run},
+            "offsite": {**off, "last_copy": last_off},
             "drills": db.q("SELECT id, backup, ok, seconds, actor, created_at FROM dr_drills ORDER BY id DESC LIMIT 20")}
 
 

@@ -86,6 +86,11 @@ def validate_scene(spec: dict, key: str = ""):
     sc = spec.get("scenarios")
     if not isinstance(sc, list) or not sc or not all(isinstance(x, str) and x for x in sc):
         raise ValueError("scenarios 须为非空的违规场景列表")
+    from . import rules
+    known = {r.get("scenario") for r in rules.load_cfg()["rules"].values() if r.get("scenario")}
+    unknown = [x for x in sc if x not in known]
+    if unknown:  # Aris 2026-12-06：禁止编造场景，只能选规则里已有的违规场景
+        raise ValueError(f"不存在的违规场景：{'、'.join(unknown)}（可选：{'、'.join(sorted(known))}）")
     for p, choice in (spec.get("choices") or {}).items():
         if p not in OUTCOMES:
             raise ValueError(f"未知原则 {p}")

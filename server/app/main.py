@@ -599,6 +599,17 @@ def case_appeal(cid: int, body: Decision, staff: dict = Depends(perm("case.revie
     outcome = body.outcome or ("revoke" if body.accept else "uphold")
     if outcome in ("revoke", "partial") and staff["role"] != "admin":
         raise HTTPException(403, "撤销处罚需要 admin 角色")
+    if outcome != "need_evidence":
+        if c["status"] not in ("pending_review", "needs_evidence"):
+            raise HTTPException(409, "该申诉已处理")
+        try:  # Aris 2026-12-06 决策 5：重处罚申诉强制双人独立盲审，申诉每一票都不能是原定案人员
+            reviewops.vote(c, actor(staff), staff["role"], outcome, "", body.penalty if outcome == "partial" else "", body.reason)
+        except reviewops.NeedsMore as e:
+            return {"ok": True, "pending": e.info}
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
+        except ValueError as e:
+            raise HTTPException(409, str(e))
     try:
         rules.resolve_appeal(cid, actor(staff), outcome in ("revoke", "partial"),
                              body.reason or rules.APPEAL_OUTCOMES.get(outcome, ""), outcome, body.penalty)
@@ -653,7 +664,7 @@ def put_rules(cfg: dict, staff: dict = Depends(require_admin)):
             raise HTTPException(409, "急停状态只能通过运维入口修改")
         protected = ("mode", "auto_punish_authorized", "auto_enabled_scenes", "fusion",
                      "heavy_penalties", "light_penalties", "high_risk_scenarios", "auto_daily_cap_per_user",
-                     "injection_force_human")
+                     "injection_force_human", "release_requires_experiment")
         if config.strict() and any(cfg.get(key) != old.get(key) for key in protected):
             raise HTTPException(403, "生效决策设置需要独立的部署授权")
         try:
@@ -774,6 +785,8 @@ def community_data():
 @app.on_event("startup")
 def _startup():
     rules.requeue_pending()
+    from . import scheduler
+    scheduler.start()  # 定时备份（默认关）、SLA 超时升级、告警外发（默认不发）
 
 
 @app.get("/health")

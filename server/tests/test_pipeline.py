@@ -12,7 +12,7 @@ os.environ["APP_ENV"] = "development"
 os.environ["WX_APPID"] = os.environ["WX_SECRET"] = ""
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 os.environ["ADMIN_TOKEN"] = "test-admin-token"
-os.environ["STAFF_TOKENS"] = "xiaowang:reviewer:test-reviewer-token"
+os.environ["STAFF_TOKENS"] = "xiaowang:reviewer:test-reviewer-token,laozhang:admin:test-admin2-token"
 os.environ["LLM_API_KEY"] = "fake"
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -156,7 +156,10 @@ c.put(f"/admin/api/assignments/case/{k['id']}", json={"name": "xiaowang"}, heade
 r = c.post(f"/admin/api/cases/{k['id']}/approve", json={}, headers=REVIEWER)
 check(r.status_code == 403, "③ 审核员（reviewer）不能确认封禁")
 r = c.post(f"/admin/api/cases/{k['id']}/approve", json={}, headers=ADMIN)
-check(r.status_code == 200 and cm.get_user("chigua_c")["status"] == "banned", "admin 确认后封禁")
+check(r.status_code == 200 and r.json().get("pending", {}).get("stage") == "need_second" and cm.get_user("chigua_c")["status"] != "banned",
+      "封禁强制双人独立盲审：第一位 admin 的意见只记录、不执行")
+r = c.post(f"/admin/api/cases/{k['id']}/approve", json={}, headers={"X-Admin-Token": "test-admin2-token"})
+check(r.status_code == 200 and cm.get_user("chigua_c")["status"] == "banned", "第二位 admin 独立确认后封禁")
 check(c.put("/admin/api/rules", json=rules.load_cfg(), headers=REVIEWER).status_code == 403, "审核员不能改规则")
 
 print("— ⑦ 自动执行只对评测过的场景开放 —")
@@ -187,6 +190,7 @@ VERDICTS["M3001"] = {"decision": "violation", "rule_id": "R-HARASS", "confidence
 k2 = report("lu_xiaolu", "M3001", "私信骚扰")
 check(k2["status"] == "pending_review", "B 案（私信骚扰）进入审核")
 c.post(f"/admin/api/cases/{k2['id']}/approve", json={"penalty": "mute_30d", "reason": "情节恶劣"}, headers=ADMIN)
+c.post(f"/admin/api/cases/{k2['id']}/approve", json={"penalty": "mute_30d", "reason": "情节恶劣"}, headers={"X-Admin-Token": "test-admin2-token"})  # 长期禁言强制双人独立盲审
 until_b = cm.get_user("baozao_laoge")["mute_until"]
 ap = rules.create_appeal(rules.get_case(harass["id"]), None, "第一次是误会", None)
 c.put(f"/admin/api/assignments/case/{ap['id']}", json={"name": "xiaowang"}, headers=ADMIN).raise_for_status()
@@ -274,6 +278,7 @@ VERDICTS["P1205"] = {"decision": "violation", "rule_id": "R-FRAUD", "confidence"
                      "evidence": [{"source": "content", "id": "P1205", "quote": "退款找客服 13800001111"}]}
 k = report("lu_xiaolu", "P1205", "诈骗")
 c.post(f"/admin/api/cases/{k['id']}/approve", json={"penalty": "ban", "reason": "诈骗"}, headers=ADMIN)
+c.post(f"/admin/api/cases/{k['id']}/approve", json={"penalty": "ban", "reason": "诈骗"}, headers={"X-Admin-Token": "test-admin2-token"})  # 封禁强制双人独立盲审
 check("13800001111" in next(h for h in rules.load_cfg()["hard_rules"] if h["id"] == "HR-KNOWN-SCAM")["exact"],
       "人工确认的诈骗案件，号码自动记入已确认诈骗库")
 add_post("P1206", "lixing_d", "大家小心，13800001111 是骗子")
@@ -284,5 +289,6 @@ check(k["prescreen"]["hard_hits"][0]["id"] == "HR-KNOWN-SCAM" and k["status"] ==
       "V0.2：再出现这个号码先临时保护（带有效期）再研判；命中高危特征时「不违规」也不能自动驳回，交人工")
 c.put(f"/admin/api/assignments/case/{k['id']}", json={"name": "xiaowang"}, headers=ADMIN).raise_for_status()
 r = c.post(f"/admin/api/cases/{k['id']}/dismiss", json={"reason": "反诈提醒"}, headers=REVIEWER)
+r = c.post(f"/admin/api/cases/{k['id']}/dismiss", json={"reason": "反诈提醒"}, headers={"X-Admin-Token": "test-admin2-token"})  # 高危案件强制双人独立盲审
 check(r.status_code == 200 and not cm.get_content("P1206")["hidden"], "人工确认是反诈提醒 → 驳回并解除临时隐藏")
 print(f"全部通过（{N} 项）")
