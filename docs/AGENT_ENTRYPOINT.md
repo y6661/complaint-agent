@@ -48,7 +48,7 @@ git log --oneline -10 origin/main
 git diff HEAD origin/main --stat
 ```
 
-然后按 [04_SETUP_AND_OPERATIONS.md](04_SETUP_AND_OPERATIONS.md) 装环境、跑测试（`test.bat`），确认全部通过。`main` 上是四套（装了 ML 依赖 test_v1 是 129 项，没装是 123 项；另三套 60 / 55 / 全过）；V2 起另有 test_batch1_security（22 个用例）、test_batch2_data（9 个用例）、test_batch3_governance（16 个用例）、test_batch4_strategy（19 个用例）、test_batch5_models（15 个用例）。测试不过就先查原因，不要在失败的基线上开发。
+然后按 [04_SETUP_AND_OPERATIONS.md](04_SETUP_AND_OPERATIONS.md) 安装环境并运行根目录 `test.bat`。该脚本当前依次执行 **9 套测试**：`test_v1`（装 sklearn + LightGBM 为 129 项，不装为 123 项）、`test_rules_v02`（文档记录 60 项，早期 main 记录 59 项）、`test_pipeline`（55 项）、`test_flow`（17 项）、`test_batch1_security`（22 项）、`test_batch2_data`（9 项）、`test_batch3_governance`（16 项）、`test_batch4_strategy`（19 项）、`test_batch5_models`（15 项）。Batch 5 合并记录注明 9 套测试全过；接手时仍须在当前环境重新跑，不要把历史通过记录当成本机验证。测试不过先查原因，不要在失败的基线上开发。
 
 Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_SECRET` 和至少 16 位的 `ADMIN_TOKEN`。本机开发、测试、演示要显式设 `APP_ENV=development`（测试文件自己会设）。
 
@@ -129,10 +129,11 @@ Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_S
 
 ## 8. 当前尚未解决的核心问题
 
-1. 没有真实标注数据（P0-1），所以没有任何模型达到上线标准。Batch 2 已备好导入、双标、数据集和评测工具，缺的是真实数据本身。
-2. 论坛接口是模拟的（P0-2）。Batch 2 定义了只读接口约定并实现了只读连接器；论坛侧还没提供接口和凭据。处罚执行仍是模拟的。
-3. 时间外验证（P0-3）：Batch 2 的数据集带时间外推划分、评测按 oot 出数，但还没有真实数据可评。LLM 侧指标未测（P0-4）。
-4. 后台鉴权（P0-5）：Batch 1 改为会话登录 + 对象级授权，尚未合并。定时调度、微信登录未按生产配置（P0-6、P0-7）。
+1. **真实标注数据仍为 0**（P0-1）：Batch 2 的导入、双人标注、数据集冻结和评测链路已合并，但没有真实数据和 `verified_real` 数据集。
+2. **真实论坛接口未接入**（P0-2）：Batch 2 有只读 HTTPS 连接器和 `GET /reports` 契约，但论坛侧接口与只读凭据尚未提供；`community.py` 实时读取和处罚执行仍是模拟实现。
+3. **时间外验证工具已实现，真实评测未完成**（P0-3）：按举报时间划分 `oot` 并按 oot 评测已在 main；没有真实样本，不能形成有效结论。LLM 研判准确率、真实成本和时延指标仍未测（P0-4）；Batch 5 只补了成本 / 质量统计能力，没有进行付费指标评测。
+4. **后台应用层鉴权已加固**（P0-5）：Batch 1 已合并会话登录、1 小时 HttpOnly/Secure/SameSite 会话、登录限速、对象级授权和 CORS 显式配置；企业身份认证、边缘限速、HTTPS 反向代理和生产环境验证仍需部署侧完成。
+5. **独立定时调度与微信生产配置仍未完成**（P0-6 / P0-7）：`sweep` 和备份需要外部调度；正式微信登录、内容安全、合法域名和隐私配置仍待部署。
 
 完整清单与验收标准见 [05_KNOWN_ISSUES_AND_ROADMAP.md](05_KNOWN_ISSUES_AND_ROADMAP.md)。
 
@@ -141,7 +142,7 @@ Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_S
 1. 按第 2 节检查 Commit 和工作区，按 04 文档装环境、跑测试，确认基线全绿。
 2. **等待 Aris 安排任务。** 交接完成后不自行开发新功能。
 3. 拿到任务后：先读相关实现和测试，做最小必要修改，每次修改都补测试；改主流程走端到端测试 + 回放；重要改动写进 DECISIONS.md 和 CHANGELOG.md。
-4. 如果 Aris 让你推进路线图，按 05 文档的顺序：V1.2 真实论坛接入 → V1.3 标注与基线 → V1.4 真实数据重训对照 → V1.5 由 Aris 决定是否有限放开。V2.0 Batch 1/2 已覆盖其中的工程部分（见第 2 节），剩下的主要是真实数据和真实接口。
+4. 如果 Aris 授权推进路线图，先按 [05_KNOWN_ISSUES_AND_ROADMAP.md](05_KNOWN_ISSUES_AND_ROADMAP.md) 处理 Batch 6、Batch 7，再推进真实论坛接入、真实标注数据、时间外评测与生产部署。Batch 1–5 已完成工程基础，不代表真实业务验证或生产上线条件已满足。
 
 工作方式：
 - 不要推倒重建；不要擅自改变现有架构；修改代码前先阅读相关实现；优先做最小必要修改；每次修改必须有测试；不得绕过安全复核；不得擅自开启自动处罚。
