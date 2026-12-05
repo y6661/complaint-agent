@@ -45,6 +45,7 @@ def run(rule: dict, limit: int = 500, compare_with: dict | None = None) -> dict:
             continue
         f = dict(f)
         f["_hits"] = set(rule.get("requires") or [])  # 假设前置规则已命中
+        f["_hits_enforce"] = set(rule.get("requires") or [])
         ok = ruleset.evaluate(rule["conditions"], f) and not (rule["exclusions"] and ruleset.evaluate(rule["exclusions"], f))
         if compare_with:
             f2 = dict(f)

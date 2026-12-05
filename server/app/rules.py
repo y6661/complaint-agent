@@ -98,6 +98,8 @@ def save_cfg(cfg: dict):
             raise ValueError(f"缺少 {need}")
     if cfg["mode"] not in ("human_confirm_all", "auto_light"):
         raise ValueError("mode 只能是 human_confirm_all 或 auto_light")
+    if not isinstance(cfg.get("auto_punish_authorized", False), bool):
+        raise ValueError("auto_punish_authorized 必须是 true/false")
     for rid, r in cfg["rules"].items():
         for p in r.get("matrix", []):
             if p not in cfg["penalties"]:
@@ -951,9 +953,9 @@ def execute(cid: int, rule_id: str, penalty: str, actor: str, note: str = "",
                           "如有异议，可在 30 天内通过客服提交申诉。")
     if case["kind"] == "report" and case["reporter"]:
         d = cfg.get("credibility_delta", {})
-        cm.adjust_credibility(case["reporter"], d.get("valid", 3), valid=True)
+        cm.adjust_credibility(case["reporter"], d.get("valid", 3), valid=True, case_id=case["id"])
         for m in db.q("SELECT reporter FROM cases WHERE parent_case=? AND status='merged'", (cid,)):
-            cm.adjust_credibility(m["reporter"], d.get("valid", 3), valid=True)
+            cm.adjust_credibility(m["reporter"], d.get("valid", 3), valid=True, case_id=m.get("id"))
         _notify_reporter(get_case(cid), f"你举报的内容（案件 {case['no']}）经核实违反「{rname}」，已对被举报人做出处理。"
                                         "感谢你维护社区环境。", "resolved", f"举报成立，已按「{rname}」处理")
     return True
@@ -977,7 +979,7 @@ def dismiss(cid: int, actor: str, reason: str, malicious: bool = False,
     _learn(cid, actor)
     if case["reporter"]:
         d = cfg.get("credibility_delta", {})
-        cm.adjust_credibility(case["reporter"], d.get("malicious" if malicious else "dismissed", -3), valid=False)
+        cm.adjust_credibility(case["reporter"], d.get("malicious" if malicious else "dismissed", -3), valid=False, case_id=case["id"])
     _notify_reporter(case, f"你的举报（案件 {case['no']}）经核实未发现违规：{reason}。如有新的证据，可以在工单里补充说明。",
                      "rejected", f"未发现违规：{reason}")
     return True
@@ -1029,7 +1031,13 @@ def process(cid: int):
     cfg = load_cfg()
     try:
         pre = prescreen(case)
-        _route_signals(cid, pre)
+        # V1.1：融合决策接入主流程。decide() 给出唯一的执行路径 enforced_path：
+        # fusion.shadow_signals=true（默认）时它等于规则层路径，模型/检索只记影子；关闭影子后 M09–M11 才可能改变路径。
+        rec = _route_signals(cid, pre)
+        path = (rec or {}).get("enforced_path")
+        if path in ("joint", "vector_assist", "ml_assist") and pre["next"] == "investigate":
+            if _apply_fusion_path(cid, pre, rec):
+                return
         nxt = pre["next"]
         if nxt == "reject":
             update_case(cid, status="dismissed", decided_by="rules", route_reason=pre["reason"])
@@ -1148,8 +1156,37 @@ def _route_signals(cid: int, pre: dict):
         rec = decision.decide(case, f, pre, ml_sig, vec_sig)
         pre["routing"] = {k: rec[k] for k in ("enforced_path", "shadow_path", "matrix_row", "reason")}
         update_case(cid, prescreen=pre)
+        return rec
     except Exception:  # noqa: BLE001
         log.exception("routing signals failed for case %s", cid)
+        return None  # 信号失败：按规则层路径继续，不影响主流程
+
+
+def _apply_fusion_path(cid: int, pre: dict, rec: dict) -> bool:
+    """执行融合矩阵给出的路径（只有关闭影子后才会走到这里）。返回 True = 已处理完；False = 回到 LLM 研判。
+    - joint：规则词库 + 模型 + 相似违规三方一致 → 直接转人工确认（省一次 LLM），不自动处罚
+    - vector_assist / ml_assist：辅助驳回候选 → 必须过十项复核 + 统一闸门（高风险/保护/注入都会拦）；被拦则回到 LLM 研判"""
+    path = rec["enforced_path"]
+    case = get_case(cid)
+    if path == "joint":
+        update_case(cid, status="pending_review", route_reason=f"融合决策 {rec['matrix_row']}：{rec['reason']}")
+        audit(cid, "rules", "融合决策转人工", {"path": path, "row": rec["matrix_row"], "signals": rec.get("signals")})
+        _notify_reporter(case, f"你的举报（案件 {case['no']}）已初步核实，正在人工复核。", "processing")
+        return True
+    any_score = ((rec.get("model") or {}).get("scores") or {}).get("any")
+    verdict = {"decision": "no_violation", "confidence": round(1 - any_score, 4) if isinstance(any_score, (int, float)) else 0.0,
+               "source": "fusion", "evidence": [], "summary": f"融合决策 {rec['matrix_row']}：{rec['reason']}",
+               # 内容模型和检索都读过被举报内容原文（_route_signals 用 _content_texts 取的当前版本），记为已读取
+               "trace": [{"tool": "fusion_signals", "target": case["target_id"], "read": "content"}]}
+    ver = verify(case, verdict)
+    from . import review as rv
+    g = rv.gate(get_case(cid), verdict, ver, "dismiss")
+    audit(cid, "rules", "融合辅助驳回复核", {"path": path, "row": rec["matrix_row"], "gate": g})
+    if not g["allow"] or ver["confidence"] < load_cfg().get("dismiss_confidence_threshold", 0.9):
+        return False
+    update_case(cid, verdict=verdict, verification=ver)
+    dismiss(cid, "rules", verdict["summary"], from_status=("screening",))
+    return True
 
 
 def _learn(cid: int, actor: str):

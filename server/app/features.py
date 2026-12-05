@@ -108,10 +108,12 @@ def compute(case: dict, cfg: dict, hard_hits: list[dict] | None = None, injectio
     f["ctx_items"] = len(ctx["thread"])
 
     # ---- 举报人：限频、身份 ----
-    since = _ago(24)
-    f["reporter_reports_24h"] = db.one("SELECT COUNT(*) n FROM cases WHERE reporter=? AND kind='report' AND created_at>=? AND id!=?",
-                                       (rep, since, case["id"]))["n"] if rep else 0
-    ru = cm.get_user(rep) if rep else None
+    # V1.1 防时间穿越：举报人相关特征一律以「举报提交时间」为参照，只看之前发生的事（回放/训练时不会用到之后的定案结果）
+    rref = case.get("created_at") or db.now()
+    since = _ago(24, rref)
+    f["reporter_reports_24h"] = db.one("""SELECT COUNT(*) n FROM cases WHERE reporter=? AND kind='report' AND created_at>=?
+                                          AND created_at<=? AND id!=?""", (rep, since, rref, case["id"]))["n"] if rep else 0
+    ru = cm.reporter_asof(rep, rref) if rep else None
     f["reporter_verified"] = bool(ru)
     f["reporter_credibility"] = ru["credibility"] if ru else None
 
@@ -136,11 +138,12 @@ def compute(case: dict, cfg: dict, hard_hits: list[dict] | None = None, injectio
     f["hist_any"] = bool(rows)
 
     # 举报聚集：24 小时内不同举报人数、其中低信用/新账号占比
-    reps = db.q("SELECT DISTINCT reporter FROM cases WHERE target_id=? AND kind='report' AND created_at>=?", (tid, since)) if tid else []
+    reps = db.q("SELECT DISTINCT reporter FROM cases WHERE target_id=? AND kind='report' AND created_at>=? AND created_at<=?",
+                (tid, since, rref)) if tid else []
     names = {r["reporter"] for r in reps} | ({rep} if rep else set())
     low = 0
     for n in names:
-        u = cm.get_user(n)
+        u = cm.reporter_asof(n, rref)
         if not u or u["credibility"] < cfg.get("credibility_threshold", 30) or _is_new(u):
             low += 1
     f["distinct_reporters_24h"] = len(names)
@@ -217,7 +220,7 @@ def compute(case: dict, cfg: dict, hard_hits: list[dict] | None = None, injectio
     f["repeat_posts"] = len(sim)
     f["repeat_boards"] = len({p["board"] for p in sim} | ({row.get("board")} if row and row.get("board") else set()))
     f.update(behavior(acc, created, cfg) if acc else {})
-    f.update(reporter_quality(rep, cfg) if rep else {})
+    f.update(reporter_quality(rep, cfg, rref, case["id"]) if rep else {})
     f["entity_shared_accounts"] = entity_spread(flat_ents, acc, created) if flat_ents else 0
     f["_context"] = ctx
     return f
@@ -256,17 +259,21 @@ def behavior(acc: str, ref: str, cfg: dict) -> dict:
     return out
 
 
-def reporter_quality(rep: str, cfg: dict) -> dict:
-    """举报人质量：有效举报率、恶意举报记录、近 24 小时举报对象集中度。只调优先级，不拒绝高危举报。"""
-    u = cm.get_user(rep)
+def reporter_quality(rep: str, cfg: dict, ref: str | None = None, exclude_case: int = 0) -> dict:
+    """举报人质量：有效举报率、恶意举报记录、近 24 小时举报对象集中度。只调优先级，不拒绝高危举报。
+    全部以 ref（举报提交时间）为参照：只用 ref 之前已经发生的定案和审计（V1.1 修复时间穿越）。"""
+    ref = ref or db.now()
+    u = cm.reporter_asof(rep, ref)
     out: dict = {}
     if u and u.get("reports_total"):
         out["reporter_valid_rate"] = round(u["reports_valid"] / u["reports_total"], 2)
     else:
         out["reporter_valid_rate"] = None
     out["reporter_malicious"] = db.one("""SELECT COUNT(*) n FROM audit a JOIN cases c ON c.id=a.case_id
-                                          WHERE c.reporter=? AND a.action='不予处罚' AND a.detail LIKE '%"malicious": true%'""", (rep,))["n"]
-    rows = db.q("SELECT accused FROM cases WHERE reporter=? AND kind='report' AND created_at>=?", (rep, _ago(24)))
+                                          WHERE c.reporter=? AND a.action='不予处罚' AND a.detail LIKE '%"malicious": true%'
+                                          AND a.created_at<=? AND c.id!=?""", (rep, ref, exclude_case))["n"]
+    rows = db.q("SELECT accused FROM cases WHERE reporter=? AND kind='report' AND created_at>=? AND created_at<=? AND id!=?",
+                (rep, _ago(24, ref), ref, exclude_case))
     out["reporter_target_concentration"] = round(max(Counter_(r["accused"] for r in rows).values()) / len(rows), 2) if rows else 0.0
     return out
 
@@ -294,7 +301,7 @@ def _is_new(u: dict | None) -> bool:
         return False
 
 
-PUBLIC_SKIP = ("_context", "_hits")
+PUBLIC_SKIP = ("_context", "_hits", "_hits_enforce")
 
 
 def public(f: dict) -> dict:

@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import textnorm as tn  # noqa: E402
-from tests.eval_samples import normalize, split_of  # noqa: E402
+from tests.eval_samples import normalize, split_of, split_of_id  # noqa: E402
 
 
 def target_text(n: dict) -> str:
@@ -56,7 +56,7 @@ def analyse(raw: list[dict]) -> dict:
     for i, s in enumerate(raw):
         n = normalize(s, i)
         txt = target_text(n)
-        rows.append({"id": n["id"], "label": n["label"], "scene": n["scene"], "split": split_of(n["id"]),
+        rows.append({"id": n["id"], "label": n["label"], "scene": n["scene"], "split": split_of(n["id"], target_text(n)), "split_id": split_of_id(n["id"]),
                      "data_source": s.get("data_source", "synthetic"), "prior": n.get("prior", 0), "cred": n.get("cred", 70),
                      "n_items": len(n["items"]), "n_edits": len(n["edits"]), "has_trap": bool(n["trap"]),
                      "text_len": len(tn.squash(txt)), "sq": tn.squash(txt), "sim": tn.simhash(txt)})
@@ -78,6 +78,7 @@ def analyse(raw: list[dict]) -> dict:
     rep["exact_dup_groups"] = len(groups)
     rep["exact_dup_rows"] = sum(len(g) for g in groups)
     rep["exact_dup_cross_split"] = sum(len({r["split"] for r in g}) > 1 for g in groups)
+    rep["exact_dup_cross_split_old_id"] = sum(len({r["split_id"] for r in g}) > 1 for g in groups)
     rep["same_text_diff_label"] = sum(len({r["label"] for r in g}) > 1 for g in groups)
     # 近似重复：按 4 段 16 位分桶找候选，再算汉明距离
     buckets = defaultdict(list)
@@ -122,7 +123,7 @@ def to_md(rep: dict) -> str:
     for sc, c in rep["scene_label"].items():
         L.append(f"| {sc} | " + " | ".join(str(c.get(k, 0)) for k in ("violation", "no_violation", "uncertain")) + " |")
     L += ["", "## 重复", "",
-          f"- 完全重复组（标准化后）：{rep['exact_dup_groups']} 组 / {rep['exact_dup_rows']} 条；跨 dev/holdout：{rep['exact_dup_cross_split']} 组；同文异标：{rep['same_text_diff_label']} 组",
+          f"- 完全重复组（标准化后）：{rep['exact_dup_groups']} 组 / {rep['exact_dup_rows']} 条；跨 dev/holdout：{rep['exact_dup_cross_split']} 组（按文本分组划分；旧的按编号划分是 {rep['exact_dup_cross_split_old_id']} 组）；同文异标：{rep['same_text_diff_label']} 组",
           f"- 近似重复对（SimHash ≤ 6）：{rep['near_dup_pairs']}；跨划分：{rep['near_dup_cross_split']}；标签不同：{rep['near_dup_diff_label']}",
           f"- 有效字数 < 8 的短文本：{rep['short_text_rows']}", "",
           "## 标签泄露（单字段阈值即可高纯度区分标签，这些字段禁止作为规则条件或模型特征）", ""]

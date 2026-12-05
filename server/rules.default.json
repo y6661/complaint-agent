@@ -1739,6 +1739,8 @@
   "asset_ttl_days": 180,
   "auto_daily_cap_per_user": 3,
   "auto_actions_paused": false,
+  "auto_punish_authorized": false,
+  "_auto_punish_authorized说明": "独立的自动处罚授权开关，默认关闭。关闭时任何路径（确定性规则、研判自动执行、融合辅助）都不会自动处罚，全部转人工。只有管理员能改，修改写审计。",
   "fusion": {
     "_note": "V0.7 多信号融合决策矩阵：透明的条件 → 路由，不做概率相加。ML/向量信号默认只影子记录（shadow=true）",
     "shadow_signals": true,

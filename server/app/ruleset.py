@@ -218,6 +218,9 @@ def validate(reg: list[dict]):
         for dep in r.get("requires") or []:
             if len(reg) > 1 and dep not in {x.get("rule_id") for x in reg}:
                 raise ValueError(f"{rid}：前置规则 {dep} 不存在")
+            dr = next((x for x in reg if x.get("rule_id") == dep), None)
+            if dr and r.get("execution_mode") == "enforce" and r.get("enabled", True) and                     (dr.get("execution_mode") != "enforce" or not dr.get("enabled", True)):
+                raise ValueError(f"{rid}：生效规则不能依赖未生效的前置规则 {dep}（先让 {dep} 生效，或把 {rid} 改回影子）")
 
 
 def static_conflicts(reg: list[dict]) -> list[dict]:
@@ -269,10 +272,14 @@ def run_stage(reg: list[dict], stage: str, f: dict, case_id: int, now: str | Non
             continue
         if r["exclusions"] and evaluate(r["exclusions"], f):
             continue
-        done = f.setdefault("_hits", set())
-        if r.get("requires") and not set(r["requires"]) <= done:
-            continue  # 前置规则没命中（含影子命中）
+        done = f.setdefault("_hits", set())               # 全部命中（含影子）
+        done_enf = f.setdefault("_hits_enforce", set())   # 只含生效命中
+        # V1.1：生效规则的前置依赖只认「生效命中」，影子规则无论命中与否都不能改变生效规则的结果；影子规则可以看全部命中
+        if r.get("requires") and not set(r["requires"]) <= (done_enf if r["execution_mode"] == "enforce" else done):
+            continue
         done.add(r["rule_id"])
+        if r["execution_mode"] == "enforce":
+            done_enf.add(r["rule_id"])
         hit = {"rule_id": r["rule_id"], "rule_version": r["rule_version"], "name": r["rule_name"], "mode": r["execution_mode"],
                "risk_category": r["risk_category"], "category": r.get("category", ""), "action": r["action"], "why": why[:8]}
         (applied if r["execution_mode"] == "enforce" else shadow).append(hit)

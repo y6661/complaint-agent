@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS c_violations (
   case_id INTEGER, created_at TEXT, revoked INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS c_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT, content TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS c_reporter_events (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT, delta INTEGER, total_inc INTEGER,
+  valid_inc INTEGER, case_id INTEGER, created_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_rep_ev ON c_reporter_events(user, created_at);
 """
 
 
@@ -192,13 +195,27 @@ def notify(username: str, content: str):
     db.x("INSERT INTO c_notifications(user,content,created_at) VALUES(?,?,?)", (username, content, db.now()))
 
 
-def adjust_credibility(username: str, delta: int, valid: bool | None = None):
+def adjust_credibility(username: str, delta: int, valid: bool | None = None, case_id: int | None = None):
     u = get_user(username)
     if not u:
         return
     score = max(0, min(100, u["credibility"] + delta))
     db.x("UPDATE c_users SET credibility=?, reports_total=reports_total+?, reports_valid=reports_valid+? WHERE username=?",
          (score, 1 if valid is not None else 0, 1 if valid else 0, username))
+    # V1.1：记事件，特征可以还原「举报当时」的信用和有效率，避免用到之后的定案结果（时间穿越）
+    db.x("INSERT INTO c_reporter_events(user, delta, total_inc, valid_inc, case_id, created_at) VALUES(?,?,?,?,?,?)",
+         (username, score - u["credibility"], 1 if valid is not None else 0, 1 if valid else 0, case_id, db.now()))
+
+
+def reporter_asof(username: str, ref: str) -> dict | None:
+    """举报人在时间点 ref 时的信用分、举报总数、有效数（当前值减去 ref 之后发生的变化）。"""
+    u = get_user(username)
+    if not u:
+        return None
+    later = db.one("""SELECT COALESCE(SUM(delta),0) d, COALESCE(SUM(total_inc),0) t, COALESCE(SUM(valid_inc),0) v
+                      FROM c_reporter_events WHERE user=? AND created_at>?""", (username, ref))
+    return {**u, "credibility": u["credibility"] - later["d"], "reports_total": u["reports_total"] - later["t"],
+            "reports_valid": u["reports_valid"] - later["v"]}
 
 
 init()
