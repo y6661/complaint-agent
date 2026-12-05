@@ -267,7 +267,7 @@ eval.bat data\samples\samples.jsonl --name 新名字 --replay data\eval\runs\202
 | 步骤 | 结果 |
 |---|---|
 | GitHub 全新克隆（`b44ad5e`）+ 新 venv + `pip install -r requirements.txt` | 成功 |
-| 四套测试（无 ML 依赖） | test_v1 123、test_rules_v02 59、test_pipeline 55、test_flow 全过 |
+| V1.1 历史基线：四套测试（无 ML 依赖） | test_v1 123、test_rules_v02 59、test_pipeline 55、test_flow 全过；不代表 V2.0 当前主线 |
 | 安装 CPU torch | 成功 |
 | `pip install -r requirements-ml.txt` | **失败**：文件里有中文注释，中文 Windows 上 pip 按 GBK 读取报 `UnicodeDecodeError`。已改为纯 ASCII（本次交接提交） |
 | 修复后 `pip install -r requirements-ml.txt`、`pip install -r requirements-lock.txt` | 成功 |
