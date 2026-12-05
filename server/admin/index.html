@@ -107,6 +107,9 @@
       <button data-tab="release">版本与发布</button>
       <button data-tab="caps">接口注册中心</button>
       <button data-tab="grants">临时授权</button>
+      <button data-tab="wf">工作流编排</button>
+      <button data-tab="fusion">融合决策与证据</button>
+      <button data-tab="penalty">处罚矩阵与执行</button>
       <div class="grp">系统</div>
       <button data-tab="ops">运维</button>
       <button data-tab="audit">审计日志</button>
@@ -144,7 +147,8 @@ const pagePermissions = {
   kb: "policy.read", registry: "rules.registry", sandbox: "rules.sandbox", features: "features.read",
   rules: "rules.read", exp: "experiment.read", llm: "llm.costs.read", ops: "ops.run",
   events: "event.read", release: "release.read", caps: "capability.read", grants: "grant.manage", ruleedit: "rules.read",
-  train: "model.read", kbgov: "kb.read", llmgov: "llm.costs.read"
+  train: "model.read", kbgov: "kb.read", llmgov: "llm.costs.read",
+  wf: "workflow.read", fusion: "fusion.read", penalty: "penalty.read"
 };
 function showLogin() {
   sessionEpoch++;
@@ -208,7 +212,7 @@ function show(tab) {
     dash: dashView, label: labelView, sandbox: sandboxView, assets: assetsView, features: featuresView, vectors: vectorsView,
     models: modelsView, exp: expView, llm: llmView, ops: opsView, data: () => dataView(),
     events: () => eventsView(), release: () => releaseView(), caps: capsView, grants: grantsView, ruleedit: ruleEditView,
-    train: trainView, kbgov: kbGovView, llmgov: llmGovView})[tab]();
+    train: trainView, kbgov: kbGovView, llmgov: llmGovView, wf: wfView, fusion: fusionView, penalty: penaltyView})[tab]();
 }
 
 // ---------- 会话 ----------
@@ -1098,6 +1102,141 @@ async function promptDraft() {
   const t = prompt("研判 Prompt 模板（会以 JSON 字符串保存；建议在「版本与发布」里基于内置模板修改）");
   if (t) await govDraft("prompt", "investigate.system", JSON.stringify({template: t}), "研判 Prompt");
 }
+
+// ================= V2 Batch 6：工作流（No.010）/ 融合决策与证据（No.011）/ 处罚矩阵与执行（No.012） =================
+const WF_SAMPLE = {trigger: "manual", allow_llm: false, nodes: [
+  {id: "assets", type: "capability", capability: "assets.match", args: {text: "$input.text"}},
+  {id: "hist", type: "capability", capability: "report.history", args: {username: "$input.accused"}},
+  {id: "c", type: "condition", expr: {op: "gte", args: [{f: "input.n"}, {const: 1}]}},
+  {id: "g", type: "safety_gate", args: {case_id: "$input.case_id", action: "execute", penalty: "warn"}},
+  {id: "p", type: "capability", capability: "penalty.execute", args: {case_id: "$input.case_id", rule_id: "R-SPAM", penalty: "warn"}},
+  {id: "out", type: "output", args: {assets: "$assets", history: "$hist"}}],
+  edges: [["assets", "c"], ["hist", "c"], ["c", "g", true], ["g", "p"], ["assets", "out"], ["hist", "out"]]};
+let WF_CAT = null;
+async function wfView() {
+  WF_CAT = await api("/admin/api/workflows/catalog");
+  const runs = (await api("/admin/api/workflows/runs")).runs;
+  const test = can3("workflow.test");
+  single(`<h3>工作流编排</h3><p class="muted">${esc(WF_CAT.note)}</p>
+    <div class="row">工作流名 <input id="wfKey" placeholder="如 wf-spam" style="width:160px">
+      <select id="wfLoad" onchange="wfLoad(this.value)"><option value="">载入已有版本…</option>${WF_CAT.objects.map(o =>
+        `<option value="${o.id}">${esc(o.key)} v${o.version}（${esc(o.status)}）</option>`).join("")}</select>
+      <button class="btn ghost" onclick="$('#wfSpec').value=JSON.stringify(WF_SAMPLE,null,1);wfDraw()">示例</button></div>
+    <div style="display:flex;gap:12px;align-items:flex-start"><textarea id="wfSpec" style="flex:1;min-height:320px;font-family:monospace;font-size:12px"
+      oninput="wfDraw()">${esc(JSON.stringify(WF_SAMPLE, null, 1))}</textarea><div id="wfGraph" style="flex:1;overflow:auto"></div></div>
+    ${test ? `<div class="row">输入（JSON）<input id="wfInput" style="flex:1" value='{"case_id": 1, "text": "测试文本", "accused": "someone", "n": 1}'>
+      <button class="btn gray" onclick="wfCheck()">校验</button><button class="btn" onclick="wfRun()">试跑（不执行写操作）</button>
+      ${can3("release.submit") ? `<button class="btn ghost" onclick="wfDraft()">保存为草稿</button>` : ""}</div>` : ""}
+    <div id="wfOut"></div>
+    <h4>最近运行</h4><table><tr><th>ID</th><th>工作流</th><th>版本</th><th>模式</th><th>状态</th><th>耗时</th><th>案件</th><th>发起人</th><th>时间</th></tr>
+    ${runs.map(r => `<tr><td>${r.id}</td><td>${esc(r.workflow || "（未命名试跑）")}</td><td>${r.version || ""}</td><td>${{dry_run: "试跑", shadow: "影子", live: "正式"}[r.mode] || esc(r.mode)}</td>
+      <td>${r.status === "ok" ? "成功" : '<span class="bad">出错</span>'}</td><td>${r.ms} ms</td><td>${r.case_id || ""}</td><td>${esc(r.actor)}</td><td>${esc(r.created_at)}</td></tr>`).join("") ||
+      "<tr><td colspan=9 class=muted>暂无</td></tr>"}</table>`);
+  wfDraw();
+}
+function wfLoad(id) { const o = WF_CAT.objects.find(x => x.id == id); if (!o) return;
+  $("#wfKey").value = o.key; $("#wfSpec").value = JSON.stringify(o.spec, null, 1); wfDraw(); }
+function wfDraw(trace) {
+  let spec; try { spec = JSON.parse($("#wfSpec").value); } catch (e) { $("#wfGraph").innerHTML = '<span class="bad">JSON 格式错误</span>'; return; }
+  const nodes = spec.nodes || [], edges = spec.edges || [], par = {};
+  nodes.forEach(n => par[n.id] = []); edges.forEach(e => par[e[1]] && par[e[1]].push(e[0]));
+  const lvl = {}; nodes.forEach(n => lvl[n.id] = 0);
+  for (let i = 0; i < nodes.length; i++) edges.forEach(e => { if (e[0] in lvl && e[1] in lvl) lvl[e[1]] = Math.max(lvl[e[1]], lvl[e[0]] + 1); });
+  const cols = []; nodes.forEach(n => (cols[lvl[n.id]] = cols[lvl[n.id]] || []).push(n));
+  const st = {}; (trace || []).forEach(t => st[t.node] = t);
+  const color = {ok: "#e6f4ea", simulated: "#fff4e0", skipped: "#eee", error: "#fde8e8"};
+  const side = n => n.type === "capability" ? ((WF_CAT?.capabilities || []).find(c => c.name === n.capability)?.side_effect || "?") : "";
+  $("#wfGraph").innerHTML = `<div style="display:flex;gap:10px">${cols.map((c, i) => `<div><div class="muted">第 ${i + 1} 层</div>${c.map(n =>
+    `<div style="border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin:6px 0;min-width:120px;background:${color[st[n.id]?.status] || "var(--card)"}">
+      <b>${esc(n.id)}</b> <span class="tag">${esc(WF_CAT?.node_types?.[n.type] || n.type)}</span><br>
+      <span class="muted">${esc(n.capability || "")} ${side(n) && side(n) !== "read" ? `<span class="bad">${esc(side(n))}</span>` : ""}</span>
+      ${par[n.id].length ? `<div class="muted">← ${par[n.id].map(esc).join("、")}</div>` : ""}
+      ${st[n.id] ? `<div>${esc({ok: "执行", simulated: "模拟", skipped: "跳过", error: "出错"}[st[n.id].status])} ${st[n.id].ms ?? ""}ms ${esc(st[n.id].reason || st[n.id].error || "")}</div>` : ""}
+    </div>`).join("")}</div>`).join("")}</div>`;
+}
+function wfBody(extra) { return JSON.stringify({spec: JSON.parse($("#wfSpec").value), key: $("#wfKey").value.trim(), ...extra}); }
+async function wfCheck() { const r = await api("/admin/api/workflows/validate", {method: "POST", body: wfBody({})});
+  $("#wfOut").innerHTML = `<p class="ok">校验通过：${r.levels.length} 层，${esc(r.levels.map(l => l.join("、")).join(" → "))}</p>`; }
+async function wfRun() {
+  let input; try { input = JSON.parse($("#wfInput").value); } catch (e) { return alert("输入不是合法 JSON"); }
+  const r = await api("/admin/api/workflows/run", {method: "POST", body: wfBody({input, mode: "dry_run"})});
+  wfDraw(r.trace);
+  $("#wfOut").innerHTML = `<h4>试跑 #${r.id}：${r.status === "ok" ? "成功" : "有节点出错"}，${r.ms} ms</h4>
+    <table><tr><th>节点</th><th>状态</th><th>输入</th><th>输出</th><th>耗时</th></tr>${r.trace.map(t => `<tr><td>${esc(t.node)}</td>
+      <td>${esc({ok: "执行", simulated: "模拟（不执行）", skipped: "跳过", error: "出错"}[t.status])} ${esc(t.reason || t.error || "")}</td>
+      <td><pre class="kb">${esc(JSON.stringify(t.input ?? "", null, 1)).slice(0, 600)}</pre></td>
+      <td><pre class="kb">${esc(JSON.stringify(t.output ?? "", null, 1)).slice(0, 900)}</pre></td><td>${t.ms} ms</td></tr>`).join("")}</table>`;
+}
+async function wfDraft() { const key = $("#wfKey").value.trim(); if (!key) return alert("请填写工作流名");
+  await govDraft("workflow", key, $("#wfSpec").value, "工作流"); }
+
+async function fusionView() {
+  const d = await api("/admin/api/fusion/overview");
+  const sm = d.summary;
+  single(`<h3>融合决策与证据</h3><p class="muted">${esc(d.note)}</p>
+    <h4>证据分级</h4><table><tr><th>等级</th><th>定义</th><th>近 30 天</th></tr>${Object.entries(d.levels).map(([k, v]) =>
+      `<tr><td>${k}</td><td>${esc(v)}</td><td>${sm.levels[k] || 0}</td></tr>`).join("")}</table>
+    <h4>通用策略原则</h4><table><tr><th>原则</th><th>说明</th><th>可选去向</th><th>近 30 天</th></tr>${Object.entries(d.principles).map(([k, v]) =>
+      `<tr><td>${k}</td><td>${esc(v)}</td><td>${d.outcomes[k].map(o => esc(d.outcome_cn[o])).join(" / ")}</td><td>${sm.principles[k] || 0}</td></tr>`).join("")}</table>
+    <p class="muted">近 30 天评估 ${sm.n} 次，其中有冲突 ${sm.with_conflict} 次（冲突时一律不自动处置）。</p>
+    <h4>场景决策矩阵（F01–F99，由运营配置）</h4>
+    ${can3("release.submit") ? `<button class="btn ghost" onclick="sceneDraft()">新建场景草稿</button>` : ""}
+    <table><tr><th>编号</th><th>名称</th><th>适用违规场景</th><th>选择</th><th>版本</th><th>状态</th></tr>${d.scenes.map(o =>
+      `<tr><td>${esc(o.key)}</td><td>${esc(o.spec.name)}</td><td>${esc((o.spec.scenarios || []).join("、"))}</td>
+       <td>${esc(Object.entries(o.spec.choices || {}).map(([p, c]) => p + "=" + (d.outcome_cn[c] || c)).join("；"))}</td><td>v${o.version}</td><td>${esc(o.status)}${o.paused ? "（暂停）" : ""}</td></tr>`).join("") ||
+      "<tr><td colspan=6 class=muted>还没有配置场景，全部按通用原则</td></tr>"}</table>
+    <h4>查看案件的决策记录</h4><div class="row"><input id="fuCase" placeholder="案件 ID" style="width:100px"><button class="btn gray" onclick="fuCase()">查看</button></div><div id="fuOut"></div>`);
+}
+async function sceneDraft() {
+  const key = prompt("场景编号（F01–F99）"); if (!key) return;
+  const t = prompt("场景配置（JSON；name 和适用的违规场景由你定义；choices 只能对 P2/P5/P8 在允许范围内选择）",
+    JSON.stringify({name: "", scenarios: [], choices: {}}));
+  if (t) await govDraft("fusion_matrix", key.trim().toUpperCase(), t, "场景决策矩阵");
+}
+async function fuCase() {
+  const id = +$("#fuCase").value; if (!id) return;
+  const r = await api(`/admin/api/cases/${id}/decisions`);
+  const a = r.current;
+  $("#fuOut").innerHTML = `<p>当前评估：<b>${a.level} ${esc(a.level_cn)}</b>，${a.principle} ${esc(a.principle_cn)} → ${esc(a.outcome_cn)}
+    ${a.scene ? `（场景 ${esc(a.scene.code)} ${esc(a.scene.name)} v${a.scene.version}）` : "（通用原则）"}</p>
+    <p>信号来源：${esc(a.signals.sources.join("、") || "无")}；反向证据：${esc(a.signals.counter.join("、") || "无")}</p>
+    ${a.conflicts.length ? `<p class="bad">冲突：${esc(a.conflicts.join("；"))}</p>` : ""}
+    <table><tr><th>时间</th><th>阶段</th><th>等级</th><th>原则</th><th>场景</th><th>最终路径</th><th>理由</th></tr>${r.records.map(x =>
+      `<tr><td>${esc(x.created_at)}</td><td>${esc(x.stage)}</td><td>${x.level}</td><td>${x.principle}</td><td>${esc(x.scene_code || "通用")}</td>
+       <td>${esc(x.final_path)}</td><td>${esc(x.reason)}</td></tr>`).join("") || "<tr><td colspan=7 class=muted>暂无</td></tr>"}</table>`;
+}
+
+async function penaltyView() {
+  const d = await api("/admin/api/penalty/overview");
+  const ex = can3("execution.read") ? (await api("/admin/api/executions")).executions : null;
+  const sw = d.switches;
+  single(`<h3>处罚矩阵与执行</h3>
+    <p>自动处罚授权：${sw.auto_punish_authorized ? '<span class="bad">已授权</span>' : '<span class="ok">未授权</span>'}　模式：${esc(sw.mode)}
+      　急停：${sw.auto_actions_paused ? '<span class="bad">已急停</span>' : "正常"}</p>
+    <p class="muted">双锁：自动处罚授权和执行模式同时满足才可能自动处罚；重处罚永远人工确认；人工执行也要过执行前安全检查（重复处罚、执行限额、规则与档位有效）。
+      每次执行生成执行计划，执行后核验结果，不一致生成风险事件。</p>
+    <h4>标准动作库</h4><table><tr><th>档位</th><th>名称</th><th>步骤</th><th>重处罚</th><th>可进入自动执行范围</th></tr>${d.actions.map(a =>
+      `<tr><td>${esc(a.key)}</td><td>${esc(a.name)}</td><td>${esc(a.steps.join(" → "))}</td><td>${a.heavy ? '<span class="bad">是（必须人工）</span>' : "否"}</td><td>${a.auto_allowed_scope ? "是" : "否"}</td></tr>`).join("")}</table>
+    <h4>处罚矩阵（按有效历史次数阶梯升级）</h4>
+    <table><tr><th>规则</th><th>阶梯</th><th>历史窗口</th><th>加重因素</th><th>减轻因素</th><th>来源</th>${can3("system.config") ? "<th></th>" : ""}</tr>${Object.entries(d.matrices).map(([r, m]) =>
+      `<tr><td>${esc(r)} ${esc(m.name)}</td><td>${esc(m.ladder.join(" → "))}</td><td>${m.window_days} 天</td><td>${esc(m.aggravating.join("、") || "无")}</td>
+       <td>${esc(m.mitigating.join("、") || "无")}</td><td>${m.source === "lifecycle" ? "v" + m.version : "rules.json 基线"}</td>
+       ${can3("system.config") ? `<td><button class="btn ghost" onclick="pmDraft('${esc(r)}')">新版本草稿</button></td>` : ""}</tr>`).join("")}</table>
+    ${ex ? `<h4>执行记录</h4><table><tr><th>ID</th><th>案件</th><th>状态</th><th>计划</th><th>环境</th><th>核验</th><th>执行人</th><th>时间</th><th></th></tr>${ex.map(e =>
+      `<tr><td>${e.id}</td><td>${e.case_id}</td><td>${esc(e.status)}</td><td>${esc((e.plan.steps || []).map(s => s.step + (s.content_id ? ":" + s.content_id : "")).join(" → "))}</td>
+       <td>${esc(e.plan.environment ? e.plan.environment.app_env + (e.plan.environment.external_write ? " 外部写" : " 本地镜像") : "")}</td>
+       <td>${e.verified ? (e.verified.ok ? '<span class="ok">一致</span>' : `<span class="bad">${esc(e.verified.issues.join("；"))}</span>`) : ""}</td>
+       <td>${esc(e.actor)}</td><td>${esc(e.created_at)}</td><td><button class="btn ghost" onclick="exVerify(${e.id})">重新核验</button></td></tr>`).join("") ||
+      "<tr><td colspan=9 class=muted>暂无</td></tr>"}</table>` : ""}`);
+}
+async function pmDraft(rule) {
+  const d = await api("/admin/api/penalty/overview"); const m = d.matrices[rule];
+  const t = prompt(`规则 ${rule} 的处罚矩阵（JSON；阶梯从轻到重；加重因素只能选 ${d.factors.up.join("/")}，减轻因素只能选 ${d.factors.down.join("/")}）`,
+    JSON.stringify({ladder: m.ladder, window_days: m.window_days, aggravating: m.aggravating, mitigating: m.mitigating}));
+  if (t) await govDraft("penalty_matrix", rule, t, "处罚矩阵");
+}
+async function exVerify(id) { const r = await api(`/admin/api/executions/${id}/verify`, {method: "POST"});
+  alert(r.ok ? "核验一致" : "不一致：" + r.issues.join("；")); penaltyView(); }
 
 async function opsView() {
   const d = await api("/admin/api/dashboard");

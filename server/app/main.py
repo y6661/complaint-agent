@@ -538,7 +538,11 @@ def case_approve(cid: int, body: Decision, staff: dict = Depends(perm("case.revi
     who = actor(staff)
     if (rule, pen) != (c["final_rule"], c["final_penalty"]):
         rules.audit(cid, who, "人工改判", {"from": [c["final_rule"], c["final_penalty"]], "to": [rule, pen], "reason": body.reason})
-    if not rules.execute(cid, rule, pen, who, body.reason or "人工确认", from_status=("pending_review", "needs_evidence")):
+    try:
+        done = rules.execute(cid, rule, pen, who, body.reason or "人工确认", from_status=("pending_review", "needs_evidence"))
+    except rules.ExecutionBlocked as e:
+        raise HTTPException(409, f"执行前安全检查未通过：{e}")
+    if not done:
         raise HTTPException(409, "案件已被处理，请刷新")
     return {"ok": True}
 
@@ -825,3 +829,8 @@ app.include_router(_v4_router)
 from .admin_v5 import router as _v5_router  # noqa: E402
 
 app.include_router(_v5_router)
+
+# ================= V2 Batch 6：工作流编排 / 融合决策与证据 / 处罚矩阵与执行 =================
+from .admin_v6 import router as _v6_router  # noqa: E402
+
+app.include_router(_v6_router)

@@ -126,3 +126,19 @@
 | GET | `/admin/api/llm/governance` | llm.costs.read | 允许的模型、分层登记、调度策略、Prompt 版本、按模型 / 调度层的成本与质量统计 |
 
 模型（`model`）、检索配置（`kb_config`）、大模型登记（`llm_model`）、Prompt（`prompt`）、分级调度（`llm_dispatch`）的创建、流转、审批、发布都用 `/admin/api/governance/*`。`POST /admin/api/vectors/item/{id}/status` 激活待审核条目时，新增人不能审核自己的条目。
+
+## V2 Batch 6：工作流编排、融合决策与证据、处罚矩阵与执行
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/admin/api/workflows/catalog` | workflow.read | 节点类型、可用能力、表达式算子、已有工作流 |
+| POST | `/admin/api/workflows/validate` | workflow.test | 校验规格（强制安全闸门），返回分层 |
+| POST | `/admin/api/workflows/run` | workflow.test（live 另需 workflow.live） | 试跑（不执行写、处罚、大模型）；live 只允许生产版本 |
+| GET | `/admin/api/workflows/runs` | workflow.read | 运行记录与逐节点追踪 |
+| GET | `/admin/api/fusion/overview` | fusion.read | 证据分级、通用原则、场景矩阵、近 30 天统计 |
+| GET | `/admin/api/cases/{cid}/decisions` | case.read | 案件的决策记录与当前证据评估 |
+| GET | `/admin/api/penalty/overview` | penalty.read | 标准动作库、各规则生效处罚矩阵、开关状态 |
+| GET | `/admin/api/executions` | execution.read | 执行记录、执行计划、结果核验 |
+| POST | `/admin/api/executions/{eid}/verify` | execution.read | 重新核验执行结果 |
+
+工作流（`workflow`）、场景矩阵（`fusion_matrix`）、处罚矩阵（`penalty_matrix`）的版本管理用 `/admin/api/governance/*`。`POST /admin/api/cases/{cid}/approve` 在人工执行前安全检查未通过时返回 409 和原因。
