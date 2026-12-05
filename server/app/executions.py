@@ -3,7 +3,7 @@
 每次执行处罚都开一条 executions 记录：
 - idem_key = 案件 + 规则 + 处罚 + 内容版本哈希。同一个键已经 done 的，不会再执行第二次（防重复处罚）。
 - 每做一步副作用（隐藏内容、写违规记录、改账号状态）先记进 steps，再做。
-- 正常结束 → done。中途出错 → 立即补偿（按 steps 逆序撤销），案件转人工，状态 compensated。
+- 正常结束 → done。中途出错 → 按违规记录、内容展示和账号派生状态的顺序补偿，失败时保留待恢复状态。
 - 进程崩溃留下的 started 记录 / 卡在 executing 的案件：recover() 在启动和定时任务里扫描，补偿后转人工。
 因此服务中断、数据库异常都不会留下「处罚了一半、又查不到」的状态：要么完整执行，要么完整撤销并留痕。
 """
@@ -78,60 +78,62 @@ def compensate(exec_id: int, err: str = "") -> list[str]:
 
 
 def _compensate(exec_id: int, err: str) -> list[str]:
-    """撤销源记录之后再重算派生状态；失败步骤留待重试。"""
+    """Keep source records, visibility, account state and the journal in one SQLite transaction."""
     from . import community as cm
     from . import rules
+
     e = db.one("SELECT * FROM executions WHERE id=?", (exec_id,))
     if not e or e["status"] not in ("started", "compensation_pending"):
         return []
-    if not db.xc("UPDATE executions SET status='compensating', updated_at=? WHERE id=? AND status=?",
-                 (db.now(), exec_id, e["status"])):
-        return []
+    cid = e["case_id"]
+    failed_step = "journal"
     undone = []
-    failed = []
-    steps = json.loads(e["steps"] or "[]")
-    order = sorted(range(len(steps)), key=lambda i: {"violation": 0, "hide": 1, "recompute": 2}.get(steps[i]["step"], 3))
-    for i in order:
-        s = steps[i]
-        if s.get("compensated"):
-            continue
-        try:
-            if s["step"] == "hide" and not s.get("was_hidden"):
-                case = rules.get_case(e["case_id"]) or {}
-                protected = (case.get("actions") or {}).get("protect_hidden", [])
-                if s["content_id"] not in protected and not rules._hidden_by_other_cases(s["content_id"], e["case_id"]):
-                    cm.unhide_content(s["content_id"])
-                    undone.append(f"恢复内容 {s['content_id']}")
-            elif s["step"] == "violation":
-                db.x("UPDATE c_violations SET revoked=1 WHERE case_id=?", (e["case_id"],))
-                undone.append("撤销违规记录")
-            elif s["step"] == "recompute":
-                if "violation" in failed:
-                    failed.append("recompute")
+    try:
+        with db.transaction():
+            if not db.xc("UPDATE executions SET status='compensating', updated_at=? WHERE id=? AND status=?",
+                         (db.now(), exec_id, e["status"])):
+                return []
+            steps = json.loads(e["steps"] or "[]")
+            ordered = sorted(steps, key=lambda step: {"violation": 0, "hide": 1, "recompute": 2}.get(step["step"], 3))
+            case = rules.get_case(cid)
+            for step in ordered:
+                if step.get("compensated"):
                     continue
-                c = rules.get_case(e["case_id"])
-                if c:
-                    rules.recompute_user(c["accused"], "system")
-                    undone.append("重算账号状态")
-            s["compensated"] = True
-            db.x("UPDATE executions SET steps=?, updated_at=? WHERE id=?",
-                 (json.dumps(steps, ensure_ascii=False), db.now(), exec_id))
-        except Exception:
-            s.pop("compensated", None)
-            failed.append(s["step"])
-    c = rules.get_case(e["case_id"])
-    if c and c["status"] in ("executing", "executed"):
-        if failed:
-            rules.update_case(e["case_id"], status="executing", route_reason="执行补偿未完成，等待恢复")
-        else:
-            actions = {k: v for k, v in c["actions"].items() if k not in {"hidden", "violation_id", "execution_id"}}
-            rules.update_case(e["case_id"], status="pending_review", decided_by="", actions=actions,
-                              route_reason="执行中断已回滚，转人工")
-    rules.audit(e["case_id"], "system", "执行失败补偿",
-                {"undone": undone, "failed_steps": failed, "execution": exec_id})
-    status = "compensation_pending" if failed else "compensated"
-    db.x("UPDATE executions SET status=?, error=?, updated_at=? WHERE id=?",
-         (status, "、".join(failed) if failed else err[:500], db.now(), exec_id))
+                failed_step = step["step"]
+                if failed_step == "violation":
+                    cm.revoke_violations(cid)
+                    undone.append("撤销违规记录")
+                elif failed_step == "hide":
+                    content_id = step["content_id"]
+                    protected = ((case or {}).get("actions") or {}).get("protect_hidden", [])
+                    if not step.get("was_hidden") and content_id not in protected and not rules._hidden_by_other_cases(content_id, cid):
+                        cm.unhide_content(content_id)
+                        undone.append(f"恢复内容 {content_id}")
+                elif failed_step == "recompute":
+                    if case:
+                        rules.recompute_user(case["accused"], "system")
+                        undone.append("重算账号状态")
+                else:
+                    raise ValueError("未知补偿步骤")
+                step["compensated"] = True
+            failed_step = "journal"
+            if case and case["status"] in ("executing", "executed"):
+                actions = {k: v for k, v in case["actions"].items() if k not in {"hidden", "violation_id", "execution_id"}}
+                rules.update_case(cid, status="pending_review", decided_by="", actions=actions,
+                                  route_reason="执行中断已回滚，转人工")
+            db.x("UPDATE executions SET status='compensated', steps=?, error=?, updated_at=? WHERE id=?",
+                 (json.dumps(steps, ensure_ascii=False), err[:500], db.now(), exec_id))
+            rules.audit(cid, "system", "执行失败补偿", {"undone": undone, "failed_steps": [], "execution": exec_id})
+    except Exception:
+        with db.transaction():
+            if db.xc("""UPDATE executions SET status='compensation_pending', error=?, updated_at=?
+                        WHERE id=? AND status IN ('started','compensation_pending')""", (failed_step, db.now(), exec_id)):
+                case = rules.get_case(cid)
+                if case and case["status"] in ("executing", "executed"):
+                    rules.update_case(cid, status="executing", route_reason="执行补偿未完成，等待恢复")
+                rules.audit(cid, "system", "执行失败补偿",
+                            {"undone": [], "failed_steps": [failed_step], "execution": exec_id})
+        return []
     return undone
 
 

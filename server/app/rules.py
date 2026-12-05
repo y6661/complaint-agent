@@ -960,6 +960,11 @@ def execute(cid: int, rule_id: str, penalty: str, actor: str, note: str = "",
 
 
 def _execute(cid: int, rule_id: str, penalty: str, actor: str, note: str, from_status: tuple) -> bool:
+    from . import executions as ex
+    case = get_case(cid)
+    idem_key = ex.key(case, rule_id, penalty)
+    if db.one("SELECT 1 FROM executions WHERE idem_key=? AND status='done'", (idem_key,)):
+        return False
     if db.one("SELECT 1 FROM executions WHERE case_id=? AND status IN ('started','compensating','compensation_pending')", (cid,)):
         return False
     if not claim(cid, from_status, "executing"):
@@ -971,9 +976,8 @@ def _execute(cid: int, rule_id: str, penalty: str, actor: str, note: str, from_s
     acc = case["accused"]
     actions = dict(case["actions"] or {})
     actions["hidden"] = []
-    from . import executions as ex
     try:
-        run = ex.Execution(cid, ex.key(case, rule_id, penalty), "execute", actor)
+        run = ex.Execution(cid, idem_key, "execute", actor)
     except ex.Duplicate as e:
         outstanding = db.one("SELECT 1 FROM executions WHERE case_id=? AND status IN ('started','compensating','compensation_pending')", (cid,))
         update_case(cid, status="executing" if outstanding else "pending_review", route_reason=f"重复执行被幂等键拦截：{e}")

@@ -28,7 +28,7 @@
 | POST | `/reports` | case.review（后台代提举报） |
 | GET/POST | `/sessions…` `/tickets…` `/corrections` | 案件、会话、工单按分配读取和处理；纠错列表仅管理员 |
 | GET/PUT | `/knowledge/{name}` | 写：管理员 |
-| GET | `/search` | 全局搜索 |
+| GET | `/search` | 政策检索，客服纠错结果仅管理员可读 |
 | GET | `/audit` | audit.view |
 
 ## 后台：策略
@@ -62,10 +62,10 @@
 
 | 方法 | 路径 | 权限 |
 |---|---|---|
-| GET | `/labels/queue` `/labels/case/{cid}` `/labels/hard` | 只读 |
+| GET | `/labels/queue` `/labels/case/{cid}` `/labels/hard` | 分别受标注队列、标注证据和标注质量权限约束 |
 | POST | `/labels/case/{cid}` | label.first |
 | POST | `/labels/case/{cid}/arbitrate` | label.arbitrate，仲裁人不能是初标人 |
-| GET | `/labels/export` | label.export，已脱敏，只导出定稿的真实案件 |
+| GET | `/labels/export` | label.export，已脱敏，默认只导出有效结案、人工定稿且有目标快照的真实举报 |
 | GET/POST | `/experiments` | 发起：experiment.run，body 为规则补丁，后台跑回放，不调模型 |
 | GET | `/eval/runs` `/eval/runs/{name}` `/rows` `/sample/{sid}` | 评测明细 |
 | GET | `/llm/costs` | 按用途/日期的调用量、token、费用、失败率 |

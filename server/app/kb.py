@@ -72,20 +72,27 @@ class Index:
             self.chunks, self.docs, self.df = chunks, docs, df
             self.avgdl = sum(sum(d.values()) for d in docs) / max(len(docs), 1)
 
-    def search(self, query: str, k: int = 4) -> list[tuple[float, Chunk]]:
+    def search(self, query: str, k: int = 4, *, include_corrections: bool = True) -> list[tuple[float, Chunk]]:
         qt = Counter(tokens(query))
         with self.lock:
-            n = len(self.chunks)
+            pairs = zip(self.chunks, self.docs)
+            n, df, avgdl = len(self.chunks), self.df, self.avgdl
+            if not include_corrections:
+                policy = [(c, d) for c, d in pairs if c.source != "客服纠错"]
+                n = len(policy)
+                df = Counter(term for _, doc in policy for term in doc)
+                avgdl = sum(sum(doc.values()) for _, doc in policy) / max(n, 1)
+                pairs = iter(policy)
             scored = []
-            for c, d in zip(self.chunks, self.docs):
+            for c, d in pairs:
                 dl = sum(d.values())
                 s = 0.0
                 for t in qt:
                     f = d.get(t, 0)
                     if not f:
                         continue
-                    idf = math.log(1 + (n - self.df[t] + 0.5) / (self.df[t] + 0.5))
-                    s += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * dl / self.avgdl))
+                    idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
+                    s += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * dl / avgdl))
                 if s > 0:
                     scored.append((s * c.boost, c))
         scored.sort(key=lambda x: -x[0])

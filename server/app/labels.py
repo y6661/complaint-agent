@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import json
 
-from . import db
+from . import db, rules
 
 DATA_SOURCES = ("synthetic", "real", "human_labeled", "model_inferred")
 LABELS = ("violation", "no_violation", "uncertain")
+EXPORTABLE_STATUSES = ("executed", "dismissed", "upheld")
+LABELABLE_STATUSES = (*EXPORTABLE_STATUSES, "revoked", "closed_insufficient")
+_STATUS_PARAMS = ",".join("?" for _ in LABELABLE_STATUSES)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS labels (
@@ -32,28 +35,54 @@ with db._lock:
 db.add_columns("cases", {"data_source": "TEXT DEFAULT 'real'"})
 
 
+def labelable_case(case_id: int) -> dict | None:
+    case = rules.get_case(case_id)
+    if case and case["kind"] == "report" and case["status"] in LABELABLE_STATUSES:
+        return case
+    return None
+
+
+def evidence_text(case: dict) -> str:
+    """Use the masked target text captured for the case, separate from current platform content."""
+    from . import vectors
+    key = {"content": "content", "message": "message"}.get(case["target_kind"])
+    target = (case["snapshot"].get(key) or {}) if key else {}
+    if target.get("id") != case["target_id"]:
+        return ""
+    versions = [edit["content"] for edit in case["snapshot"].get("edits", []) if edit.get("content")] if key == "content" else []
+    text = "\n".join(dict.fromkeys([*versions, target.get("content") or ""]))
+    return vectors.mask_pii(text)
+
+
 def add(case_id: int, label: str, labeler: str, scene: str = "", rule_id: str = "", note: str = "",
         arbitration: bool = False, data_source: str = "human_labeled") -> dict:
-    if label not in LABELS:
-        raise ValueError("标签只能是 violation / no_violation / uncertain")
-    if data_source not in DATA_SOURCES:
-        raise ValueError("data_source 不合法")
-    if data_source == "model_inferred" and arbitration:
-        raise ValueError("模型推断不能作为仲裁结论")
-    if not arbitration and db.one("SELECT id FROM labels WHERE case_id=? AND labeler=? AND round='first'", (case_id, labeler)):
-        raise ValueError("同一标注员对同一案件只能初标一次（双人复核需要两个人）")
-    # V1.1 防仲裁绕过：校验放在数据层，任何入口（接口、脚本）都绕不过去
-    st = state(case_id)
-    if arbitration:
-        if st["status"] != "disputed":
-            raise ValueError(f"只有两名标注员意见不一致的案件才能仲裁（当前：{st['status']}）")
-        if any(r["labeler"] == labeler and r["round"] == "first" for r in st["labels"]):
-            raise ValueError("参与过初标的人不能仲裁同一案件")
-    elif st["status"] == "arbitrated":
-        raise ValueError("案件已仲裁定稿，不能再追加初标")
-    db.x("INSERT INTO labels(case_id,label,scene,rule_id,data_source,labeler,round,note,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-         (case_id, label, scene, rule_id, data_source, labeler, "arbitration" if arbitration else "first", note, db.now()))
-    return state(case_id)
+    with db.transaction():
+        case = labelable_case(case_id)
+        if not case:
+            raise ValueError("案件不存在或尚未达到可标注的结案状态")
+        if label not in LABELS:
+            raise ValueError("标签只能是 violation / no_violation / uncertain")
+        if case["status"] == "closed_insufficient" and label != "uncertain":
+            raise ValueError("证据不足结案只能标记为判断不了")
+        if not labeler.strip() or data_source not in DATA_SOURCES:
+            raise ValueError("标注者或来源不合法")
+        if case["data_source"] == "synthetic" and data_source != "model_inferred":
+            data_source = "synthetic"
+        if data_source == "synthetic" and case["data_source"] != "synthetic":
+            raise ValueError("真实案件不能混入合成标签")
+        if data_source == "model_inferred" and arbitration:
+            raise ValueError("模型推断不能作为仲裁结论")
+        st = _state(of_case(case_id), case["data_source"])
+        first_names = {r["labeler"] for r in st["labels"] if r["round"] == "first"}
+        if arbitration:
+            if st["status"] != "disputed" or labeler in first_names:
+                raise ValueError("仲裁须由独立审核员处理两位初标员的分歧")
+        elif data_source != "model_inferred":
+            if labeler in first_names or st["status"] not in ("unlabeled", "single"):
+                raise ValueError("初标只接受两位不同的标注员；分歧应提交仲裁")
+        db.x("INSERT INTO labels(case_id,label,scene,rule_id,data_source,labeler,round,note,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+             (case_id, label, scene, rule_id, data_source, labeler, "arbitration" if arbitration else "first", note, db.now()))
+        return _state(of_case(case_id), case["data_source"])
 
 
 def of_case(case_id: int) -> list[dict]:
@@ -61,37 +90,50 @@ def of_case(case_id: int) -> list[dict]:
 
 
 def state(case_id: int) -> dict:
-    """返回 {status: unlabeled|single|agreed|disputed|arbitrated, final: 标签或 None}"""
-    rows = [r for r in of_case(case_id) if r["data_source"] != "model_inferred"]
-    arb = [r for r in rows if r["round"] == "arbitration"]
-    if arb:
-        return {"status": "arbitrated", "final": arb[-1]["label"], "labels": rows}
-    first = {}
-    for r in rows:
-        first[r["labeler"]] = r["label"]
-    if not first:
-        return {"status": "unlabeled", "final": None, "labels": rows}
-    if len(first) == 1:
-        return {"status": "single", "final": None, "labels": rows}
-    vals = set(first.values())
-    return {"status": "agreed" if len(vals) == 1 else "disputed", "final": vals.pop() if len(vals) == 1 else None, "labels": rows}
+    case = labelable_case(case_id)
+    return _state(of_case(case_id), case["data_source"]) if case else _state([], None)
 
 
-def queue(kind: str = "need_second", limit: int = 100) -> list[dict]:
-    """标注队列：need_first 没人标过的已结案案件；need_second 只有一人标；disputed 待仲裁。"""
-    rows = db.q("""SELECT c.id, c.no, c.scenario, c.status, c.decided_by,
-                   (SELECT COUNT(DISTINCT labeler) FROM labels l WHERE l.case_id=c.id AND l.round='first') AS n_first,
-                   (SELECT COUNT(*) FROM labels l WHERE l.case_id=c.id AND l.round='arbitration') AS n_arb
-                   FROM cases c WHERE c.kind='report' AND c.status IN ('executed','dismissed','revoked','upheld','closed_insufficient')
-                   ORDER BY c.id DESC LIMIT 2000""")
+def _state(rows: list[dict], source: str | None) -> dict:
+    sources = {"synthetic"} if source == "synthetic" else {"real", "human_labeled"}
+    initial = {}
+    accepted = []
+    for row in rows:
+        name = row["labeler"]
+        if row["data_source"] not in sources or row["label"] not in LABELS or not name:
+            continue
+        if row["round"] == "first" and len(initial) < 2 and name not in initial:
+            initial[name] = row["label"]
+            accepted.append(row)
+        elif row["round"] == "arbitration" and len(set(initial.values())) == 2 and name not in initial:
+            return {"status": "arbitrated", "final": row["label"], "labels": [*accepted, row]}
+    if not initial:
+        return {"status": "unlabeled", "final": None, "labels": []}
+    if len(initial) == 1:
+        return {"status": "single", "final": None, "labels": accepted}
+    values = set(initial.values())
+    return {"status": "agreed" if len(values) == 1 else "disputed",
+            "final": values.pop() if len(values) == 1 else None, "labels": accepted}
+
+
+def queue(kind: str = "need_second", limit: int = 100, labeler: str = "") -> list[dict]:
+    target = {"need_first": "unlabeled", "need_second": "single", "disputed": "disputed"}.get(kind)
+    rows = db.q(f"""WITH eligible AS (
+                      SELECT id,no,scenario,status,data_source
+                      FROM cases WHERE kind='report' AND status IN ({_STATUS_PARAMS})
+                      ORDER BY id DESC LIMIT 2000
+                  )
+                  SELECT c.*, l.id AS label_id, l.label, l.labeler, l.round, l.data_source AS label_source
+                  FROM eligible c LEFT JOIN labels l ON l.case_id=c.id ORDER BY c.id DESC, l.id""", LABELABLE_STATUSES)
+    from itertools import groupby
     out = []
-    for r in rows:
-        if kind == "need_first" and r["n_first"] == 0:
-            out.append(r)
-        elif kind == "need_second" and r["n_first"] == 1 and not r["n_arb"]:
-            out.append(r)
-        elif kind == "disputed" and r["n_first"] >= 2 and not r["n_arb"] and state(r["id"])["status"] == "disputed":
-            out.append(r)
+    for _, group in groupby(rows, key=lambda r: r["id"]):
+        batch = list(group)
+        case = batch[0]
+        st = _state([{"label": r["label"], "labeler": r["labeler"], "round": r["round"], "data_source": r["label_source"]}
+                     for r in batch if r["label_id"] is not None], case["data_source"])
+        if st["status"] == target and not any(x["labeler"] == labeler for x in st["labels"]):
+            out.append({k: case[k] for k in ("id", "no", "scenario", "status")})
         if len(out) >= limit:
             break
     return out
@@ -102,6 +144,8 @@ def agreement() -> dict:
     tot = agree = 0
     for r in db.q("SELECT case_id FROM labels WHERE round='first' GROUP BY case_id HAVING COUNT(DISTINCT labeler)>=2"):
         s = state(r["case_id"])
+        if s["status"] not in ("agreed", "disputed", "arbitrated"):
+            continue
         tot += 1
         agree += s["status"] in ("agreed",) or (s["status"] == "arbitrated" and len({x["label"] for x in s["labels"] if x["round"] == "first"}) == 1)
     return {"double_labeled": tot, "agreement": round(agree / tot, 3) if tot else None}
@@ -119,7 +163,6 @@ def system_view(case: dict) -> str | None:
 
 def hard_examples(limit: int = 200) -> list[dict]:
     """疑难样本：人工最终结论与系统结论不一致 / 申诉改判 / 研判低置信 / 规则影子与结论相反。"""
-    from . import rules
     out = []
     for r in db.q("""SELECT id FROM cases WHERE kind='report' AND status IN ('executed','dismissed','revoked','upheld')
                      ORDER BY id DESC LIMIT 3000"""):
@@ -146,22 +189,24 @@ def hard_examples(limit: int = 200) -> list[dict]:
 
 def export(include_synthetic: bool = False) -> list[dict]:
     """训练/评测导出：只导出有最终人工标签的案件（双人一致或仲裁），文本脱敏。"""
-    from . import rules, vectors
     out = []
     for r in db.q("SELECT DISTINCT case_id FROM labels"):
-        st = state(r["case_id"])
-        if not st["final"]:
+        c = labelable_case(r["case_id"])
+        if not c or c["status"] not in EXPORTABLE_STATUSES:
             continue
-        c = rules.get_case(r["case_id"])
-        if not c:
+        st = _state(of_case(c["id"]), c["data_source"])
+        if st["final"] not in ("violation", "no_violation"):
             continue
-        src = c.get("data_source") or "real"
-        if src == "synthetic" and not include_synthetic:
+        src = c.get("data_source")
+        if src not in ("real", "human_labeled") and not (src == "synthetic" and include_synthetic):
             continue
-        text = "\n".join(rules._content_texts(c))
+        text = evidence_text(c)
+        if not text.strip():
+            continue
         out.append({"case_id": c["id"], "scenario": c["scenario"], "label": st["final"], "label_status": st["status"],
-                    "data_source": "human_labeled" if src == "real" else src, "text": vectors.mask_pii(text),
-                    "rule_id": next((x["rule_id"] for x in reversed(st["labels"]) if x["rule_id"]), c.get("final_rule") or "")})
+                    "data_source": "human_labeled" if src == "real" else src, "text": text,
+                    "rule_id": next((x["rule_id"] for x in reversed(st["labels"]) if x["rule_id"] and x["label"] == st["final"]),
+                                    c.get("final_rule") or "")})
     return out
 
 

@@ -14,7 +14,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 from . import assets, config, db, decision, executions, featurereg, labels, llm, metrics, ml, rbac, rules, sandbox, staff_access, vectors
-from .main import actor, admin_only, perm
+from .main import actor, perm
 
 router = APIRouter(prefix="/admin/api")
 
@@ -31,8 +31,8 @@ def _400(fn, *a, **kw):
 
 
 # ---------------- 看板 ----------------
-@router.get("/dashboard", dependencies=[Depends(admin_only)])
-def dashboard():
+@router.get("/dashboard")
+def dashboard(staff: dict = Depends(perm("view"))):
     fu = metrics.funnel(metrics.from_db())
     q = {r["status"]: r["n"] for r in db.q("SELECT status, COUNT(*) n FROM cases WHERE kind='report' GROUP BY status")}
     cfg = rules.load_cfg()
@@ -42,7 +42,7 @@ def dashboard():
                    "appeals": db.one("SELECT COUNT(*) n FROM cases WHERE kind='appeal' AND status='pending_review'")["n"],
                    "assets_pending": db.one("SELECT COUNT(*) n FROM risk_assets WHERE status='pending'")["n"],
                    "labels_need_second": len(labels.queue("need_second", 500)), "labels_disputed": len(labels.queue("disputed", 500))},
-        "llm": llm.cost_stats(30),
+        "llm": llm.cost_stats(30) if rbac.can(staff["role"], "llm.costs.read") else None,
         "routing": decision.shadow_report(30),
         "models": {k: {"active": v.get("active"), "versions": len(v.get("versions", []))} for k, v in ml.registry()["models"].items()},
         "vectors": vectors.stats(),
@@ -52,7 +52,7 @@ def dashboard():
     }
 
 
-@router.get("/roles", dependencies=[Depends(admin_only)])
+@router.get("/roles", dependencies=[Depends(perm("view"))])
 def roles():
     return {"roles": [{"role": r, "name": rbac.ROLE_CN[r]} for r in rbac.ROLES], "perms": rbac.matrix()}
 
@@ -153,7 +153,7 @@ def registry_sandbox(body: SandboxIn, staff: dict = Depends(perm("rules.sandbox"
     return _400(sandbox.run, body.rule, min(body.limit, 5000), reg.get(body.rule.get("rule_id")))
 
 
-@router.get("/features", dependencies=[Depends(admin_only)])
+@router.get("/features", dependencies=[Depends(perm("features.read"))])
 def features():
     reg = rules.load_cfg().get("registry", [])
     from . import ruleset
@@ -230,14 +230,18 @@ class ModelStatusIn(BaseModel):
     note: str = ""
 
 
-@router.get("/ml-backends", dependencies=[Depends(admin_only)])
+@router.get("/ml-backends", dependencies=[Depends(perm("model.read"))])
 def ml_backends():
     return {"libs": ml.backends(), "embedder": vectors.embedder().name}
 
 
-@router.get("/models", dependencies=[Depends(admin_only)])
-def model_list():
+@router.get("/models")
+def model_list(staff: dict = Depends(perm("model.read"))):
     out = ml.registry()
+    if not rbac.can(staff["role"], "model.manage"):
+        return {"models": {name: {"active": model["active"], "versions": [
+            {key: v[key] for key in ("version", "status", "synthetic_only") if key in v}
+            for v in model["versions"]]} for name, model in out["models"].items()}}
     for name, m in out["models"].items():
         for v in m["versions"]:
             mf = ml.MODEL_DIR / name / v["version"] / "meta.json"
@@ -278,35 +282,51 @@ class LabelIn(BaseModel):
     note: str = ""
 
 
-@router.get("/labels/queue", dependencies=[Depends(perm("label.read"))])
-def label_queue(kind: str = "need_first"):
-    return {"items": labels.queue(kind), "agreement": labels.agreement()}
+@router.get("/labels/queue")
+def label_queue(kind: str = "need_first", staff: dict = Depends(perm("label.read"))):
+    if kind not in ("need_first", "need_second", "disputed"):
+        raise HTTPException(400, "未知标注队列")
+    if kind == "disputed" and not rbac.can(staff["role"], "label.arbitrate"):
+        raise HTTPException(403, "待仲裁队列仅向仲裁员开放")
+    return {"items": labels.queue(kind, labeler=actor(staff)), "agreement": labels.agreement()}
 
 
-@router.get("/labels/case/{cid}", dependencies=[Depends(perm("label.read"))])
-def label_case(cid: int):
-    return labels.state(cid)
+@router.get("/labels/case/{cid}")
+def label_case(cid: int, staff: dict = Depends(perm("label.evidence"))):
+    with db.transaction():
+        case = labels.labelable_case(cid)
+        if not case:
+            raise HTTPException(404, "没有可访问的标注案件")
+        st = labels.state(cid)
+        has_voted = any(row["labeler"] == actor(staff) for row in st["labels"])
+        can_label = st["status"] in ("unlabeled", "single") and not has_voted
+        can_arbitrate = st["status"] == "disputed" and not has_voted and rbac.can(staff["role"], "label.arbitrate")
+        if not (can_label or can_arbitrate or staff["role"] == "admin"):
+            raise HTTPException(404, "没有可访问的标注案件")
+        _audit(staff, "读取标注证据", {"case": cid})
+        return {"id": cid, "no": case["no"], "scenario": case["scenario"], "target_kind": case["target_kind"],
+                "evidence": labels.evidence_text(case), "can_label": can_label, "can_arbitrate": can_arbitrate,
+                "options": ["uncertain"] if case["status"] == "closed_insufficient" else list(labels.LABELS),
+                "votes": [row["label"] for row in st["labels"]] if can_arbitrate else []}
 
 
 @router.post("/labels/case/{cid}")
 def label_add(cid: int, body: LabelIn, staff: dict = Depends(perm("label.first"))):
     st = _400(labels.add, cid, body.label, actor(staff), body.scene, body.rule_id, body.note)
     _audit(staff, "标注", {"case": cid, "label": body.label})
-    return st
+    return {"status": st["status"]}
 
 
 @router.post("/labels/case/{cid}/arbitrate")
 def label_arbitrate(cid: int, body: LabelIn, staff: dict = Depends(perm("label.arbitrate"))):
-    if any(x["labeler"] == actor(staff) and x["round"] == "first" for x in labels.of_case(cid)):
-        raise HTTPException(400, "参与过初标的人不能仲裁同一案件")
     st = _400(labels.add, cid, body.label, actor(staff), body.scene, body.rule_id, body.note, arbitration=True)
     if st["final"]:
-        vectors.ingest_case(cid, actor(staff))
+        rules._learn(cid, actor(staff))
     _audit(staff, "仲裁", {"case": cid, "label": body.label})
-    return st
+    return {"status": st["status"]}
 
 
-@router.get("/labels/hard", dependencies=[Depends(perm("label.read"))])
+@router.get("/labels/hard", dependencies=[Depends(perm("label.quality"))])
 def label_hard():
     return labels.hard_examples()
 
@@ -325,7 +345,7 @@ class ExperimentIn(BaseModel):
     samples: str = "data/samples/samples.jsonl"
 
 
-@router.get("/experiments", dependencies=[Depends(admin_only)])
+@router.get("/experiments", dependencies=[Depends(perm("experiment.read"))])
 def experiments():
     d = config.DATA_DIR / "eval" / "runs"
     out = []
@@ -361,7 +381,7 @@ def experiment_run(body: ExperimentIn, staff: dict = Depends(perm("experiment.ru
 
 
 # ---------------- LLM 成本 / 分流 / 执行 / 运维 ----------------
-@router.get("/llm/costs", dependencies=[Depends(admin_only)])
+@router.get("/llm/costs", dependencies=[Depends(perm("llm.costs.read"))])
 def llm_costs(days: int = 30):
     return {"by_purpose": llm.cost_stats(days),
             "fastpath": db.q("""SELECT json_extract(meta,'$.fastpath') kind, COUNT(*) n FROM messages

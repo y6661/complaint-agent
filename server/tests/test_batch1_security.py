@@ -17,7 +17,7 @@ os.environ["MODEL_APPROVED_MANIFESTS"] = ""
 
 from fastapi.testclient import TestClient
 
-from app import community, config, db, decision, executions, main, ml, review, rules, staff_access, vectors
+from app import community, config, db, decision, executions, labels, main, ml, rbac, review, rules, staff_access, vectors
 
 
 def headers(role):
@@ -54,6 +54,152 @@ class BatchSecurity(unittest.TestCase):
         self.assertEqual(self.client.get(path, headers=headers("reviewer2")).status_code, 404)
         self.assertTrue(db.one("SELECT id FROM audit WHERE case_id=? AND actor=? AND action=?",
                                (cid, "staff:reviewer", "读取案件")))
+
+    def test_labeler_detail_is_scoped_masked_and_supports_second_vote(self):
+        case = self.add_case("08")
+        cid = case["id"]
+        db.x("UPDATE c_posts SET content=? WHERE id=?", ("目标讨论 13800138000", case["target_id"]))
+        rules.update_case(cid, status="dismissed", snapshot=rules.snapshot(case))
+        db.x("UPDATE c_posts SET content=? WHERE id=?", ("后续正文", case["target_id"]))
+        url = f"/admin/api/labels/case/{cid}"
+        self.assertEqual(self.client.get(f"/admin/api/cases/{cid}", headers=headers("labeler")).status_code, 403)
+        self.assertEqual(self.client.get(url, headers=headers("model_manager")).status_code, 403)
+        first = self.client.get(url, headers=headers("labeler"))
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(set(first.json()), {"id", "no", "scenario", "target_kind", "evidence",
+                                             "can_label", "can_arbitrate", "options", "votes"})
+        self.assertEqual(first.json()["evidence"], "目标讨论 [手机号]")
+        self.client.post(url, headers=headers("labeler"), json={"label": "violation", "note": "私人注记"}).raise_for_status()
+        self.assertEqual(self.client.get(url, headers=headers("labeler")).status_code, 404)
+        self.assertNotIn(cid, [row["id"] for row in self.client.get("/admin/api/labels/queue?kind=need_second",
+                                                                 headers=headers("labeler")).json()["items"]])
+        second = self.client.get(url, headers=headers("reviewer")).json()
+        self.assertTrue(second["can_label"])
+        self.assertEqual(second["votes"], [])
+        self.client.post(url, headers=headers("reviewer"), json={"label": "no_violation"}).raise_for_status()
+        self.assertFalse(self.client.get(url, headers=headers("reviewer")).is_success)
+        arb = self.client.get(url, headers=headers("reviewer2")).json()
+        self.assertTrue(arb["can_arbitrate"])
+        self.assertEqual(set(arb["votes"]), {"violation", "no_violation"})
+        self.client.post(url + "/arbitrate", headers=headers("reviewer2"), json={"label": "violation"}).raise_for_status()
+        exported = next(row for row in labels.export() if row["case_id"] == cid)
+        self.assertEqual(exported["text"], "目标讨论 [手机号]")
+        rules.update_case(cid, status="revoked")
+        self.assertFalse(any(r["case_id"] == cid for r in labels.export()))
+
+    def test_ineligible_and_legacy_labels_never_export(self):
+        case = self.add_case("09")
+        cid = case["id"]
+        url = f"/admin/api/labels/case/{cid}"
+        rules.update_case(cid, snapshot=rules.snapshot(case))
+        for ident in (cid, 999999):
+            with self.assertRaises(ValueError):
+                labels.add(ident, "violation", "staff:labeler")
+        self.assertEqual(self.client.get(url, headers=headers("labeler")).status_code, 404)
+        self.assertEqual(self.client.post(url, json={"label": "violation"}, headers=headers("labeler")).status_code, 400)
+        # Legacy rows can exist from before the eligibility fix.
+        for ident in (cid, 999999):
+            for name in ("staff:a", "staff:b"):
+                db.x("INSERT INTO labels(case_id,label,data_source,labeler,round) VALUES(?,?,?,?,?)",
+                     (ident, "violation", "human_labeled", name, "first"))
+        for status in ("pending_review", "closed_insufficient", "appealed"):
+            rules.update_case(cid, status=status)
+            self.assertFalse(any(r["case_id"] in (cid, 999999) for r in labels.export(include_synthetic=True)))
+        rules.update_case(cid, kind="appeal", status="dismissed")
+        with self.assertRaises(ValueError):
+            labels.add(cid, "violation", "staff:labeler")
+        self.assertFalse(any(r["case_id"] == cid for r in labels.export()))
+
+    def test_synthetic_and_uncertain_labels_stay_out_of_training_exports(self):
+        case = self.add_case("10")
+        cid = case["id"]
+        rules.update_case(cid, status="dismissed", snapshot=rules.snapshot(case), data_source="synthetic")
+        labels.add(cid, "violation", "staff:fake1")
+        labels.add(cid, "violation", "staff:fake2")
+        self.assertFalse(any(r["case_id"] == cid for r in labels.export()))
+        self.assertEqual(next(r for r in labels.export(include_synthetic=True) if r["case_id"] == cid)["data_source"], "synthetic")
+        uncertain = self.add_case("11")
+        uid = uncertain["id"]
+        rules.update_case(uid, status="closed_insufficient", snapshot=rules.snapshot(uncertain))
+        with self.assertRaises(ValueError):
+            labels.add(uid, "violation", "staff:fake1")
+        labels.add(uid, "uncertain", "staff:fake1")
+        labels.add(uid, "uncertain", "staff:fake2")
+        self.assertFalse(any(r["case_id"] == uid for r in labels.export(include_synthetic=True)))
+
+    def test_get_permission_matrix_covers_every_management_route(self):
+        all_staff = set(rbac.ROLES)
+        matrix = {}
+
+        def permit(roles, paths):
+            for path in paths.split():
+                matrix["/admin/api/" + path] = set(roles.split()) if roles else all_staff
+
+        permit("", "me dashboard roles stats")
+        permit("admin reviewer", "sessions sessions/{sid} tickets tickets/{tid} cases cases/{cid} routing/{cid}")
+        permit("admin", "corrections community eval/runs eval/runs/{name} eval/runs/{name}/rows eval/runs/{name}/sample/{sid}")
+        permit("admin reviewer rule_manager model_manager", "knowledge knowledge/{name} search")
+        permit("admin rule_manager", "rules assets-export")
+        permit("admin reviewer rule_manager auditor", "registry registry/{rule_id}/versions")
+        permit("admin auditor ops", "audit")
+        permit("admin reviewer rule_manager", "assets assets/{aid}/history")
+        permit("admin rule_manager model_manager auditor", "features")
+        permit("admin rule_manager model_manager", "vectors vectors/{kb} vectors-search experiments")
+        permit("admin model_manager auditor", "ml-backends models")
+        permit("admin model_manager", "models-inferences anomalies labels/export")
+        permit("admin labeler reviewer model_manager", "labels/queue")
+        permit("admin labeler reviewer", "labels/case/{cid}")
+        permit("admin reviewer model_manager", "labels/hard")
+        permit("admin model_manager auditor ops", "llm/costs")
+        schema_paths = main.app.openapi()["paths"]
+        self.assertEqual(set(matrix), {path for path, route in schema_paths.items() if path.startswith("/admin/api/") and "get" in route})
+
+        case = self.add_case("12")
+        cid = case["id"]
+        rules.update_case(cid, status="dismissed", snapshot=rules.snapshot(case))
+        uid = "test_synthetic_matrix_user"
+        db.ensure_user(uid)
+        sid = db.current_session(uid)["id"]
+        tid = db.create_ticket(uid, sid, "other", "测试", "测试")["id"]
+        for kind, ident in (("case", cid), ("session", sid), ("ticket", tid)):
+            self.client.put(f"/admin/api/assignments/{kind}/{ident}", headers=headers("admin"),
+                            json={"name": "reviewer"}).raise_for_status()
+        knowledge_name = next(config.KNOWLEDGE_DIR.glob("*.md")).name
+        summary = config.DATA_DIR / "eval" / "runs" / "audit-matrix"
+        summary.mkdir(parents=True)
+        (summary / "summary.json").write_text('{"meta": {"samples": "nonexistent-audit-sample.jsonl"}}', encoding="utf-8")
+        (summary / "results.jsonl").write_text("", encoding="utf-8")
+        for pattern, allowed in matrix.items():
+            url = pattern.format(cid=cid, sid=1 if "/sample/" in pattern else sid, tid=tid, aid=1,
+                                 name="audit-matrix" if "/eval/" in pattern else knowledge_name,
+                                 rule_id="R3-SPAM", kb="policy")
+            params = {"q": "社区"} if pattern in ("/admin/api/search", "/admin/api/vectors-search") else {}
+            self.assertEqual(self.client.get(url, params=params).status_code, 401, url)
+            for role in all_staff:
+                with self.subTest(path=pattern, role=role):
+                    status = 403 if role not in allowed else 404 if "/sample/" in pattern else 200
+                    self.assertEqual(self.client.get(url, params=params, headers=headers(role)).status_code, status)
+
+    def test_cost_and_registry_redaction_cover_secondary_dashboard_paths(self):
+        for role in ("labeler", "reviewer", "rule_manager"):
+            self.assertIsNone(self.client.get("/admin/api/dashboard", headers=headers(role)).json()["llm"])
+        for role in ("admin", "model_manager", "ops", "auditor"):
+            self.assertIsInstance(self.client.get("/admin/api/dashboard", headers=headers(role)).json()["llm"], list)
+        fake = {"models": {"content": {"active": None, "versions": [{"version": "v1", "status": "shadow",
+                 "synthetic_only": True, "history": ["private"]}]}}}
+        with patch.object(ml, "registry", return_value=fake):
+            result = self.client.get("/admin/api/models", headers=headers("auditor")).json()
+        self.assertEqual(result["models"]["content"]["versions"][0], {"version": "v1", "status": "shadow", "synthetic_only": True})
+
+    def test_policy_search_does_not_disclose_private_corrections(self):
+        needle = "auditpolicyprivatesearch765"
+        db.x("INSERT INTO corrections(question,answer,enabled) VALUES(?,?,1)", (needle, "隔离客服资料"))
+        main.INDEX.reload()
+        for role in ("reviewer", "rule_manager", "model_manager"):
+            rows = self.client.get("/admin/api/search", params={"q": needle}, headers=headers(role)).json()
+            self.assertEqual(rows, [])
+        rows = self.client.get("/admin/api/search", params={"q": needle}, headers=headers("admin")).json()
+        self.assertEqual(rows[0]["source"], "客服纠错")
 
     def test_session_cookie_expiry_revocation_and_origin(self):
         with patch.object(config, "APP_ENV", "production"), patch.object(config, "DEV_LOGIN", False):
@@ -94,19 +240,61 @@ class BatchSecurity(unittest.TestCase):
             token = main.sign("wx_user")
         self.assertEqual(self.client.get("/api/messages", headers={"Authorization": "Bearer " + token}).status_code, 401)
 
-    def test_failed_compensation_is_retried_without_execution(self):
-        case = self.add_case("02")
+    def exercise_compensation_failure(self, step, suffix):
+        case = self.add_case(suffix)
         cid, target = case["id"], case["target_id"]
-        with patch.object(rules, "recompute_user", side_effect=RuntimeError("test")):
-            self.assertFalse(rules.execute(cid, "R-HARASS", "remove_content", "staff:admin"))
+        accused = case["accused"]
+        run = executions.Execution(cid, f"recovery-{suffix}", "execute", "staff:admin")
+        run.step("hide", content_id=target, was_hidden=False)
+        community.hide_content(target, "原处罚")
+        run.step("violation", penalty="ban", rule="R-HARASS")
+        community.add_violation(accused, "R-HARASS", "ban", "test", cid)
+        run.step("recompute", user=accused)
+        rules.recompute_user(accused)
+        before = community.get_user(accused)["status"]
+        rules.update_case(cid, status="executing", actions={"hidden": [target]})
+
+        real_revoke, real_hide = community.revoke_violations, community.unhide_content
+        real_recompute = rules.recompute_user
+
+        def fail_after(fn):
+            def apply(*args, **kwargs):
+                fn(*args, **kwargs)
+                raise RuntimeError("fault after the SQLite write")
+            return apply
+
+        with patch.object(community, "revoke_violations", side_effect=fail_after(real_revoke) if step == "violation" else real_revoke), \
+             patch.object(community, "unhide_content", side_effect=fail_after(real_hide) if step == "hide" else real_hide) as hide, \
+             patch.object(rules, "recompute_user", side_effect=fail_after(real_recompute) if step == "recompute" else real_recompute) as recompute:
+            self.assertEqual(executions.compensate(run.id), [])
+            self.assertEqual(hide.call_count, 0 if step == "violation" else 1)
+            self.assertEqual(recompute.call_count, 1 if step == "recompute" else 0)
+
         entry = executions.of_case(cid)[-1]
-        self.assertEqual(entry["status"], "compensation_pending")
-        self.assertTrue(all(v["case_id"] != cid for v in community.violations(case["accused"])))
-        self.assertFalse(community.get_content(target)["hidden"])
-        self.assertFalse(rules.execute(cid, "R-HARASS", "remove_content", "staff:admin", from_status=("executing",)))
+        self.assertEqual((entry["status"], entry["error"]), ("compensation_pending", step))
+        self.assertFalse(any(item.get("compensated") for item in entry["steps"]))
+        self.assertEqual(rules.get_case(cid)["status"], "executing")
+        self.assertTrue(community.get_content(target)["hidden"])
+        self.assertEqual(community.get_user(accused)["status"], before)
+        self.assertEqual(sum(v["case_id"] == cid for v in community.violations(accused)), 1)
+        self.assertFalse(rules.execute(cid, "R-HARASS", "ban", "staff:admin", from_status=("executing",)))
+
         self.assertIn(cid, executions.recover()["compensated"])
         self.assertEqual(rules.get_case(cid)["status"], "pending_review")
+        self.assertFalse(community.get_content(target)["hidden"])
+        self.assertFalse(any(v["case_id"] == cid for v in community.violations(accused)))
+        self.assertNotEqual(community.get_user(accused)["status"], before)
         self.assertEqual(executions.of_case(cid)[-1]["status"], "compensated")
+        self.assertEqual(executions.compensate(run.id), [])
+
+    def test_violation_failure_blocks_visibility_restore(self):
+        self.exercise_compensation_failure("violation", "02")
+
+    def test_hide_failure_rolls_back_compensation(self):
+        self.exercise_compensation_failure("hide", "06")
+
+    def test_recompute_failure_rolls_back_compensation(self):
+        self.exercise_compensation_failure("recompute", "07")
 
     def test_auto_gate_checks_rule_scene_and_persistent_pause(self):
         case = self.add_case("03")

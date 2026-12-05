@@ -252,7 +252,7 @@ def admin_page():
     return FileResponse(config.ADMIN_DIR / "index.html")
 
 
-@app.get("/admin/api/stats", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/stats", dependencies=[Depends(perm("view"))])
 def stats():
     by_status = {r["status"]: r["n"] for r in db.q("SELECT status, COUNT(*) n FROM tickets GROUP BY status")}
     by_cat = [{"category": agent.CATEGORIES.get(r["category"], r["category"]), "n": r["n"]}
@@ -403,12 +403,12 @@ def _kb_file(name: str):
     return config.KNOWLEDGE_DIR / name
 
 
-@app.get("/admin/api/knowledge", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/knowledge", dependencies=[Depends(perm("policy.read"))])
 def kb_list():
     return [{"name": f.name, "size": f.stat().st_size} for f in sorted(config.KNOWLEDGE_DIR.glob("*.md"))]
 
 
-@app.get("/admin/api/knowledge/{name}", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/knowledge/{name}", dependencies=[Depends(perm("policy.read"))])
 def kb_get(name: str):
     f = _kb_file(name)
     if not f.exists():
@@ -427,9 +427,10 @@ def kb_put(name: str, body: KBIn):
     return {"ok": True, "chunks": len(INDEX.chunks)}
 
 
-@app.get("/admin/api/search", dependencies=[Depends(admin_only)])
-def kb_search(q: str):
-    return [{"score": round(s, 2), "title": c.title, "source": c.source, "text": c.text} for s, c in INDEX.search(q, 5)]
+@app.get("/admin/api/search")
+def kb_search(q: str, staff: dict = Depends(perm("policy.read"))):
+    hits = INDEX.search(q, 5, include_corrections=staff["role"] == "admin")
+    return [{"score": round(s, 2), "title": c.title, "source": c.source, "text": c.text} for s, c in hits]
 
 
 # ---------- 举报案件 ----------
@@ -606,7 +607,7 @@ def simulate_report(body: ReportIn):
     return {"ok": True, "id": c["id"], "no": c["no"]}
 
 
-@app.get("/admin/api/rules", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/rules", dependencies=[Depends(perm("rules.read"))])
 def get_rules():
     return rules.load_cfg()
 
@@ -646,7 +647,7 @@ class RuleRollbackIn(BaseModel):
     note: str = ""
 
 
-@app.get("/admin/api/registry", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/registry", dependencies=[Depends(perm("rules.registry"))])
 def registry(days: int = 30):
     cfg = rules.load_cfg()
     reg = cfg.get("registry", [])
@@ -659,7 +660,7 @@ def registry(days: int = 30):
     return {"rules": out, "conflicts": ruleset.static_conflicts(reg), "rules_version": rules.rules_version(cfg), "days": days}
 
 
-@app.get("/admin/api/registry/{rule_id}/versions", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/registry/{rule_id}/versions", dependencies=[Depends(perm("rules.registry"))])
 def registry_versions(rule_id: str):
     return ruleset.versions(rule_id)
 
@@ -759,7 +760,7 @@ def _eval_run_dir(name: str):
     return d
 
 
-@app.get("/admin/api/eval/runs", dependencies=[Depends(admin_only)])
+@app.get("/admin/api/eval/runs", dependencies=[Depends(require_admin)])
 def eval_runs():
     out = []
     if EVAL_DIR.exists():

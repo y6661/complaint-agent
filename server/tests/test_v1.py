@@ -215,9 +215,9 @@ rules.recompute_user = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("数�
 ok = rules.execute(k["id"], "R-HARASS", "remove_content", "staff:rev")
 rules.recompute_user = _orig
 k = rules.get_case(k["id"])
-check(not ok and k["status"] == "executing" and not cm.get_content("P9201")["hidden"]
-      and all(v["case_id"] != k["id"] for v in cm.violations("chigua_c")),
-      "执行中途出错：先撤销违规记录，重算失败时保留可恢复状态")
+check(not ok and k["status"] == "executing" and cm.get_content("P9201")["hidden"]
+      and any(v["case_id"] == k["id"] for v in cm.violations("chigua_c")),
+      "重算失败时整次补偿原子回滚，隐蔽内容和源处罚保持一致")
 executions.recover()
 check(executions.of_case(k["id"])[-1]["status"] == "compensated", "补偿后执行记录标记 compensated，可审计")
 ok = rules.execute(k["id"], "R-HARASS", "remove_content", "staff:rev")
@@ -295,7 +295,7 @@ k = rules.get_case(ks[0]["id"])
 check(decision.log_of(k["id"]) and decision.log_of(k["id"])[0]["matrix_row"], "每个案件的分流都写了日志（矩阵行、信号、版本）")
 
 print("—— V0.8 标注双审 / 仲裁 / 疑难样本 ——")
-lc = k["id"]
+lc = ex_case["id"]
 st = labels.add(lc, "violation", "staff:lab")
 check(st["status"] == "single" and st["final"] is None, "单人初标不定稿")
 check(raises(labels.add, lc, "violation", "staff:lab"), "同一人不能对同一案件初标两次")

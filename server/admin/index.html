@@ -110,24 +110,32 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 localStorage.removeItem("adminToken");
 let ME = {role:""};
+let sessionEpoch = 0;
 let TAB = "dash", SEL = null, META = {categories:{}, status:{}};
 const PRI = {urgent:"紧急", high:"高", normal:"普通", low:"低"};
 
 async function api(path, opt = {}) {
+  const epoch = sessionEpoch;
   const r = await fetch(path, {...opt, headers: {"Content-Type":"application/json", ...(opt.headers||{})}});
+  if (epoch !== sessionEpoch) throw new Error("后台会话已切换");
   if (r.status === 403) { let m = "权限不足"; try { m = (await r.json()).detail || m; } catch (e) {} alert(m); throw new Error("403"); }
   if (r.status === 401) { showLogin(); throw new Error("401"); }
   if (!r.ok) { alert(await r.text()); throw new Error(r.status); }
-  return r.json();
+  const data = await r.json();
+  if (epoch !== sessionEpoch) throw new Error("后台会话已切换");
+  return data;
 }
 const pageRoles = {
   community: ["admin"], corr: ["admin"], eval: ["admin"], models: ["admin", "model_manager"],
 };
 const pagePermissions = {
   human: "support.read", sessions: "support.read", tickets: "support.read", assets: "assets.read", vectors: "kb.read",
-  review: "case.read", cases: "case.read", label: "label.read", audit: "audit.view"
+  review: "case.read", cases: "case.read", label: "label.read", audit: "audit.view",
+  kb: "policy.read", registry: "rules.registry", sandbox: "rules.sandbox", features: "features.read",
+  rules: "rules.read", exp: "experiment.read", llm: "llm.costs.read", ops: "ops.run"
 };
 function showLogin() {
+  sessionEpoch++;
   ME = {role:""};
   $("#main").replaceChildren();
   $("#me").textContent = "";
@@ -165,7 +173,7 @@ async function boot() {
   if (!tabs.some(button => button.dataset.tab === TAB && !button.hidden)) { TAB = "dash"; SEL = null; }
   $("#login").hidden = true;
   $("#app").hidden = false;
-  show(TAB);
+  await show(TAB);
 }
 function assignmentButton(kind, id) {
   if (ME.role !== "admin") return "";
@@ -182,7 +190,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => { SEL = n
 function show(tab) {
   TAB = tab;
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
-  ({human: () => sessionsView("human"), sessions: () => sessionsView(""), tickets: ticketsView,
+  return ({human: () => sessionsView("human"), sessions: () => sessionsView(""), tickets: ticketsView,
     kb: kbView, corr: corrView, stats: statsView, review: () => casesView("pending_review"), cases: () => casesView(""),
     rules: rulesView, registry: registryView, audit: auditView, community: communityView, eval: evalView,
     dash: dashView, label: labelView, sandbox: sandboxView, assets: assetsView, features: featuresView, vectors: vectorsView,
@@ -686,7 +694,7 @@ async function dashView() {
     <p>可避免的 LLM 调用（影子路径为辅助结案/联合研判）：<b>${d.routing.llm_avoidable}</b> / ${d.routing.n}</p>
     <table><tr><th>矩阵行</th><th>数量</th><th>实际路径</th><th>人工结论 违规/正常</th></tr>
       ${Object.entries(d.routing.by_row).map(([k, v]) => `<tr><td>${k}</td><td>${v.n}</td><td>${kv(v.enforced)}</td><td>${v.staff_violation} / ${v.staff_normal}</td></tr>`).join("")}</table>
-    <h4>LLM 成本（近 30 天，客服与研判分开）</h4>${llmTable(d.llm)}
+    ${d.llm ? `<h4>LLM 成本（近 30 天，客服与研判分开）</h4>${llmTable(d.llm)}` : ""}
     <h4>模型与知识库</h4><div>${Object.entries(d.models).map(([k, v]) => `<span class="tag">${k}：上线 ${v.active || "无"}，共 ${v.versions} 版</span>`).join("") || "<span class='muted'>还没有模型</span>"}</div>
     <div style="margin-top:6px">${d.vectors.map(v => `<span class="tag">${v.kb}/${v.status}：${v.n}</span>`).join("") || "<span class='muted'>向量库为空</span>"}</div>`);
 }
@@ -698,23 +706,40 @@ function llmTable(rows) {
 }
 
 async function labelView(kind = "need_first") {
-  const d = await api("/admin/api/labels/queue?kind=" + kind), hard = await api("/admin/api/labels/hard");
+  const d = await api("/admin/api/labels/queue?kind=" + kind);
+  const hard = ME.perms.includes("label.quality") ? await api("/admin/api/labels/hard") : null;
+  const queues = [["need_first", "待初标"], ["need_second", "待第二人"]];
+  if (ME.perms.includes("label.arbitrate")) queues.push(["disputed", "待仲裁"]);
   single(`<h3>标注与仲裁</h3>
-    <p class="muted">双人初标一致 → 定稿；不一致 → 仲裁（审核员以上，且不能是初标人）。只有定稿的真实案件能导出进训练集。一致率：${d.agreement.agreement == null ? "-" : pct1(d.agreement.agreement)}（${d.agreement.double_labeled} 件）</p>
-    <div class="row">${[["need_first", "待初标"], ["need_second", "待第二人"], ["disputed", "待仲裁"]].map(([k, t]) =>
+    <p class="muted">两位标注员独立标注，分歧由独立审核员处理。一致率：${d.agreement.agreement == null ? "-" : pct1(d.agreement.agreement)}（${d.agreement.double_labeled} 件）</p>
+    <div class="row">${queues.map(([k, t]) =>
       `<button class="btn ${k === kind ? "" : "gray"}" onclick="labelView('${k}')">${t}</button>`).join("")}
-      <a class="btn ghost" href="#" onclick="dl('/admin/api/labels/export','labels.jsonl');return false">导出定稿标注（脱敏）</a></div>
-    <table><tr><th>案件</th><th>场景</th><th>状态</th><th>决定方</th><th>标注</th></tr>
-    ${d.items.map(c => `<tr><td><a href="#cases/${c.id}" onclick="SEL=${c.id};show('cases')">${c.no}</a></td><td>${esc(c.scenario)}</td><td>${esc(c.status)}</td><td>${esc(c.decided_by)}</td>
-      <td>${["violation", "no_violation", "uncertain"].map(l => `<button class="btn gray" onclick="doLabel(${c.id},'${l}',${kind === "disputed"})">${{violation: "违规", no_violation: "不违规", uncertain: "判断不了"}[l]}</button>`).join(" ")}</td></tr>`).join("") || "<tr><td colspan=5 class=muted>队列为空</td></tr>"}</table>
-    <h4>疑难样本（人工与系统不一致 / 申诉改判 / 模糊置信度）</h4>
-    <table>${hard.slice(0, 100).map(h => `<tr><td>${h.no}</td><td>${esc(h.scenario)}</td><td>系统 ${h.system || "-"} / 人工 ${h.human || "-"}</td><td>${h.why.map(esc).join("；")}</td></tr>`).join("") || "<tr><td class=muted>暂无</td></tr>"}</table>`);
+      ${ME.perms.includes("label.export") ? `<a class="btn ghost" href="#" onclick="dl('/admin/api/labels/export','labels.jsonl');return false">导出定稿标注（脱敏）</a>` : ""}</div>
+    <table><tr><th>案件</th><th>场景</th><th>操作</th></tr>
+    ${d.items.map(c => `<tr><td>${esc(c.no)}</td><td>${esc(c.scenario)}</td>
+      <td>${ME.perms.includes("label.evidence") ?
+        `<button class="btn ghost" onclick="openLabelCase(${c.id},'${kind}')">查看标注材料</button>` : ""}</td></tr>`).join("") ||
+      "<tr><td colspan=3 class=muted>队列为空</td></tr>"}</table>
+    <div id="label-detail"></div>
+    ${hard ? `<h4>疑难样本</h4><table>${hard.slice(0, 100).map(h => `<tr><td>${esc(h.no)}</td><td>${esc(h.scenario)}</td><td>系统 ${esc(h.system || "-")} / 人工 ${esc(h.human || "-")}</td><td>${h.why.map(esc).join("；")}</td></tr>`).join("") || "<tr><td class=muted>暂无</td></tr>"}</table>` : ""}`);
 }
-async function doLabel(cid, label, arb) {
+const LABEL_TEXT = {violation:"违规", no_violation:"不违规", uncertain:"判断不了"};
+
+async function openLabelCase(cid, kind) {
+  const d = await api("/admin/api/labels/case/" + cid);
+  const detail = $("#label-detail");
+  if (!detail) return;
+  detail.innerHTML = `<h4>${esc(d.no)} · 标注材料</h4>
+    <div class="summary">${esc(d.evidence || "此案没有可展示的已保存证据")}</div>
+    ${d.can_arbitrate ? `<p>初标意见：${d.votes.map(l => esc(LABEL_TEXT[l])).join(" / ")}</p>` : ""}
+    <div class="row">${d.can_label || d.can_arbitrate ? d.options.map(l =>
+      `<button class="btn gray" data-label="${esc(l)}" onclick="doLabel(${cid},this.dataset.label,${d.can_arbitrate},'${kind}')">${esc(LABEL_TEXT[l])}</button>`).join("") : ""}</div>`;
+}
+async function doLabel(cid, label, arb, kind) {
   const note = arb ? prompt("仲裁理由") : "";
   if (arb && note === null) return;
   await api(`/admin/api/labels/case/${cid}${arb ? "/arbitrate" : ""}`, {method: "POST", body: JSON.stringify({label, note: note || ""})});
-  labelView(arb ? "disputed" : "need_first");
+  await labelView(kind);
 }
 async function dl(url, name) {
   const r = await fetch(url); if (!r.ok) return alert(await r.text());
