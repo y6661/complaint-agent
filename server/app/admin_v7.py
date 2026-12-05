@@ -232,6 +232,11 @@ def dr_offsite(name: str, staff: dict = Depends(perm("dr.run"))):
     return _call(dr.offsite_copy, name, actor(staff))
 
 
+@router.post("/dr/{name}/offsite/drill")
+def dr_offsite_drill(name: str, staff: dict = Depends(perm("dr.run"))):
+    return _call(dr.offsite_drill, name, actor(staff))
+
+
 @router.post("/dr/{name}/offsite/verify")
 def dr_offsite_verify(name: str, staff: dict = Depends(perm("dr.run"))):
     return _call(dr.offsite_verify, name)

@@ -1406,7 +1406,7 @@ async function drView() {
     ${can3("dr.run") ? '<button class="btn" onclick="drBackup()">立即全量备份</button>' : ""}
     <table><tr><th>备份</th><th>时间</th><th>文件数</th><th>大小</th><th>案件 / 审计</th><th></th></tr>${d.backups.map(b =>
       `<tr><td>${esc(b.name)}</td><td>${esc(b.created_at)}</td><td>${b.files}</td><td>${(b.bytes / 1048576).toFixed(2)} MB</td><td>${b.row_counts.cases ?? "-"} / ${b.row_counts.audit ?? "-"}</td>
-       <td>${can3("dr.run") ? `<button class="btn ghost" onclick="drAct('${esc(b.name)}','verify')">校验</button><button class="btn ghost" onclick="drAct('${esc(b.name)}','drill')">恢复演练</button>${d.offsite.ready ? `<button class="btn ghost" onclick="drAct('${esc(b.name)}','offsite')">写异地加密副本</button><button class="btn ghost" onclick="drAct('${esc(b.name)}','offsite/verify')">核对异地副本</button>` : ""}` : ""}</td></tr>`).join("") ||
+       <td>${can3("dr.run") ? `<button class="btn ghost" onclick="drAct('${esc(b.name)}','verify')">校验</button><button class="btn ghost" onclick="drAct('${esc(b.name)}','drill')">恢复演练</button>${d.offsite.ready ? `<button class="btn ghost" onclick="drAct('${esc(b.name)}','offsite')">写异地加密副本</button><button class="btn ghost" onclick="drAct('${esc(b.name)}','offsite/verify')">核对异地副本</button><button class="btn ghost" onclick="drAct('${esc(b.name)}','offsite/drill')">从异地副本恢复演练</button>` : ""}` : ""}</td></tr>`).join("") ||
       "<tr><td colspan=6 class=muted>还没有全量备份</td></tr>"}</table>
     <h4>恢复演练记录</h4><table><tr><th>时间</th><th>备份</th><th>结果</th><th>耗时</th><th>执行人</th></tr>${d.drills.map(x =>
       `<tr><td>${esc(x.created_at)}</td><td>${esc(x.backup)}</td><td>${x.ok ? '<span class="ok">通过</span>' : '<span class="bad">失败</span>'}</td><td>${x.seconds}s</td><td>${esc(x.actor)}</td></tr>`).join("") ||
@@ -1419,7 +1419,7 @@ async function drView() {
 async function drBackup() { const r = await api("/admin/api/dr/backup", {method: "POST"}); alert(`备份完成：${r.name}，${r.files} 个文件，用时 ${r.seconds}s`); drView(); }
 async function drAct(name, act) {
   const r = await api(`/admin/api/dr/${encodeURIComponent(name)}/${act}`, {method: "POST"});
-  alert(act === "verify" ? (r.ok ? `校验通过（${r.checked} 个文件）` : "校验失败：" + r.mismatched.join("、")) : act === "drill" ? (r.ok ? `演练通过，用时 ${r.seconds}s` : "演练失败：" + JSON.stringify(r))
+  alert(act === "verify" ? (r.ok ? `校验通过（${r.checked} 个文件）` : "校验失败：" + r.mismatched.join("、")) : act.endsWith("drill") ? (r.ok ? `演练通过，用时 ${r.seconds}s` : "演练失败：" + JSON.stringify(r))
     : (r.ok ? "异地副本核对一致" : "异地副本核对失败"));
   drView();
 }

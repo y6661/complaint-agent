@@ -204,7 +204,12 @@ class D4DisasterRecovery(unittest.TestCase):
 
     def test_scheduled_backup_and_offsite(self):
         self.assertEqual([t for t in scheduler.tick() if t["task"] == "dr_backup"], [], "定时备份默认关闭")
-        opsconfig.put("dr_schedule", {"enabled": True, "interval_minutes": 60}, "staff:admin")
+        for b in dr.listing():  # 让已有备份「过期」，模拟距上次备份超过间隔
+            mf = dr.ROOT / b["name"] / "manifest.json"
+            m = json.loads(mf.read_text(encoding="utf-8"))
+            m["created_at"] = ago(90)
+            mf.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+        opsconfig.put("dr_schedule", {"enabled": True}, "staff:admin")
         try:
             runs = [t for t in scheduler.tick() if t["task"] == "dr_backup"]
             self.assertTrue(runs and runs[0]["ok"], runs)
@@ -212,6 +217,7 @@ class D4DisasterRecovery(unittest.TestCase):
         finally:
             opsconfig.put("dr_schedule", {"enabled": False}, "staff:admin")
         name = dr.listing()[0]["name"]
+        self.assertEqual(opsconfig.get("dr_schedule")["interval_minutes"], 30, "Aris：建议间隔 30 分钟，默认关闭")
         # 未启用 / 目录不合法 / 缺依赖或缺密钥：如实显示，拒绝写异地副本（绝不写明文）
         self.assertEqual(dr.offsite_state()["status"], "未启用")
         with self.assertRaises(ValueError):
@@ -259,6 +265,46 @@ class D4DisasterRecovery(unittest.TestCase):
         st = dr.status()
         self.assertTrue(st["meets"]["rpo"] and st["meets"]["rto"])
         self.assertFalse(st["compliant"], "定时备份关着时仍不显示达标")
+
+
+    @unittest.skipUnless(__import__("importlib").util.find_spec("cryptography"), "没装可选依赖 cryptography")
+    def test_real_encryption_verify_and_restore(self):
+        """真实 Fernet 加密：写副本 → 解密核对 → 从异地副本恢复演练 → 篡改 / 换密钥都能检出。密钥是测试临时生成的。"""
+        from cryptography.fernet import Fernet
+        name = dr.backup_all("staff:ops")["name"]
+        target = tempfile.mkdtemp()
+        os.environ["DR_BACKUP_KEY"] = Fernet.generate_key().decode()
+        opsconfig.put("dr_offsite", {"enabled": True, "target_dir": target, "key_env": "DR_BACKUP_KEY"}, "staff:admin")
+        try:
+            self.assertTrue(dr.offsite_state()["ready"], dr.offsite_state())
+            c = dr.offsite_copy(name, "staff:ops")
+            self.assertTrue(c["verified_decrypt"])
+            enc = Path(target) / f"{name}.zip.enc"
+            self.assertTrue(enc.read_bytes().startswith(b"gAAAA"), "Fernet 密文")
+            self.assertTrue(dr.offsite_verify(name)["ok"])
+            d = dr.offsite_drill(name, "staff:ops")
+            self.assertTrue(d["ok"], d)
+            self.assertTrue(d["files_ok"] and d["integrity"] == "ok" and d["row_counts_ok"])
+            r = self.client.post(f"/admin/api/dr/{name}/offsite/drill", headers=headers("ops"))
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertTrue(r.json()["ok"])
+            # 换了密钥：解密失败，演练不通过
+            os.environ["DR_BACKUP_KEY"] = Fernet.generate_key().decode()
+            self.assertFalse(dr.offsite_verify(name)["ok"])
+            self.assertFalse(dr.offsite_drill(name, "staff:ops")["ok"])
+            # 任意口令也可以作为密钥（派生），篡改密文后检出
+            os.environ["DR_BACKUP_KEY"] = "a long test passphrase only for this test"
+            dr.offsite_copy(name, "staff:ops")
+            data = bytearray(enc.read_bytes())
+            data[len(data) // 2] ^= 0x01
+            enc.write_bytes(bytes(data))
+            self.assertFalse(dr.offsite_verify(name)["ok"])
+            bad = dr.offsite_drill(name, "staff:ops")
+            self.assertFalse(bad["ok"])
+            self.assertFalse(bad["decrypt_ok"])
+        finally:
+            os.environ.pop("DR_BACKUP_KEY", None)
+            opsconfig.put("dr_offsite", {"enabled": False, "target_dir": ""}, "staff:admin")
 
 
 class D5ReviewSLA(unittest.TestCase):
