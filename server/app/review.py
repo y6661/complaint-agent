@@ -1,0 +1,57 @@
+"""统一安全复核闸门（V0.8，任务书 L5）。
+
+所有自动动作——规则触发的确定性处罚、研判+复核后的自动处罚、自动驳回——都必须经过 gate()。
+LLM 没有执行权：它的结论只是 verdict，能不能执行由这里和 rules.verify 的阻断级复核项决定。
+
+gate 不放宽任何已有限制，只会多拦：
+- 复核清单里任何阻断级（block）项失败 → 拦截
+- 全局急停 auto_actions_paused → 拦截所有自动动作
+- 自动处罚：重处罚一律拦截；同一被举报人 24 小时内自动处罚次数超过上限 → 拦截（防止规则失控连环处罚）
+- 自动驳回：初筛有生效的高风险信号、内容仍处于临时保护、疑似注入 → 拦截
+"""
+from __future__ import annotations
+
+import datetime as dt
+
+
+def gate(case: dict, verdict: dict, ver: dict, action: str, penalty: str | None = None) -> dict:
+    from . import db, rules
+    cfg = rules.load_cfg()
+    reasons = []
+    checks = {}
+    checks["block_items"] = not ver.get("block_failed") and ver.get("passed", False)
+    if not checks["block_items"]:
+        reasons.append("复核未通过：" + "；".join((ver.get("issues") or ["阻断级复核项失败"])[:3]))
+    checks["not_paused"] = not cfg.get("auto_actions_paused")
+    if not checks["not_paused"]:
+        reasons.append("自动动作已被全局暂停（急停开关）")
+    risk = case.get("risk") or (case.get("prescreen") or {}).get("risk") or {}
+    high = [m for m in risk.get("matched_rules", []) if m.get("mode") == "enforce" and m.get("level") == "high"]
+    if action == "execute":
+        heavy = penalty in cfg.get("heavy_penalties", [])
+        checks["light_penalty"] = not heavy
+        if heavy:
+            reasons.append("重处罚必须人工确认")
+        since = (dt.datetime.now() - dt.timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+        n = db.one("""SELECT COUNT(*) n FROM cases WHERE accused=? AND status IN ('executed','appealed') AND decided_by='rules'
+                      AND updated_at>=? AND id!=?""", (case["accused"], since, case["id"]))["n"]
+        cap = cfg.get("auto_daily_cap_per_user", 3)
+        checks["rate_cap"] = n < cap
+        if n >= cap:
+            reasons.append(f"该用户 24 小时内已被自动处罚 {n} 次（上限 {cap}），改由人工确认")
+        checks["has_evidence"] = bool(verdict.get("evidence"))
+        if not checks["has_evidence"]:
+            reasons.append("没有可核实的平台证据")
+    elif action == "dismiss":
+        checks["no_high_risk"] = not high
+        if high:
+            reasons.append("初筛有生效的高风险信号（" + "、".join(m["id"] for m in high[:3]) + "），不能自动驳回")
+        acts = case.get("actions") or {}
+        checks["not_protected"] = not acts.get("protect_hidden")
+        if acts.get("protect_hidden"):
+            reasons.append("内容处于临时保护中，解除保护需要人工确认")
+        inj = (case.get("prescreen") or {}).get("injection_suspect")
+        checks["no_injection"] = not inj
+        if inj:
+            reasons.append("被举报内容疑似注入审核指令")
+    return {"allow": not reasons, "reasons": reasons, "checks": checks}

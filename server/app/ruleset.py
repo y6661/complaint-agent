@@ -18,7 +18,9 @@ import datetime as dt
 import hashlib
 import json
 
-from . import db
+import re
+
+from . import db, featurereg
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rule_versions (
@@ -39,7 +41,11 @@ REQUIRED = ("rule_id", "rule_version", "rule_name", "rule_type", "risk_category"
             "exclusions", "action", "execution_mode", "effective_time", "expiry_time", "enabled")
 STAGES = ("acceptance", "dedupe", "deterministic", "risk")
 MODES = ("enforce", "shadow", "off")
-OPS = ("eq", "ne", "gt", "gte", "lt", "lte", "in", "truthy", "falsy", "contains")
+OPS = ("eq", "ne", "gt", "gte", "lt", "lte", "in", "nin", "truthy", "falsy", "contains", "any_of", "regex", "between",
+       "len_gte", "exists")
+# V0.4 规则分类（任务书 12 类）。category 可选；填了必须是其中之一
+CATEGORIES = ("acceptance", "dedupe", "content", "contact", "behavior", "account", "relation", "asset", "protection",
+              "evidence", "reporter", "conflict")
 # 动作。terminal=True 的动作会结束初筛并决定去向；其余只追加标记/优先级/保护措施
 ACTIONS = {
     "reject": True,             # 不受理（对象从未存在、举报过于频繁）
@@ -80,10 +86,22 @@ def _leaf(node: dict, f: dict) -> bool:
             return val != ref
         if op == "in":
             return val in (ref or [])
+        if op == "nin":
+            return val not in (ref or [])
         if op == "contains":
             return ref in (val or [])
+        if op == "any_of":
+            return bool(set(val or []) & set(ref or []))
+        if op == "exists":
+            return val is not None
         if val is None:
             return False
+        if op == "regex":
+            return bool(re.search(ref, val if isinstance(val, str) else " ".join(map(str, val))))
+        if op == "between":
+            return ref[0] <= val <= ref[1]
+        if op == "len_gte":
+            return len(val) >= ref
         return {"gt": val > ref, "gte": val >= ref, "lt": val < ref, "lte": val <= ref}[op]
     except TypeError:
         return False
@@ -159,8 +177,16 @@ def _check_node(node, where: str):
     else:
         if "f" not in node:
             raise ValueError(f"{where}：叶子条件缺少 f（特征名）")
-        if node.get("op", "truthy") not in OPS:
+        op = node.get("op", "truthy")
+        if op not in OPS:
             raise ValueError(f"{where}：op 只能是 {'/'.join(OPS)}")
+        if op == "regex":
+            try:
+                re.compile(node.get("v") or "")
+            except re.error as e:
+                raise ValueError(f"{where}：正则写错了：{e}")
+        if op == "between" and not (isinstance(node.get("v"), list) and len(node["v"]) == 2):
+            raise ValueError(f"{where}：between 的 v 必须是 [下限, 上限]")
 
 
 def validate(reg: list[dict]):
@@ -184,6 +210,14 @@ def validate(reg: list[dict]):
             raise ValueError(f"{rid}：确定性规则只能给轻处罚候选，重处罚必须人工")
         _check_node(r["conditions"], f"{rid}.conditions")
         _check_node(r["exclusions"], f"{rid}.exclusions")
+        bad = featurereg.unknown(features_used(r["conditions"]) | features_used(r["exclusions"]))
+        if bad:
+            raise ValueError(f"{rid}：引用了未登记的特征 {'、'.join(bad)}（先在 featurereg.py 登记来源和缺失处理）")
+        if r.get("category") and r["category"] not in CATEGORIES:
+            raise ValueError(f"{rid}：category 只能是 {'/'.join(CATEGORIES)}")
+        for dep in r.get("requires") or []:
+            if len(reg) > 1 and dep not in {x.get("rule_id") for x in reg}:
+                raise ValueError(f"{rid}：前置规则 {dep} 不存在")
 
 
 def static_conflicts(reg: list[dict]) -> list[dict]:
@@ -235,8 +269,12 @@ def run_stage(reg: list[dict], stage: str, f: dict, case_id: int, now: str | Non
             continue
         if r["exclusions"] and evaluate(r["exclusions"], f):
             continue
+        done = f.setdefault("_hits", set())
+        if r.get("requires") and not set(r["requires"]) <= done:
+            continue  # 前置规则没命中（含影子命中）
+        done.add(r["rule_id"])
         hit = {"rule_id": r["rule_id"], "rule_version": r["rule_version"], "name": r["rule_name"], "mode": r["execution_mode"],
-               "risk_category": r["risk_category"], "action": r["action"], "why": why[:8]}
+               "risk_category": r["risk_category"], "category": r.get("category", ""), "action": r["action"], "why": why[:8]}
         (applied if r["execution_mode"] == "enforce" else shadow).append(hit)
     conflicts = []
     types = {h["action"]["type"] for h in applied}

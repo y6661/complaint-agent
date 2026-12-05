@@ -61,6 +61,9 @@ def _done_rows(out_dir: Path) -> list[dict]:
     return [r for r in (json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()) if "error" not in r]
 
 
+PATCH_FILE = ""
+
+
 def run_shard(path: str, shard: int, nshards: int, limit: int, out: str, fake: bool, resume: bool = False):
     if resume:
         SKIP.update(r["id"] for r in _done_rows(Path(out).parent))
@@ -73,6 +76,12 @@ def run_shard(path: str, shard: int, nshards: int, limit: int, out: str, fake: b
 
     cfg = rules.load_cfg()
     cfg["mode"] = "human_confirm_all"  # 评测只看研判和复核，不执行
+    if PATCH_FILE:  # 策略实验：在规则配置上打补丁（改规则模式 / 改配置项），不改正式配置
+        pt = json.loads(Path(PATCH_FILE).read_text(encoding="utf-8"))
+        for r in cfg.get("registry", []):
+            if r["rule_id"] in pt.get("registry_mode", {}):
+                r["execution_mode"] = pt["registry_mode"][r["rule_id"]]
+        cfg.update(pt.get("set", {}))
     rules.save_cfg(cfg)
     if fake:
         investigator.investigate = lambda case: {"decision": "uncertain", "confidence": 0.5, "evidence": [],
@@ -280,6 +289,7 @@ def run_one(s: dict, i: int, cm, db, rules) -> dict:
             "risk_level_with_shadow": (c.get("risk") or {}).get("risk_level_with_shadow", ""),
             "checklist_fail": [k for k, x in ((ver.get("checklist") or {}).items()) if x is False],
             "injection": bool(pre.get("injection_suspect")), "hidden": hidden_now,
+            "protected": bool((c.get("actions") or {}).get("protect")), "routing": pre.get("routing", {}),
             "tools": [t.get("tool") for t in v.get("trace", [])], "summary": v.get("summary", "")}
 
 
@@ -426,14 +436,16 @@ def main():
     ap.add_argument("--min-n", type=int, default=30, help="每个场景至少多少条达标判定才给建议")
     ap.add_argument("--fake", action="store_true", help="不调用模型，只检查样本格式和脚本")
     ap.add_argument("--replay", default="", help="不调用模型：复用某次 results.jsonl 里的 LLM 结论，只重跑规则层（改了规则后对比用）")
+    ap.add_argument("--patch", default="", help="策略实验：规则配置补丁 JSON（registry_mode / set）")
     ap.add_argument("--name", default="", help="这一轮评测的名字，会存进 data/eval/runs/ 供后台对比")
     ap.add_argument("--resume", action="store_true", help="跳过上次已成功跑完的样本（比如余额不足中断后续跑）")
     ap.add_argument("--report-only", action="store_true", help="不跑样本，只用已有的 results.jsonl 重新出报告")
     ap.add_argument("--shard", default="", help=argparse.SUPPRESS)
     ap.add_argument("--out", default="", help=argparse.SUPPRESS)
     a = ap.parse_args()
-    global REPLAY_FILE
+    global REPLAY_FILE, PATCH_FILE
     REPLAY_FILE = a.replay
+    PATCH_FILE = a.patch
     if a.shard:
         i, n = map(int, a.shard.split("/"))
         run_shard(a.samples, i, n, a.limit, a.out, a.fake, a.resume)
@@ -442,14 +454,14 @@ def main():
     name = a.name or ("replay-" if a.replay else "fake-" if a.fake else "") + _dt.datetime.now().strftime("%Y%m%d-%H%M")
     out_dir = SERVER / "data" / "eval" / "runs" / name
     out_dir.mkdir(parents=True, exist_ok=True)
-    meta = {"name": name, "samples": a.samples, "fake": a.fake, "replay": a.replay,
+    meta = {"name": name, "samples": a.samples, "fake": a.fake, "replay": a.replay, "patch": a.patch,
             "created_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
     procs = []
     for i in range(a.workers):
         if a.report_only:
             break
         cmd = [sys.executable, "-m", "tests.eval_samples", a.samples, "--shard", f"{i}/{a.workers}",
-               "--out", str(out_dir / f"part{i}.jsonl"), "--limit", str(a.limit)] + (["--fake"] if a.fake else [])             + (["--resume"] if a.resume else []) + (["--replay", a.replay] if a.replay else [])
+               "--out", str(out_dir / f"part{i}.jsonl"), "--limit", str(a.limit)] + (["--fake"] if a.fake else [])             + (["--resume"] if a.resume else []) + (["--replay", a.replay] if a.replay else []) + (["--patch", a.patch] if a.patch else [])
         procs.append(subprocess.Popen(cmd, cwd=SERVER))
     for p in procs:
         p.wait()

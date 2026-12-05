@@ -42,7 +42,7 @@ def normalize(text: str) -> str:
     t = _ZERO_WIDTH.sub("", t)
     t = t.translate(_T2S)
     t = "".join(_CIRCLED.get(c, c) for c in t)
-    t = re.sub(r"(.)\1{3,}", r"\1\1\1", t)          # 啊啊啊啊啊 → 啊啊啊
+    t = re.sub(r"(\D)\1{3,}", r"\1\1\1", t)         # 啊啊啊啊啊 → 啊啊啊（数字不压缩，否则号码会被改坏）
     t = re.sub(r"[ \t　]+", " ", t).strip()
     for pat, rep in VARIANTS:
         t = re.sub(pat, rep, t)

@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "_说明": "规则引擎配置。首次启动会复制到 data/rules.json，之后在管理后台「规则配置」里改（只有 admin 角色能改）。",
   "mode": "human_confirm_all",
   "_mode说明": "human_confirm_all = AI 研判出的处罚全部人工确认；auto_light = 只对 auto_enabled_scenes 里列出的场景，复核通过、置信度达到该场景阈值的轻度处罚自动执行",
@@ -248,7 +248,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "acceptance"
     },
     {
       "rule_id": "A002",
@@ -286,7 +287,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "evidence"
     },
     {
       "rule_id": "A003",
@@ -322,7 +324,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "evidence"
     },
     {
       "rule_id": "A004",
@@ -344,11 +347,12 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "acceptance"
     },
     {
       "rule_id": "A005",
-      "rule_version": 1,
+      "rule_version": 2,
       "rule_name": "举报过于频繁（硬上限）",
       "rule_type": "acceptance",
       "risk_category": "all",
@@ -358,7 +362,31 @@
         "op": "gte",
         "v": 30
       },
-      "exclusions": {},
+      "exclusions": {
+        "any": [
+          {
+            "f": "high_risk",
+            "op": "truthy"
+          },
+          {
+            "f": "hit_protect",
+            "op": "truthy"
+          },
+          {
+            "f": "lex_threat",
+            "op": "truthy"
+          },
+          {
+            "f": "lex_fraud",
+            "op": "truthy"
+          },
+          {
+            "f": "n_id",
+            "op": "gte",
+            "v": 1
+          }
+        ]
+      },
       "action": {
         "type": "reject",
         "reason": "24 小时内举报次数过多，请稍后再试；紧急情况请联系客服"
@@ -367,7 +395,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "reporter"
     },
     {
       "rule_id": "A006",
@@ -392,7 +421,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "reporter"
     },
     {
       "rule_id": "A007",
@@ -435,7 +465,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "content"
     },
     {
       "rule_id": "A008",
@@ -535,7 +566,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "content"
     },
     {
       "rule_id": "A009",
@@ -637,7 +669,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "evidence"
     },
     {
       "rule_id": "A010",
@@ -658,7 +691,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "acceptance"
     },
     {
       "rule_id": "D001",
@@ -679,7 +713,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": "D002：合并时把新举报的理由和证据追加到原案件；原案件在待补证时会重新排队"
+      "note": "D002：合并时把新举报的理由和证据追加到原案件；原案件在待补证时会重新排队",
+      "category": "dedupe"
     },
     {
       "rule_id": "D003",
@@ -700,7 +735,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "dedupe"
     },
     {
       "rule_id": "D004",
@@ -748,7 +784,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "dedupe"
     },
     {
       "rule_id": "D005",
@@ -785,7 +822,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "dedupe"
     },
     {
       "rule_id": "D006",
@@ -817,7 +855,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "reporter"
     },
     {
       "rule_id": "D007",
@@ -838,7 +877,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "dedupe"
     },
     {
       "rule_id": "L2-HASH",
@@ -871,7 +911,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "asset"
     },
     {
       "rule_id": "L2-SPAM-V2",
@@ -925,7 +966,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "contact"
     },
     {
       "rule_id": "L2-BLOCKLIST",
@@ -962,7 +1004,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "asset"
     },
     {
       "rule_id": "L2-BATCH",
@@ -1006,7 +1049,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "behavior"
     },
     {
       "rule_id": "L2-BANNED",
@@ -1028,7 +1072,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "account"
     },
     {
       "rule_id": "L2-IMPERSONATE",
@@ -1050,7 +1095,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "account"
     },
     {
       "rule_id": "R3-FRAUD",
@@ -1081,7 +1127,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "contact"
     },
     {
       "rule_id": "R3-PRIVACY",
@@ -1127,7 +1174,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "content"
     },
     {
       "rule_id": "R3-PRIVACY-SELF",
@@ -1149,7 +1197,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "content"
     },
     {
       "rule_id": "R3-THREAT",
@@ -1171,7 +1220,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "content"
     },
     {
       "rule_id": "R3-SPAM",
@@ -1204,7 +1254,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "contact"
     },
     {
       "rule_id": "R3-HARASS",
@@ -1226,7 +1277,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "content"
     },
     {
       "rule_id": "R3-PORN",
@@ -1248,7 +1300,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "content"
     },
     {
       "rule_id": "R3-COPYRIGHT",
@@ -1270,7 +1323,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "content"
     },
     {
       "rule_id": "R3-IMPERSONATE",
@@ -1300,7 +1354,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "account"
     },
     {
       "rule_id": "R3-RUMOR",
@@ -1322,7 +1377,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "content"
     },
     {
       "rule_id": "R3-HISTORY",
@@ -1344,7 +1400,8 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "account"
     },
     {
       "rule_id": "R3-NEW-ACCOUNT",
@@ -1374,7 +1431,286 @@
       "effective_time": "",
       "expiry_time": "",
       "enabled": true,
-      "note": ""
+      "note": "",
+      "category": "account"
+    },
+    {
+      "rule_id": "R4-ASSET-BLOCK",
+      "rule_version": 1,
+      "rule_name": "命中高置信黑名单资产（已审核）",
+      "rule_type": "risk",
+      "category": "asset",
+      "risk_category": "fraud",
+      "priority": 9,
+      "conditions": {
+        "f": "asset_block",
+        "op": "truthy"
+      },
+      "exclusions": {
+        "f": "asset_exempt",
+        "op": "truthy"
+      },
+      "action": {
+        "type": "protect",
+        "level": "high"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true
+    },
+    {
+      "rule_id": "R4-BURST",
+      "rule_version": 1,
+      "rule_name": "发帖突发：24h 发帖为 30 天日均 5 倍以上且多版块",
+      "rule_type": "risk",
+      "category": "behavior",
+      "risk_category": "spam",
+      "priority": 40,
+      "conditions": {
+        "all": [
+          {
+            "f": "burst_ratio_24h",
+            "op": "gte",
+            "v": 5
+          },
+          {
+            "f": "boards_24h",
+            "op": "gte",
+            "v": 3
+          },
+          {
+            "f": "posts_24h",
+            "op": "gte",
+            "v": 5
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "medium",
+        "label": "发帖突发"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true
+    },
+    {
+      "rule_id": "R4-ENTITY-SPREAD",
+      "rule_version": 1,
+      "rule_name": "同一联系方式 7 天内被 3 个以上其他账号发布",
+      "rule_type": "risk",
+      "category": "relation",
+      "risk_category": "spam",
+      "priority": 41,
+      "conditions": {
+        "all": [
+          {
+            "f": "entity_shared_accounts",
+            "op": "gte",
+            "v": 3
+          },
+          {
+            "f": "has_contact",
+            "op": "truthy"
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "high",
+        "label": "跨账号同一联系方式"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true
+    },
+    {
+      "rule_id": "R4-DM-SPRAY",
+      "rule_version": 1,
+      "rule_name": "7 天内私信 20 个以上不同对象且含联系方式",
+      "rule_type": "risk",
+      "category": "behavior",
+      "risk_category": "spam",
+      "priority": 42,
+      "conditions": {
+        "all": [
+          {
+            "f": "dm_targets_7d",
+            "op": "gte",
+            "v": 20
+          },
+          {
+            "f": "has_contact",
+            "op": "truthy"
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "medium",
+        "label": "私信群发引流"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true
+    },
+    {
+      "rule_id": "R4-DUP-RATE",
+      "rule_version": 1,
+      "rule_name": "24h 内近似重复帖占比 ≥ 60% 且含联系方式",
+      "rule_type": "risk",
+      "category": "behavior",
+      "risk_category": "spam",
+      "priority": 43,
+      "conditions": {
+        "all": [
+          {
+            "f": "dup_rate_24h",
+            "op": "gte",
+            "v": 0.6
+          },
+          {
+            "f": "ext_link_posts_7d",
+            "op": "gte",
+            "v": 3
+          }
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "flag",
+        "level": "medium",
+        "label": "批量重复引流"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true
+    },
+    {
+      "rule_id": "A011",
+      "rule_version": 1,
+      "rule_name": "疑似恶意举报：盯住同一人反复举报且有恶意记录",
+      "rule_type": "acceptance",
+      "category": "reporter",
+      "risk_category": "report_abuse",
+      "priority": 32,
+      "conditions": {
+        "all": [
+          {
+            "f": "reporter_malicious",
+            "op": "gte",
+            "v": 2
+          },
+          {
+            "f": "reporter_target_concentration",
+            "op": "gte",
+            "v": 0.8
+          }
+        ]
+      },
+      "exclusions": {
+        "any": [
+          {
+            "f": "high_risk",
+            "op": "truthy"
+          },
+          {
+            "f": "hit_protect",
+            "op": "truthy"
+          },
+          {
+            "f": "lex_threat",
+            "op": "truthy"
+          },
+          {
+            "f": "lex_fraud",
+            "op": "truthy"
+          },
+          {
+            "f": "n_id",
+            "op": "gte",
+            "v": 1
+          }
+        ]
+      },
+      "action": {
+        "type": "lower_priority"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true
+    },
+    {
+      "rule_id": "R4-REGEX-PAY",
+      "rule_version": 1,
+      "rule_name": "收款/转账诱导话术（正则）",
+      "rule_type": "risk",
+      "category": "content",
+      "risk_category": "fraud",
+      "priority": 15,
+      "conditions": {
+        "all": [
+          {
+            "f": "norm_text",
+            "op": "regex",
+            "v": "(转账|打款|付定金|先付|扫码付款|垫付).{0,12}(微信|支付宝|银行卡|账户|收款码)"
+          },
+          {
+            "f": "has_contact",
+            "op": "truthy"
+          }
+        ]
+      },
+      "exclusions": {
+        "f": "self_disclosed",
+        "op": "truthy"
+      },
+      "action": {
+        "type": "flag",
+        "level": "high",
+        "label": "诱导转账"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true
+    },
+    {
+      "rule_id": "R4-NEW-CONTACT-2",
+      "rule_version": 1,
+      "rule_name": "新账号首周发站外联系方式（需前置命中 R3-NEW-ACCOUNT）",
+      "rule_type": "risk",
+      "category": "account",
+      "risk_category": "spam",
+      "priority": 52,
+      "conditions": {
+        "f": "acct_age_days",
+        "op": "between",
+        "v": [
+          0,
+          7
+        ]
+      },
+      "exclusions": {},
+      "action": {
+        "type": "raise_priority"
+      },
+      "execution_mode": "shadow",
+      "effective_time": "",
+      "expiry_time": "",
+      "enabled": true,
+      "requires": [
+        "R3-NEW-ACCOUNT"
+      ]
     }
   ],
   "risk_lexicon": {
@@ -1399,5 +1735,15 @@
   "batch_window_hours": 24,
   "repeat_similarity": 0.8,
   "injection_force_human": "always",
-  "_injection_force_human说明": "always：命中注入特征一律转人工；affects_only：只有研判结论是不违规/判断不了才转人工。回放显示 Agent 会把注入本身当成违规（注入样本判违规的 27 条里 7 条错），所以默认 always。"
+  "_injection_force_human说明": "always：命中注入特征一律转人工；affects_only：只有研判结论是不违规/判断不了才转人工。回放显示 Agent 会把注入本身当成违规（注入样本判违规的 27 条里 7 条错），所以默认 always。",
+  "asset_ttl_days": 180,
+  "auto_daily_cap_per_user": 3,
+  "auto_actions_paused": false,
+  "fusion": {
+    "_note": "V0.7 多信号融合决策矩阵：透明的条件 → 路由，不做概率相加。ML/向量信号默认只影子记录（shadow=true）",
+    "shadow_signals": true,
+    "ml_high": 0.85,
+    "ml_low": 0.15,
+    "vec_high": 0.8
+  }
 }

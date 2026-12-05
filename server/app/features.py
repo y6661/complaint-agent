@@ -10,6 +10,7 @@ import re
 
 from . import community as cm
 from . import db
+from . import assets
 from . import textnorm as tn
 
 URL_RE = re.compile(r"(?:https?://)?((?:[\w-]+\.)+(?:com|cn|net|org|io|top|xyz|cc|me|info|vip|shop))(/[\w./?=&%#-]*)?", re.I)
@@ -165,18 +166,25 @@ def compute(case: dict, cfg: dict, hard_hits: list[dict] | None = None, injectio
     f["n_url"] = len(urls)
     f["n_url_external"] = sum(not _domain_ok(cfg, u) for u in urls)
     f["has_contact"] = bool(f["n_phone"] or f["n_wx"] or f["n_url_external"])
+    f["norm_text"] = normtext[:2000]
     f["simhash"] = format(tn.simhash(cur), "016x") if cur else ""
+    ahits = assets.match(alltext, ents, acc or "", scen, f["content_hash"], f["simhash"])
+    f["asset_hits"] = ahits
+    f["asset_block"] = any(a["list"] == "block" and a["confidence"] >= 0.8 for a in ahits)
+    f["asset_exempt"] = any(a["list"] in ("exempt", "normal") for a in ahits)
     qs = tn.quotes(cur)
     f["has_quote"] = bool(qs)
     for k in ("marketing", "fraud", "insult", "porn", "rumor", "copyright", "impersonate", "address", "threat"):
-        f["lex_" + k] = sorted(set(_lex(cfg, k, alltext)) | set(_lex(cfg, k, normtext)))
+        f["lex_" + k] = sorted(set(_lex(cfg, k, alltext)) | set(_lex(cfg, k, normtext)) |
+                               {a["value"] for a in ahits if a["type"] == "word" and a["category"] == k and a["list"] in ("block", "watch")})
         # 风险词只出现在引号/转述里：可能是引用别人的话，单列出来给研判和人工看（不豁免）
         f["quoted_" + k] = bool(f["lex_" + k]) and all(any(w in q for q in qs) for w in f["lex_" + k])
     f["marketing"] = bool(f["lex_marketing"])
     hh = hard_hits or []
     known = next((h for h in cfg.get("hard_rules", []) if h["id"] == "HR-KNOWN-SCAM"), {"exact": []})
     flat_ents = {x for v in ents.values() for x in v}
-    f["known_scam_id"] = sorted(x for x in known.get("exact", []) if x and (x in alltext or x in normtext or x in flat_ents))
+    f["known_scam_id"] = sorted({x for x in known.get("exact", []) if x and (x in alltext or x in normtext or x in flat_ents)} |
+                                {a["value"] for a in ahits if a["list"] == "block" and a["type"] in ("phone", "wechat", "qq", "telegram", "domain", "url")})
     f["hit_ids"] = sorted(h["id"] for h in hh)
     f["hit_protect"] = any(h["tier"] == "protect" for h in hh)
     f["hit_flag"] = any(h["tier"] == "flag" for h in hh)
@@ -191,12 +199,15 @@ def compute(case: dict, cfg: dict, hard_hits: list[dict] | None = None, injectio
     f["accused_new"] = _is_new(au) if au else False
     off = set(cfg.get("official_accounts", []))
     f["accused_official"] = acc in off
-    f["whitelisted"] = f["accused_official"] or acc in set(cfg.get("ad_registered_accounts", [])) or \
-        (bool(urls) and not f["n_url_external"] and not f["n_phone"] and not f["n_wx"])
+    # 白名单只豁免「营销/广告」类判断；含诈骗、威胁、隐私信息或黑名单资产时不豁免（修复 6.4 白名单过度豁免）
+    high_risk_signal = bool(f["lex_fraud"] or f["lex_threat"] or f["lex_address"] or f["n_id"] or f["known_scam_id"] or f["asset_block"])
+    f["whitelisted"] = not high_risk_signal and (f["accused_official"] or acc in set(cfg.get("ad_registered_accounts", [])) or
+                                                 (bool(urls) and not f["n_url_external"] and not f["n_phone"] and not f["n_wx"]))
     nick = (au or {}).get("nickname", "") + " " + (acc or "")
     f["impersonation_name"] = bool(re.search(cfg.get("official_name_pattern", "官方|管理员|客服|版主|运营"), nick)) and not f["accused_official"]
     rule = next((rid for rid, r in cfg["rules"].items() if r["scenario"] == scen), "")
-    vio = cm.violations(acc) if acc else []
+    # 只算被举报内容发布之前、未撤销的违规（修复 6.4 历史归因错误：之后的处罚、撤销的处罚都不算）
+    vio = [v for v in cm.violations(acc) if v["created_at"] <= created] if acc else []
     f["prior_same_category"] = sum(v["rule"] == rule for v in vio)
     f["prior_total"] = len(vio)
     bans = [v for v in vio if v["penalty"] == "ban"]
@@ -283,7 +294,7 @@ def _is_new(u: dict | None) -> bool:
         return False
 
 
-PUBLIC_SKIP = ("_context",)
+PUBLIC_SKIP = ("_context", "_hits")
 
 
 def public(f: dict) -> dict:
