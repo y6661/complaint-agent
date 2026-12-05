@@ -74,4 +74,26 @@ def gate(case: dict, verdict: dict, ver: dict, action: str, penalty: str | None 
             reasons.append("被举报内容疑似注入审核指令")
     else:
         reasons.append("未知的自动动作")
-    return {"allow": not reasons, "reasons": reasons, "checks": checks}
+    # V2 No.011 / 012：证据冲突阻断自动处置；自动处罚要求可核验直接证据（E3 以上），处罚不得重于处罚矩阵
+    from . import evidence
+    try:
+        a = evidence.assess(case, verdict, ver)
+    except Exception as e:  # noqa: BLE001 - 评估失败按冲突处理（只会更保守）
+        a = {"conflicts": [f"证据评估失败：{e}"], "level": "E0"}
+    checks["no_evidence_conflict"] = not a["conflicts"]
+    if a["conflicts"]:
+        reasons.append("证据冲突，不能自动处置：" + "；".join(a["conflicts"][:2]))
+    if action == "execute":
+        checks["direct_evidence"] = a["level"] in ("E3", "E4")
+        if not checks["direct_evidence"]:
+            reasons.append(f"证据等级 {a['level']}，自动处罚需要可核验直接证据（E3）")
+        sug = ver.get("penalty")
+        checks["policy_conformant"] = bool(penalty) and penalty in cfg["penalties"] and not (
+            sug in cfg["penalties"] and penalty != sug and _rank(cfg, penalty) > _rank(cfg, sug))
+        if not checks["policy_conformant"]:
+            reasons.append("处罚重于处罚矩阵给出的档位")
+    return {"allow": not reasons, "reasons": reasons, "checks": checks, "evidence_level": a.get("level")}
+
+
+def _rank(cfg: dict, p: str) -> int:
+    return cfg["penalties"].get(p, {}).get("rank", 0)

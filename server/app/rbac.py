@@ -48,7 +48,13 @@ PERMS = {
     "kb.edit": {"admin", "rule_manager", "model_manager"},
     "model.manage": {"admin", "model_manager"},
     "model.read": {"admin", "model_manager", "auditor"},
-    "model.train": {"admin", "model_manager"},          # V2 No.007：提交训练任务（训练 ≠ 上线，上线走生命周期审批）
+    "model.train": {"admin", "model_manager"},
+    "workflow.read": {"admin", "governance_lead", "rule_manager", "model_manager", "auditor"},   # V2 No.010
+    "workflow.test": {"admin", "rule_manager", "model_manager"},                                  # 校验与试跑（不执行写操作）
+    "workflow.live": {"admin", "governance_lead"},                                                # 正式运行生产版本
+    "fusion.read": {"admin", "governance_lead", "rule_manager", "model_manager", "auditor"},      # V2 No.011
+    "penalty.read": {"admin", "governance_lead", "rule_manager", "reviewer", "auditor"},          # V2 No.012
+    "execution.read": {"admin", "governance_lead", "ops", "auditor"},          # V2 No.007：提交训练任务（训练 ≠ 上线，上线走生命周期审批）
     "label.first": {"admin", "reviewer", "labeler"},
     "label.arbitrate": {"admin", "reviewer"},
     "label.export": {"admin", "model_manager"},

@@ -239,6 +239,10 @@ class BatchSecurity(unittest.TestCase):
         permit("admin model_manager auditor", "training/jobs training/jobs/{jid}")
         permit("admin rule_manager model_manager", "kb/overview kb/evals")
         permit("admin model_manager auditor ops", "llm/governance")
+        permit("admin governance_lead rule_manager model_manager auditor", "workflows/catalog workflows/runs fusion/overview")
+        permit("admin reviewer", "cases/{cid}/decisions")
+        permit("admin governance_lead rule_manager reviewer auditor", "penalty/overview")
+        permit("admin governance_lead ops auditor", "executions")
         schema_paths = main.app.openapi()["paths"]
         self.assertEqual(set(matrix), {path for path, route in schema_paths.items() if path.startswith("/admin/api/") and "get" in route})
 

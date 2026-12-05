@@ -666,16 +666,21 @@ def penalty_decision(cfg: dict, rule_id: str, accused: str, severity: str = "nor
     - 严重 / 危害大 / 持续（批量、多版块） 各上调一档
     - 证据强度：可核实证据不足 2 条时不允许因「严重/危害/持续」上调（防止未经验证的过度处罚）
     返回 {penalty, nth, index, factors}"""
-    matrix = cfg["rules"][rule_id]["matrix"]
-    since = (dt.datetime.now() - dt.timedelta(days=cfg.get("history_window_days", 365))).strftime("%Y-%m-%d %H:%M:%S")
+    from . import penalty as pm
+    mx = pm.matrix_for(cfg, rule_id)  # V2 No.012：生命周期里的生产版处罚矩阵覆盖 rules.json 阶梯（没有时与原行为一致）
+    matrix = mx["ladder"]
+    since = (dt.datetime.now() - dt.timedelta(days=mx["window_days"])).strftime("%Y-%m-%d %H:%M:%S")
     prior = len([x for x in cm.violations(accused) if x["rule"] == rule_id and x["created_at"] >= since])
     ups = {"severe": severity == "severe", "high_harm": harm == "high", "persistent": bool(persistent)}
+    counted = {k: v for k, v in ups.items() if k in mx["aggravating"]}
     strong = evidence_n is None or evidence_n >= 2
-    bump = sum(ups.values()) if strong else min(sum(ups.values()), 1 if severity == "severe" and evidence_n else 0)
-    idx = min(prior + bump, len(matrix) - 1)
+    bump = sum(counted.values()) if strong else min(sum(counted.values()), 1 if counted.get("severe") and evidence_n else 0)
+    down = 1 if "minor" in mx["mitigating"] and severity == "minor" else 0
+    idx = max(0, min(prior + bump - down, len(matrix) - 1))
     return {"penalty": matrix[idx], "nth": prior + 1, "index": idx,
             "factors": {"rule": rule_id, "valid_prior_in_window": prior, **ups, "evidence_n": evidence_n,
-                        "evidence_strong": strong, "bump": bump}}
+                        "evidence_strong": strong, "bump": bump, "mitigation": down,
+                        "matrix_version": mx["version"], "matrix_source": mx["source"]}}
 
 
 URL_RE = re.compile(r"(?:https?://)?((?:[\w-]+\.)+(?:com|cn|net|org|io|top|xyz|cc|me|info|vip|shop))(/[\w./?=&%#-]*)?", re.I)
@@ -949,6 +954,10 @@ def _hidden_by_other_cases(content_id: str, except_case: int) -> bool:
     return False
 
 
+class ExecutionBlocked(Exception):
+    """人工执行被执行前安全检查拦截（原因给操作者看）。"""
+
+
 def execute(cid: int, rule_id: str, penalty: str, actor: str, note: str = "",
             from_status: tuple = ("pending_review", "investigating", "screening")) -> bool:
     from . import executions, review
@@ -957,7 +966,14 @@ def execute(cid: int, rule_id: str, penalty: str, actor: str, note: str = "",
         case = get_case(cid)
         if not case:
             return False
-        if not actor.startswith("staff:"):
+        if actor.startswith("staff:"):
+            # V2 No.012 / 第五部分：人工批准也不能跳过执行安全检查
+            from . import penalty as pm
+            chk = pm.staff_checks(case, rule_id, penalty)
+            if not chk["allow"]:
+                audit(cid, actor, "执行前安全检查未通过", chk)
+                raise ExecutionBlocked("；".join(chk["reasons"]))
+        else:
             verdict = case.get("verdict") or {}
             verification = case.get("verification") or {}
             result = review.gate(case, verdict, verification, "execute", penalty)
@@ -987,6 +1003,9 @@ def _execute(cid: int, rule_id: str, penalty: str, actor: str, note: str, from_s
     actions["hidden"] = []
     try:
         run = ex.Execution(cid, idem_key, "execute", actor)
+        from . import penalty as pm
+        db.x("UPDATE executions SET plan=? WHERE id=?",
+             (json.dumps(pm.plan(case, rule_id, penalty, actor), ensure_ascii=False), run.id))  # V2 No.012：执行计划
     except ex.Duplicate as e:
         outstanding = db.one("SELECT 1 FROM executions WHERE case_id=? AND status IN ('started','compensating','compensation_pending')", (cid,))
         update_case(cid, status="executing" if outstanding else "pending_review", route_reason=f"重复执行被幂等键拦截：{e}")
@@ -1022,6 +1041,11 @@ def _execute(cid: int, rule_id: str, penalty: str, actor: str, note: str, from_s
         log.exception("execute case %s failed, compensating", cid)
         run.fail(f"{type(e).__name__}: {e}")
         return False
+    try:
+        from . import penalty as pm
+        pm.verify_result(run.id)  # V2 No.012：执行结果核验，不一致生成风险事件告警
+    except Exception:  # noqa: BLE001
+        log.exception("case %s execution verification failed", cid)
     try:
         _after_execution(case, cid, cfg, pinfo, rule_id, penalty, actor, actions, note)
     except Exception:
@@ -1152,6 +1176,11 @@ def process(cid: int):
         # V1.1：融合决策接入主流程。decide() 给出唯一的执行路径 enforced_path：
         # fusion.shadow_signals=true（默认）时它等于规则层路径，模型/检索只记影子；关闭影子后 M09–M11 才可能改变路径。
         rec = _route_signals(cid, pre)
+        try:  # V2 No.010：trigger=report 的生产工作流以影子方式运行，只记录
+            from . import workflow
+            workflow.on_report(get_case(cid))
+        except Exception:  # noqa: BLE001
+            log.exception("workflow trigger failed for case %s", cid)
         path = (rec or {}).get("enforced_path")
         if path in ("joint", "vector_assist", "ml_assist") and pre["next"] == "investigate":
             if _apply_fusion_path(cid, pre, rec):
@@ -1267,6 +1296,11 @@ def process(cid: int):
                 action, why = "human", "统一复核未通过：" + "；".join(gate["reasons"])
         update_case(cid, route_reason=why)
         audit(cid, "rules", "分流", {"action": action, "reason": why})
+        try:  # V2 No.011：证据等级、适用原则、场景矩阵、冲突与最终路径留痕（只记录，不改变去向）
+            from . import evidence
+            evidence.record(cid, "route", evidence.assess(get_case(cid), verdict, ver), action, why)
+        except Exception:  # noqa: BLE001
+            log.exception("decision record failed for case %s", cid)
         if action == "execute":
             execute(cid, ver["rule"], ver["penalty"], "rules", "研判+复核通过，自动执行", from_status=("investigating",))
         elif action == "dismiss":

@@ -37,6 +37,7 @@
   - **Batch 3 治理底座**（已合并）：统一版本生命周期与发布审批、8 类角色、临时授权与二次验证、变更审计、接口注册中心、风险事件中心。见 [BATCH3_GOVERNANCE.md](BATCH3_GOVERNANCE.md)。
   - **Batch 4 初筛与策略**：多标签初筛与调度建议、衍生特征、规则走生命周期（可视化编排、回放、灰度）、风险资产生命周期。见 [BATCH4_STRATEGY.md](BATCH4_STRATEGY.md)。
   - **Batch 5 模型与大模型治理**：训练任务与模型生命周期、知识库检索配置与评测、大模型分层登记 / Prompt 版本 / 分级调度 / 成本统计。见 [BATCH5_MODELS.md](BATCH5_MODELS.md)。
+  - **Batch 6 工作流与执行**：治理 DAG 工作流（强制安全闸门）、证据分级 E0–E4 与冲突协调、场景矩阵结构、可配置处罚矩阵、执行计划与结果核验、人工执行安全检查。见 [BATCH6_EXECUTION.md](BATCH6_EXECUTION.md)。
   - 后续批次计划：B5 训练任务 / 知识库配置 / Prompt 与 LLM 分级调度；B6 工作流 / 证据分级与冲突协调 / 处罚矩阵与执行计划；B7 审核调度与 SLA / 质检纠错 / 金标集与实验 / 驾驶舱。
 
 接手第一步：
@@ -48,7 +49,7 @@ git log --oneline -10 origin/main
 git diff HEAD origin/main --stat
 ```
 
-然后按 [04_SETUP_AND_OPERATIONS.md](04_SETUP_AND_OPERATIONS.md) 装环境、跑测试（`test.bat`），确认全部通过。`main` 上是四套（装了 ML 依赖 test_v1 是 129 项，没装是 123 项；另三套 60 / 55 / 全过）；V2 起另有 test_batch1_security（22 个用例）、test_batch2_data（9 个用例）、test_batch3_governance（16 个用例）、test_batch4_strategy（19 个用例）、test_batch5_models（15 个用例）。测试不过就先查原因，不要在失败的基线上开发。
+然后按 [04_SETUP_AND_OPERATIONS.md](04_SETUP_AND_OPERATIONS.md) 装环境、跑测试（`test.bat`），确认全部通过。`main` 上是四套（装了 ML 依赖 test_v1 是 129 项，没装是 123 项；另三套 60 / 55 / 全过）；V2 起另有 test_batch1_security（22 个用例）、test_batch2_data（9 个用例）、test_batch3_governance（16 个用例）、test_batch4_strategy（19 个用例）、test_batch5_models（15 个用例）、test_batch6_execution（12 个用例）。测试不过就先查原因，不要在失败的基线上开发。
 
 Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_SECRET` 和至少 16 位的 `ADMIN_TOKEN`。本机开发、测试、演示要显式设 `APP_ENV=development`（测试文件自己会设）。
 
@@ -73,10 +74,10 @@ Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_S
 | LLM 研判 | `server/app/investigator.py`；调用治理 `server/app/llm.py` |
 | 模型 | `server/app/ml.py`（`infer`、`load`、`save_model`、`set_status`）；训练 `server/tools/` |
 | 检索 | `server/app/vectors.py`（`search`、`signals`、`ingest_case`、`reindex`） |
-| HTTP 接口 | `server/app/main.py`、`server/app/admin_v1.py`、`server/app/admin_v2.py`（Batch 2）、`admin_v3.py`（Batch 3）、`admin_v4.py`（Batch 4）、`admin_v5.py`（Batch 5）；接口清单 [API.md](API.md) |
+| HTTP 接口 | `server/app/main.py`、`server/app/admin_v1.py`、`server/app/admin_v2.py`（Batch 2）、`admin_v3.py`（Batch 3）、`admin_v4.py`（Batch 4）、`admin_v5.py`（Batch 5）、`admin_v6.py`（Batch 6）；接口清单 [API.md](API.md) |
 | 后台登录与权限（Batch 1） | `server/app/staff_access.py`（会话、对象分配）、`server/app/rbac.py`（权限点）、`main.perm()` |
 | 真实数据链路（Batch 2） | `server/app/ingest.py` → `privacy.py` → `sample_labels.py` → `datasets.py` → `evaluation.py`，`quality.py`；命令行 `server/tools/data_batch2.py` |
-| 测试 | `server/tests/test_pipeline.py`（端到端）、`test_v1.py`、`test_rules_v02.py`、`test_flow.py`、`test_batch1_security.py`、`test_batch2_data.py`、`test_batch3_governance.py`、`test_batch4_strategy.py`、`test_batch5_models.py` |
+| 测试 | `server/tests/test_pipeline.py`（端到端）、`test_v1.py`、`test_rules_v02.py`、`test_flow.py`、`test_batch1_security.py`、`test_batch2_data.py`、`test_batch3_governance.py`、`test_batch4_strategy.py`、`test_batch5_models.py`、`test_batch6_execution.py` |
 
 ## 5. 绝对不能随意重构的代码
 
