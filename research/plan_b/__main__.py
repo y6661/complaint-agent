@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 from .adaptive import Limits, investigate_event
-from .contracts import Scope
+from .contracts import Scope, Snapshot
 from .engine import investigate
 
 
@@ -21,8 +21,11 @@ def main():
     mode.add_argument("--snapshot", type=Path)
     mode.add_argument("--event", type=Path, help="run the adaptive offline investigator")
     mode.add_argument("--adaptive-demo", action="store_true")
+    mode.add_argument("--reasoning-demo", action="store_true")
     mode.add_argument("--evaluate", action="store_true")
     p.add_argument("--scope", type=Path, help="authorized offline scope for --event")
+    p.add_argument("--journal", type=Path, help="append a sanitized review version to a local SQLite journal")
+    p.add_argument("--proposals", type=Path, help="replay structured proposals with evidence references")
     p.add_argument("--max-ops", type=int)
     p.add_argument("--min-rows", type=int, default=20)
     p.add_argument("--min-group", type=int, default=5)
@@ -30,6 +33,12 @@ def main():
     args = p.parse_args()
     if bool(args.scope) != bool(args.event):
         p.error("--event requires a separate --scope file")
+    if (args.journal or args.proposals) and not args.event:
+        p.error("--journal and --proposals require --event")
+    if args.reasoning_demo:
+        from .model_demo import demo
+        print(json.dumps(demo(), ensure_ascii=False, indent=2))
+        return
     if args.evaluate or args.adaptive_demo or args.event:
         from .evaluate import evaluate, synthetic_case
         default_ops = 85 if args.evaluate else 40
@@ -42,8 +51,14 @@ def main():
             case = synthetic_case("mixture", 17)
             result = investigate_event(case.payload, case.scope, limits=limits, hints=("hint",))
         else:
-            result = investigate_event(read_json(args.event), Scope(**read_json(args.scope)),
-                                       limits=limits)
+            payload, scope = read_json(args.event), Scope(**read_json(args.scope))
+            replay = read_json(args.proposals) if args.proposals else ()
+            if not isinstance(replay, (list, tuple)):
+                p.error("the proposals file must contain an array")
+            result = investigate_event(payload, scope, limits=limits, replay=replay)
+            if args.journal:
+                from .journal import record_report
+                result["journal"] = record_report(args.journal, Snapshot.load(payload, scope), result)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
     hints = []
