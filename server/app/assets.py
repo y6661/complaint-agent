@@ -57,6 +57,14 @@ with db._lock:
     db._db.commit()
 db.add_columns("risk_assets", {"verify": "TEXT DEFAULT '{}'", "appeal_reversals": "INTEGER DEFAULT 0",
                                "needs_review": "INTEGER DEFAULT 0"})
+# V2.1：platform_id='' 是公共风险资产（人工维护的通用词条/域名等，各平台共用）；其他值只对该平台生效。
+# 旧数据里从案件学到的（staff_case）和指向具体账号/内容指纹的资产属于默认平台。
+_had_platform = "platform_id" in {r["name"] for r in db.q("PRAGMA table_info(risk_assets)")}
+db.add_columns("risk_assets", {"platform_id": "TEXT DEFAULT ''"})
+if not _had_platform:
+    db.x("UPDATE risk_assets SET platform_id='default' WHERE source='staff_case' OR type IN ('account','fingerprint')")
+db.x("DROP INDEX IF EXISTS uq_asset")
+db.x("CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_p ON risk_assets(type, norm_value, list, platform_id)")
 
 JSON_COLS = ("scenes", "variants")
 # 关键字段：改了必须重新审核（另一个人）。evidence / confidence 只是说明，可以直接改
@@ -138,17 +146,20 @@ def add(d: dict, actor: str, note: str = "") -> dict:
     _validate(d)
     nv = norm_value(d["type"], d["value"])
     lst = d.get("list", "watch")
-    old = db.one("SELECT id FROM risk_assets WHERE type=? AND norm_value=? AND list=?", (d["type"], nv, lst))
+    pid = d.get("platform_id") or ""
+    if d.get("source") == "staff_case" and not pid:
+        raise ValueError("从案件学到的资产必须属于案件所在平台")
+    old = db.one("SELECT id FROM risk_assets WHERE type=? AND norm_value=? AND list=? AND platform_id=?", (d["type"], nv, lst, pid))
     if old:
         raise ValueError(f"已存在相同资产（#{old['id']}）")
     status = "pending" if d.get("source") == "llm" or not d.get("approve") else "approved"
     now = db.now()
     aid = db.x("""INSERT INTO risk_assets(type,value,norm_value,list,category,scenes,variants,exclude_context,source,evidence,
-                  confidence,status,created_by,reviewed_by,created_at,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  confidence,status,created_by,reviewed_by,created_at,updated_at,expires_at,platform_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                (d["type"], d["value"].strip(), nv, lst, d.get("category", ""), json.dumps(d.get("scenes") or [], ensure_ascii=False),
                 json.dumps(d.get("variants") or [], ensure_ascii=False), d.get("exclude_context", ""), d.get("source", "manual"),
                 d.get("evidence", ""), float(d.get("confidence", 0.5)), status, actor, actor if status == "approved" else "",
-                now, now, d.get("expires_at", "")))
+                now, now, d.get("expires_at", ""), pid))
     _history(aid, actor, note or "新增")
     v = verify(aid)
     if status == "approved" and not v["ok"]:   # 管理员直接生效也要先过自动校验
@@ -230,8 +241,11 @@ def expire(now: str | None = None) -> int:
     return len(rows)
 
 
-def listing(type_: str = "", list_: str = "", status: str = "", q: str = "", limit: int = 500) -> list[dict]:
+def listing(type_: str = "", list_: str = "", status: str = "", q: str = "", limit: int = 500, platform: str = "") -> list[dict]:
     sql, args = "SELECT * FROM risk_assets WHERE 1=1", []
+    if platform:
+        sql += " AND platform_id=?"
+        args.append("" if platform == "public" else platform)
     for col, v in (("type", type_), ("list", list_), ("status", status)):
         if v:
             sql += f" AND {col}=?"
@@ -256,13 +270,15 @@ def _active(now: str) -> list[dict]:
 
 
 def match(text: str, entities: dict | None = None, account: str = "", scene: str = "", content_hash: str = "",
-          simhash: str = "", now: str | None = None) -> list[dict]:
-    """返回命中的资产（不写库）。entities = textnorm.extract_entities 的结果。"""
+          simhash: str = "", now: str | None = None, platform: str = "default") -> list[dict]:
+    """返回命中的资产（不写库）。entities = textnorm.extract_entities 的结果。只用公共资产和本平台资产（V2.1）。"""
     now = now or db.now()
     ents = entities if entities is not None else tn.extract_entities(text)
     norm = tn.normalize(text or "").lower()
     out = []
     for a in _active(now):
+        if (a.get("platform_id") or "") not in ("", platform):
+            continue
         if a["scenes"] and scene and scene not in a["scenes"]:
             continue
         hit = _hit(a, norm, ents, account, content_hash, simhash)
@@ -417,8 +433,8 @@ def appeal_feedback(case_id: int, actor: str) -> list[int]:
 FIELDS = ("type", "value", "list", "category", "scenes", "variants", "exclude_context", "source", "evidence", "confidence", "expires_at")
 
 
-def export(fmt: str = "json") -> str:
-    rows = [{k: a[k] for k in FIELDS + ("status", "version")} for a in listing(limit=100000)]
+def export(fmt: str = "json", platform: str = "") -> str:
+    rows = [{k: a[k] for k in FIELDS + ("status", "version")} for a in listing(limit=100000, platform=platform)]
     if fmt == "csv":
         buf = io.StringIO()
         w = csv.DictWriter(buf, fieldnames=list(FIELDS) + ["status", "version"])

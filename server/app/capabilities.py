@@ -180,8 +180,8 @@ def _register_builtin():
         rows = db.q(f"SELECT status, COUNT(*) n FROM cases WHERE kind='report' AND {col}=? GROUP BY status", (username,))
         return {r["status"]: r["n"] for r in rows}
 
-    def assets_match(text, scene=""):
-        return assets.match(text, scene=scene)
+    def assets_match(text, scene="", platform="default"):
+        return assets.match(text, scene=scene, platform=platform)
 
     def case_features(case_id):
         case = rules.get_case(case_id)
@@ -196,8 +196,9 @@ def _register_builtin():
         f = features.compute(case, rules.load_cfg())
         return ml.infer(case_id, f, "\n".join(features.target_texts(case)))
 
-    def kb_search(query, k=5, scene=""):
-        return [{x: r[x] for x in ("kb", "ref", "label", "scene", "score", "data_source")} for r in vectors.search(query, k=k, scene=scene)]
+    def kb_search(query, k=5, scene="", platform="default"):
+        return [{x: r[x] for x in ("kb", "ref", "label", "scene", "score", "data_source")}
+                for r in vectors.search(query, k=k, scene=scene, platform=platform)]
 
     def llm_investigate(case_id):
         from . import investigator

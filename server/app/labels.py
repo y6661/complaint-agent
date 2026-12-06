@@ -216,12 +216,15 @@ def hard_examples(limit: int = 200) -> list[dict]:
     return out
 
 
-def export(include_synthetic: bool = False) -> list[dict]:
+def export(include_synthetic: bool = False, platform: str = "") -> list[dict]:
     """训练/评测导出：只导出有最终人工标签的案件（双人一致或仲裁），文本脱敏。"""
     out = []
     for r in db.q("SELECT DISTINCT case_id FROM labels"):
         c = labelable_case(r["case_id"])
         if not c or c["status"] not in EXPORTABLE_STATUSES:
+            continue
+        cp = (db.one("SELECT platform_id FROM cases WHERE id=?", (c["id"],)) or {}).get("platform_id") or "default"
+        if platform and cp != platform:
             continue
         st = _state(of_case(c["id"]), c["data_source"])
         if st["final"] not in ("violation", "no_violation"):
@@ -229,7 +232,7 @@ def export(include_synthetic: bool = False) -> list[dict]:
         src = c.get("data_source")
         if src not in ("real", "human_labeled") and not (src == "synthetic" and include_synthetic):
             continue
-        out.append({"case_id": c["id"], "scenario": c["scenario"], "label": st["final"], "label_status": st["status"],
+        out.append({"case_id": c["id"], "platform_id": cp, "scenario": c["scenario"], "label": st["final"], "label_status": st["status"],
                     "data_source": "human_labeled" if src == "real" else src, "text": c["evidence"],
                     "rule_id": next((x["rule_id"] for x in reversed(st["labels"]) if x["rule_id"] and x["label"] == st["final"]),
                                     c.get("final_rule") or "")})

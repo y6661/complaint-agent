@@ -22,6 +22,7 @@ class Chunk:
     title: str
     text: str
     boost: float = 1.0
+    platform: str = ""   # V2.1：'' = 公共政策知识；客服纠错属于提出问题的用户所在平台
 
 
 _STOP = set("的了是我你他她它们在和与或也就都而及吗呢吧啊呀么怎么什么请问一个这个那个可以")
@@ -58,9 +59,10 @@ class Index:
         return chunks
 
     def _load_corrections(self) -> list[Chunk]:
+        db.add_columns("corrections", {"platform_id": "TEXT DEFAULT 'default'"})
         rows = db.q("SELECT * FROM corrections WHERE enabled=1")
         return [Chunk(f"correction#{r['id']}", "客服纠错", f"常见问题：{r['question'][:40]}",
-                      f"问：{r['question']}\n答：{r['answer']}", boost=1.6) for r in rows]
+                      f"问：{r['question']}\n答：{r['answer']}", boost=1.6, platform=r["platform_id"] or "default") for r in rows]
 
     def reload(self):
         chunks = self._load_files() + self._load_corrections()
@@ -72,13 +74,16 @@ class Index:
             self.chunks, self.docs, self.df = chunks, docs, df
             self.avgdl = sum(sum(d.values()) for d in docs) / max(len(docs), 1)
 
-    def search(self, query: str, k: int = 4, *, include_corrections: bool = True) -> list[tuple[float, Chunk]]:
+    def search(self, query: str, k: int = 4, *, include_corrections: bool = True,
+               platform: str | None = "default") -> list[tuple[float, Chunk]]:
+        """platform：只检索公共政策 + 该平台的客服纠错；None 只给管理员的全局检索用。"""
         qt = Counter(tokens(query))
         with self.lock:
             pairs = zip(self.chunks, self.docs)
             n, df, avgdl = len(self.chunks), self.df, self.avgdl
-            if not include_corrections:
-                policy = [(c, d) for c, d in pairs if c.source != "客服纠错"]
+            if not include_corrections or (platform is not None and any(c.platform not in ("", platform) for c in self.chunks)):
+                policy = [(c, d) for c, d in pairs if (include_corrections or c.source != "客服纠错")
+                          and (platform is None or c.platform in ("", platform))]
                 n = len(policy)
                 df = Counter(term for _, doc in policy for term in doc)
                 avgdl = sum(sum(doc.values()) for _, doc in policy) / max(n, 1)

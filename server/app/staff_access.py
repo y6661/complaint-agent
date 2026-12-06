@@ -119,6 +119,8 @@ def check_object(staff: dict, kind: str, object_id: int):
         c = db.one("SELECT scenario FROM cases WHERE id=?", (object_id,))
         if c and not scenario_allowed(staff, c["scenario"]):
             raise HTTPException(404, "未找到可访问的记录")
+    if not platform_allowed(staff, object_platform(kind, object_id)):  # V2.1：业务平台范围
+        raise HTTPException(404, "未找到可访问的记录")
 
 
 def assigned_filter(staff: dict, kind: str, id_column: str) -> tuple[str, tuple]:
@@ -129,7 +131,33 @@ def assigned_filter(staff: dict, kind: str, id_column: str) -> tuple[str, tuple]
     if sc:  # V2 No.016：场景范围
         cond += f" AND {id_column} IN (SELECT id FROM cases WHERE scenario IN ({','.join('?' * len(sc))}))"
         args = (*args, *sc)
+    ps = staff_platforms(staff)
+    if ps:  # V2.1：业务平台范围
+        marks = ",".join("?" * len(ps))
+        sub = {"case": f"SELECT id FROM cases WHERE platform_id IN ({marks})",
+               "ticket": f"SELECT t.id FROM tickets t JOIN users u ON u.id=t.user_id WHERE u.platform_id IN ({marks})",
+               "session": f"SELECT s.id FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.platform_id IN ({marks})"}[kind]
+        cond += f" AND {id_column} IN ({sub})"
+        args = (*args, *ps)
     return cond, args
+
+
+# V2.1：有业务平台范围的员工只能调用已经按平台过滤的后台接口；其他接口（统计、导出、配置、全局检索…）
+# 一律拒绝（fail-closed）。新增接口默认不在这里，所以不会因为忘了加过滤而泄露其他平台的数据。
+PLATFORM_AWARE_ROUTES = {
+    "/admin/api/me", "/admin/api/logout",
+    "/admin/api/cases", "/admin/api/cases/{cid}", "/admin/api/cases/{cid}/approve", "/admin/api/cases/{cid}/dismiss",
+    "/admin/api/cases/{cid}/rerun", "/admin/api/cases/{cid}/appeal", "/admin/api/cases/{cid}/decisions",
+    "/admin/api/routing/{cid}", "/admin/api/review/queue", "/admin/api/review/cases/{cid}/votes",
+    "/admin/api/appeals/{cid}/context",
+    "/admin/api/sessions", "/admin/api/sessions/{sid}", "/admin/api/sessions/{sid}/reply", "/admin/api/sessions/{sid}/release",
+    "/admin/api/tickets", "/admin/api/tickets/{tid}",
+}
+
+
+def platform_gate(staff: dict, route_path: str):
+    if staff_platforms(staff) is not None and route_path not in PLATFORM_AWARE_ROUTES:
+        raise HTTPException(403, "你的账号限定了业务平台范围，这个接口还不支持按平台隔离，已拒绝")
 
 
 # ---------------- V2 No.016：临时授权与二次验证 ----------------
@@ -192,7 +220,7 @@ with db._lock:
         );
     """)
 
-SCOPE_KEYS = ("scenarios", "environments", "operations", "production_release")
+SCOPE_KEYS = ("scenarios", "environments", "operations", "production_release", "platforms")
 ENVIRONMENTS = ("development", "test", "staging", "production")
 
 
@@ -229,6 +257,10 @@ def set_scope(name: str, spec: dict | None, actor: str) -> dict | None:
         raise ValueError(f"环境只能是 {'/'.join(ENVIRONMENTS)}")
     if "production_release" in spec and not isinstance(spec["production_release"], bool):
         raise ValueError("production_release 须为布尔值")
+    if "platforms" in spec:
+        from . import platforms as _p
+        if not (isinstance(spec["platforms"], list) and spec["platforms"] and all(isinstance(x, str) and _p.get(x) for x in spec["platforms"])):
+            raise ValueError("platforms 须为已存在的业务平台 ID 列表（不能为空列表）")
     db.x("""INSERT INTO staff_scopes(name,spec,updated_by,updated_at) VALUES(?,?,?,?)
             ON CONFLICT(name) DO UPDATE SET spec=excluded.spec, updated_by=excluded.updated_by, updated_at=excluded.updated_at""",
          (name, json.dumps(spec, ensure_ascii=False), actor, db.now()))
@@ -254,6 +286,30 @@ def scope_denies(staff: dict, perm: str) -> str:
     if perm == "release.production" and sc.get("production_release") is False:
         return "数据范围限制：没有生产发布权"
     return ""
+
+
+def staff_platforms(staff: dict) -> list[str] | None:
+    """V2.1：员工可访问的业务平台；None = 不限（管理员或没有设置平台范围）。"""
+    if staff.get("role") == "admin":
+        return None
+    return (get_scope(staff["name"]) or {}).get("platforms") or None
+
+
+def platform_allowed(staff: dict, platform: str | None) -> bool:
+    ps = staff_platforms(staff)
+    return ps is None or (platform or "default") in ps
+
+
+def object_platform(kind: str, object_id: int) -> str | None:
+    if kind == "case":
+        r = db.one("SELECT platform_id p FROM cases WHERE id=?", (object_id,))
+    elif kind == "ticket":
+        r = db.one("SELECT u.platform_id p FROM tickets t LEFT JOIN users u ON u.id=t.user_id WHERE t.id=?", (object_id,))
+    elif kind == "session":
+        r = db.one("SELECT u.platform_id p FROM sessions s LEFT JOIN users u ON u.id=s.user_id WHERE s.id=?", (object_id,))
+    else:
+        return None
+    return (r or {}).get("p") or ("default" if r else None)
 
 
 def scenario_allowed(staff: dict, scenario: str | None) -> bool:

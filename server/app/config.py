@@ -58,7 +58,9 @@ if "*" in CORS_ORIGINS:
 
 
 def validate_http_config():
-    if bool(WX_APPID) != bool(WX_SECRET) or (strict() and not WX_APPID):
+    # V2.1：微信登录变为可选的接入方式。只要求两项要么都填、要么都不填；生产环境不填时终端用户用平台令牌登录。
+    # 设备登录（dev）仍然只在显式开发环境、且没有配置微信时可用。
+    if bool(WX_APPID) != bool(WX_SECRET):
         raise RuntimeError("必须同时配置 WX_APPID 和 WX_SECRET，设备登录仅限显式开发环境")
     if strict() and (not ADMIN_TOKEN or len(ADMIN_TOKEN) < 16):
         raise RuntimeError("生产管理口令至少需要 16 个字符")

@@ -206,7 +206,8 @@ def _tool(name: str, a: dict, scope: Scope) -> str:
                 if scope.content_ok(cm.get_content(x["id"]))]
         return _wrap(sims or "没有找到相似内容")
     if name == "search_rules":
-        return "\n".join(f"【{c.title}】{c.text}" for _, c in INDEX.search(str(a.get("query", "")), 3))
+        # 只查公共社区规则（不含任何平台的客服纠错），避免把其他平台的私有问答带进研判
+        return "\n".join(f"【{c.title}】{c.text}" for _, c in INDEX.search(str(a.get("query", "")), 3, include_corrections=False))
     return "未知工具"
 
 

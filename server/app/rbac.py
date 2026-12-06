@@ -103,6 +103,9 @@ PERMS = {
     "ops.settings.read": {"admin", "ops", "governance_lead", "auditor"},
     "ops.settings": {"admin"},
     "alert.manage": {"admin", "ops", "governance_lead"},
+    # V2.1：业务平台（租户）。建平台 / 轮换密钥 / 停用只给 admin
+    "platform.read": {"admin", "ops", "governance_lead", "auditor"},
+    "platform.manage": {"admin"},
 }
 
 

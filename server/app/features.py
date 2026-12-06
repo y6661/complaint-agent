@@ -153,7 +153,8 @@ def compute(case: dict, cfg: dict, hard_hits: list[dict] | None = None, injectio
     f["confirmed_hash_hit"] = ""
     if f["content_hash"]:
         c = db.one("""SELECT no, final_rule FROM cases WHERE content_hash=? AND target_id!=? AND status IN ('executed','appealed','upheld')
-                      AND decided_by LIKE 'staff:%' ORDER BY id DESC LIMIT 1""", (f["content_hash"], tid))
+                      AND decided_by LIKE 'staff:%' AND platform_id=? ORDER BY id DESC LIMIT 1""",
+                   (f["content_hash"], tid, case.get("platform_id") or "default"))
         if c:
             f["confirmed_hash_hit"], f["confirmed_hash_rule"] = c["no"], c["final_rule"]
 
@@ -171,7 +172,7 @@ def compute(case: dict, cfg: dict, hard_hits: list[dict] | None = None, injectio
     f["has_contact"] = bool(f["n_phone"] or f["n_wx"] or f["n_url_external"])
     f["norm_text"] = normtext[:2000]
     f["simhash"] = format(tn.simhash(cur), "016x") if cur else ""
-    ahits = assets.match(alltext, ents, acc or "", scen, f["content_hash"], f["simhash"])
+    ahits = assets.match(alltext, ents, acc or "", scen, f["content_hash"], f["simhash"], platform=case.get("platform_id") or "default")
     f["asset_hits"] = ahits
     f["asset_block"] = any(a["list"] == "block" and a["confidence"] >= 0.8 for a in ahits)
     f["asset_exempt"] = any(a["list"] in ("exempt", "normal") for a in ahits)
@@ -284,9 +285,10 @@ def Counter_(it):
 
 
 def entity_spread(ents: set, acc: str, ref: str) -> int:
-    """同样的联系方式/链接 7 天内还被多少个其他账号发过（风险实体关联）。"""
-    rows = db.q("SELECT author, content FROM c_posts WHERE author!=? AND created_at>=? AND created_at<=?",
-                (acc or "", _ago(24 * 7, ref), ref))
+    """同样的联系方式/链接 7 天内还被多少个其他账号发过（风险实体关联）。只看同一平台（V2.1）。"""
+    from . import platforms
+    rows = db.q("SELECT author, content FROM c_posts WHERE author!=? AND created_at>=? AND created_at<=? AND platform_id=?",
+                (acc or "", _ago(24 * 7, ref), ref, platforms.platform_of_ns(acc or "")))
     authors = set()
     for r in rows:
         if any(e in r["content"] or e in tn.normalize(r["content"]) for e in ents):

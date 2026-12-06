@@ -50,6 +50,12 @@ with db._lock:
     db._db.execute("UPDATE vec_items SET data_source='policy_doc' WHERE data_source='real' AND kb='policy'")
     db._db.execute("UPDATE vec_items SET data_source='staff_decided' WHERE data_source='real' AND source_case IS NOT NULL AND added_by LIKE 'staff:%'")
     db._db.commit()
+# V2.1：platform_id = '' 是公共政策知识（政策文档，各平台共用）；其他值是该平台私有的案例知识，检索时只看本平台 + 公共。
+_had_platform = "platform_id" in {r["name"] for r in db.q("PRAGMA table_info(vec_items)")}
+db.add_columns("vec_items", {"platform_id": "TEXT DEFAULT 'default'"})
+if not _had_platform:
+    db.x("UPDATE vec_items SET platform_id='' WHERE kb='policy' AND data_source='policy_doc'")
+PUBLIC = ""
 
 # ---------------- PII 脱敏 ----------------
 _MASKS = [
@@ -152,7 +158,7 @@ TRUSTED_SOURCES = ("staff_decided", "human_labeled", "policy_doc")
 
 def add(kb: str, text: str, ref: str = "", label: str = "", scene: str = "", rule_id: str = "", data_source: str = "",
          source_case: int | None = None, added_by: str = "system", expires_at: str = "", meta: dict | None = None,
-         status: str = "active") -> int:
+         status: str = "active", platform: str = "default") -> int:
     if kb not in KBS:
         raise ValueError(f"kb 只能是 {'/'.join(KBS)}")
     if data_source not in DATA_SOURCES:
@@ -161,18 +167,25 @@ def add(kb: str, text: str, ref: str = "", label: str = "", scene: str = "", rul
         raise ValueError("模型推断的结论不能进违规/正常案例库")
     if status not in ("active", "pending"):
         raise ValueError("新增条目状态只能是 active 或 pending")
+    if platform == PUBLIC and data_source != "policy_doc":
+        raise ValueError("公共知识只能来自政策文档；案例知识必须属于某个平台")
+    if source_case is not None:  # 案例知识的平台以案件为准，不信任调用方
+        platform = (db.one("SELECT platform_id FROM cases WHERE id=?", (source_case,)) or {}).get("platform_id") or platform
     t = mask_pii(text)[:4000]
     if not tn.squash(t):
         raise ValueError("文本为空")
     e = embedder()
-    ref = ref or hashlib.sha1((kb + t).encode()).hexdigest()[:16]
-    db.x("""INSERT INTO vec_items(kb,ref,text,label,scene,rule_id,data_source,source_case,added_by,status,created_at,expires_at,embedder,vector,meta)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ref = ref or hashlib.sha1((platform + "|" + kb + t if platform not in ("default", PUBLIC) else kb + t).encode()).hexdigest()[:16]
+    old = db.one("SELECT platform_id FROM vec_items WHERE kb=? AND ref=?", (kb, ref))
+    if old and old["platform_id"] != platform:
+        raise ValueError("同一编号的条目属于其他平台，拒绝覆盖")
+    db.x("""INSERT INTO vec_items(kb,ref,text,label,scene,rule_id,data_source,source_case,added_by,status,created_at,expires_at,embedder,vector,meta,platform_id)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(kb, ref) DO UPDATE SET text=excluded.text, label=excluded.label, scene=excluded.scene, rule_id=excluded.rule_id,
              data_source=excluded.data_source, source_case=excluded.source_case, added_by=excluded.added_by,
              status=excluded.status, expires_at=excluded.expires_at, vector=excluded.vector, embedder=excluded.embedder, meta=excluded.meta""",
           (kb, ref, t, label, scene, rule_id, data_source, source_case, added_by, status, db.now(), expires_at, e.name, _pack(e.embed(t)),
-          json.dumps(meta or {}, ensure_ascii=False)))
+          json.dumps(meta or {}, ensure_ascii=False), platform))
     _cache.clear()
     return db.one("SELECT id FROM vec_items WHERE kb=? AND ref=?", (kb, ref))["id"]
 
@@ -251,7 +264,8 @@ def ingest_policy(knowledge_dir) -> int:
         for sec in re.split(r"\n(?=## )", p.read_text(encoding="utf-8")):
             title = sec.splitlines()[0].lstrip("# ").strip() if sec.strip() else ""
             if tn.squash(sec):
-                add("policy", sec, ref=f"{p.name}#{title}", data_source="policy_doc", added_by="system", meta={"file": p.name, "title": title})
+                add("policy", sec, ref=f"{p.name}#{title}", data_source="policy_doc", added_by="system", meta={"file": p.name, "title": title},
+                    platform=PUBLIC)
                 n += 1
     return n
 
@@ -266,8 +280,8 @@ def _load(kb: str, now: str) -> dict:
     with _lock:
         if key in _cache:
             return _cache[key]
-        rows = db.q("""SELECT id, kb, ref, text, label, scene, rule_id, data_source, source_case, created_at, expires_at, vector, embedder
-                       FROM vec_items WHERE kb=? AND status='active' AND (expires_at='' OR expires_at>=?)""", (kb, now))
+        rows = db.q("""SELECT id, kb, ref, text, label, scene, rule_id, data_source, source_case, created_at, expires_at, vector, embedder,
+                       platform_id FROM vec_items WHERE kb=? AND status='active' AND (expires_at='' OR expires_at>=?)""", (kb, now))
         docs = [tokens(r["text"]) for r in rows]
         df = Counter(t for d in docs for t in set(d))
         avg = sum(map(len, docs)) / len(docs) if docs else 1
@@ -307,8 +321,9 @@ def _bm25(idx: dict, q: list[str], k1: float = 1.5, b: float = 0.75) -> list[flo
 
 def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "", label: str = "",
            exclude_case: int | None = None, now: str | None = None, sources: tuple | None = None,
-           trusted_cases: bool = False) -> list[dict]:
-    """mode: bm25 | vector | hybrid。返回 [{kb, id, ref, text, label, scene, score, bm25, cosine, source_case, data_source}]"""
+           trusted_cases: bool = False, platform: str | None = "default") -> list[dict]:
+    """mode: bm25 | vector | hybrid。返回 [{kb, id, ref, text, label, scene, score, bm25, cosine, source_case, data_source}]
+    V2.1：platform 指定时只返回公共知识（platform_id=''）和该平台自己的条目；None 只给管理员的全局检索用。"""
     now = now or db.now()
     qv = embedder().embed(mask_pii(query))
     qt = tokens(mask_pii(query))
@@ -317,7 +332,7 @@ def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "
     if trusted_cases:
         for row in db.q("""SELECT v.id,v.kb,v.source_case,v.data_source,c.status
                            FROM vec_items v JOIN cases c ON c.id=v.source_case
-                           WHERE v.status='active' AND (v.expires_at='' OR v.expires_at>=?)
+                           WHERE v.status='active' AND (v.expires_at='' OR v.expires_at>=?) AND c.platform_id=v.platform_id
                              AND v.data_source IN ('staff_decided','human_labeled')
                              AND c.kind='report' AND c.decided_by LIKE 'staff:%'
                              AND c.data_source='real' AND c.status IN ('executed','upheld','dismissed')""", (now,)):
@@ -332,6 +347,8 @@ def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "
                 continue
             if exclude_case and r["source_case"] == exclude_case:
                 continue
+            if platform is not None and r["platform_id"] not in (PUBLIC, platform):
+                continue
             if sources is not None and r["data_source"] not in sources:
                 continue
             if trusted_cases:
@@ -343,6 +360,7 @@ def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "
             c = cos(qv, r["vec"]) if (mode != "bm25" and r["vec"] is not None) else 0.0
             cands.append({"kb": kb, "id": r["id"], "ref": r["ref"], "text": r["text"][:300], "label": r["label"], "scene": r["scene"],
                           "rule_id": r["rule_id"], "source_case": r["source_case"], "data_source": r["data_source"],
+                          "platform_id": r["platform_id"],
                           "bm25": round(s, 4), "cosine": round(c, 4)})
     if not cands:
         return []
@@ -364,7 +382,7 @@ def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "
     return cands[:k]
 
 
-def signals(text: str, scene: str = "", exclude_case: int | None = None) -> dict:
+def signals(text: str, scene: str = "", exclude_case: int | None = None, platform: str = "default") -> dict:
     """给决策矩阵的检索信号：与违规库/正常库的最高相似度，以及前 3 条相似案例（带出处）。"""
     if not tn.squash(text):
         return {"vec_violation_sim": 0.0, "vec_normal_sim": 0.0, "vec_top": []}
@@ -376,7 +394,7 @@ def signals(text: str, scene: str = "", exclude_case: int | None = None) -> dict
     def _get(kb, c):
         if not c["enabled"]:
             return []
-        rows = search(text, (kb,), c["top_k"], c["mode"], scene=scene, exclude_case=exclude_case, trusted_cases=True)
+        rows = search(text, (kb,), c["top_k"], c["mode"], scene=scene, exclude_case=exclude_case, trusted_cases=True, platform=platform)
         return [r for r in rows if r["cosine"] >= c["min_sim"]]
     v, n = _get("violation", cv), _get("normal", cn)
     top = sorted(v + n, key=lambda c: -c["cosine"])[:3]
@@ -390,8 +408,11 @@ def stats() -> list[dict]:
                    FROM vec_items GROUP BY kb, status ORDER BY kb""")
 
 
-def listing(kb: str, q: str = "", limit: int = 200) -> list[dict]:
-    sql, args = "SELECT id,kb,ref,substr(text,1,300) text,label,scene,rule_id,data_source,source_case,added_by,status,created_at,expires_at FROM vec_items WHERE kb=?", [kb]
+def listing(kb: str, q: str = "", limit: int = 200, platform: str = "") -> list[dict]:
+    sql, args = "SELECT id,kb,ref,substr(text,1,300) text,label,scene,rule_id,data_source,source_case,added_by,status,created_at,expires_at,platform_id FROM vec_items WHERE kb=?", [kb]
+    if platform:
+        sql += " AND platform_id=?"
+        args.append("" if platform == "public" else platform)
     if q:
         sql += " AND text LIKE ?"
         args.append(f"%{q}%")

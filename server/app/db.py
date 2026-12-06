@@ -71,6 +71,14 @@ CREATE TABLE IF NOT EXISTS corrections (
 """
 
 
+def _v21_columns():
+    have = {r[1] for r in _db.execute("PRAGMA table_info(users)").fetchall()}
+    if "platform_id" not in have:
+        _db.execute("ALTER TABLE users ADD COLUMN platform_id TEXT DEFAULT 'default'")
+        _db.commit()
+
+
+
 def now() -> str:
     return dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -84,6 +92,7 @@ def _conn() -> sqlite3.Connection:
 _db = _conn()
 _db.executescript(SCHEMA)
 _db.commit()
+_v21_columns()
 
 
 def q(sql: str, args: tuple = ()) -> list[dict]:
@@ -141,10 +150,15 @@ def x(sql: str, args: tuple = ()) -> int:
 
 
 # ---------- 用户与会话 ----------
+def uid_platform(uid: str) -> str:
+    """V2.1：业务平台用户的 uid 是 p:<平台>:<平台内用户编号>；其余（微信、开发模式）属于默认平台。"""
+    return uid.split(":", 2)[1] if uid.startswith("p:") and uid.count(":") >= 2 else "default"
+
+
 def ensure_user(uid: str) -> dict:
     u = one("SELECT * FROM users WHERE id=?", (uid,))
     if not u:
-        x("INSERT INTO users(id, created_at) VALUES(?,?)", (uid, now()))
+        x("INSERT INTO users(id, created_at, platform_id) VALUES(?,?,?)", (uid, now(), uid_platform(uid)))
         u = one("SELECT * FROM users WHERE id=?", (uid,))
     return u
 

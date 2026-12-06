@@ -27,7 +27,7 @@ with db._lock:
 
 log = logging.getLogger("scheduler")
 _started = threading.Event()
-EVERY = {"sla_sweep": 5, "alerts": 5}
+EVERY = {"sla_sweep": 5, "alerts": 5, "outbox": 1}
 
 
 def _last(task: str):
@@ -76,6 +76,9 @@ def tick() -> list[dict]:
         done.append(_run("sla_sweep", lambda: {"escalated": reviewops.sla_sweep()}))
     if _due("alerts", EVERY["alerts"]):
         done.append(_run("alerts", lambda: {k: v for k, v in alerting.dispatch().items() if k != "channels"}))
+    if _due("outbox", EVERY.get("outbox", 1)):  # V2.1：回推队列（只投到平台自己配置的回调地址）
+        from . import outbox
+        done.append(_run("outbox", outbox.deliver_due))
     return done
 
 

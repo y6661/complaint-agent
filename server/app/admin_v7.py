@@ -36,6 +36,7 @@ def review_queue(staff: dict = Depends(perm("review.queue"))):
         sc = (staff_access.get_scope(staff["name"]) or {}).get("scenarios")
         if sc:
             items = [x for x in items if x["scenario"] in sc]
+        items = [x for x in items if staff_access.platform_allowed(staff, x.get("platform_id"))]
     return {"items": items, "policy": reviewops.policy()}
 
 

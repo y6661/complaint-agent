@@ -101,7 +101,7 @@ def plan(case: dict, rule_id: str, penalty: str, actor: str) -> dict:
             ids.append(case["target_id"])
         for ev in (case.get("verification") or {}).get("evidence", []):
             if ev.get("source") == "content" and ev.get("quote_match") and ev.get("role") != "context":
-                c = cm.get_content((ev.get("id") or "").strip().upper())
+                c = cm.get_content(cm._norm_id(ev.get("id")))
                 if c and c["author"] == case["accused"] and c["id"] not in ids:
                     ids.append(c["id"])
     steps = [{"step": "hide_content", "content_id": i} for i in sorted(ids)]

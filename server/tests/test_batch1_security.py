@@ -256,6 +256,7 @@ class BatchSecurity(unittest.TestCase):
         permit("admin governance_lead ops auditor", "dr/status")
         permit("admin governance_lead ops auditor", "ops/settings")
         permit("admin governance_lead ops", "alerts/channels")
+        permit("admin governance_lead ops auditor", "platforms platforms/outbox")
         schema_paths = main.app.openapi()["paths"]
         self.assertEqual(set(matrix), {path for path, route in schema_paths.items() if path.startswith("/admin/api/") and "get" in route})
 
@@ -344,9 +345,17 @@ class BatchSecurity(unittest.TestCase):
             self.assertIn("Retry-After", response.headers)
 
     def test_production_fails_closed_without_wechat(self):
-        with patch.object(config, "APP_ENV", "production"), patch.object(config, "WX_APPID", ""), patch.object(config, "WX_SECRET", ""):
+        # V2.1（Aris 2026-12-06 批准通用身份认证）：微信变为可选接入方式；生产不配微信也能启动，
+        # 但只配一半仍然拒绝启动，且设备登录在生产里依然不可用。
+        with patch.object(config, "APP_ENV", "production"), patch.object(config, "WX_APPID", ""), patch.object(config, "WX_SECRET", ""),                 patch.object(config, "ADMIN_TOKEN", "x" * 20):
+            config.validate_http_config()
+        with patch.object(config, "APP_ENV", "production"), patch.object(config, "WX_APPID", "wx123"), patch.object(config, "WX_SECRET", ""):
             with self.assertRaises(RuntimeError):
                 config.validate_http_config()
+        with patch.object(config, "DEV_LOGIN", False), patch.object(config, "WX_APPID", ""), patch.object(config, "WX_SECRET", ""):
+            r = self.client.post("/api/login", json={"device_id": "testdevice888"})
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("platform_token", r.json()["detail"])
         with patch.object(config, "DEV_LOGIN", False):
             self.assertEqual(self.client.post("/api/login", json={"device_id": "testdevice888"}).status_code, 400)
             token = main.sign("dev_testdevice888")
