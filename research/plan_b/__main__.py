@@ -21,6 +21,7 @@ def main():
     mode.add_argument("--snapshot", type=Path)
     mode.add_argument("--event", type=Path, help="run the adaptive offline investigator")
     mode.add_argument("--adaptive-demo", action="store_true")
+    mode.add_argument("--reasoning-demo", action="store_true")
     mode.add_argument("--evaluate", action="store_true")
     p.add_argument("--scope", type=Path, help="authorized offline scope for --event")
     p.add_argument("--journal", type=Path, help="append a sanitized review version to a local SQLite journal")
@@ -34,6 +35,10 @@ def main():
         p.error("--event requires a separate --scope file")
     if (args.journal or args.proposals) and not args.event:
         p.error("--journal and --proposals require --event")
+    if args.reasoning_demo:
+        from .model_demo import demo
+        print(json.dumps(demo(), ensure_ascii=False, indent=2))
+        return
     if args.evaluate or args.adaptive_demo or args.event:
         from .evaluate import evaluate, synthetic_case
         default_ops = 85 if args.evaluate else 40

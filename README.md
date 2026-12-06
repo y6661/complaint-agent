@@ -7,10 +7,12 @@
 Windows 解压后双击 `run-b.bat`。Windows、macOS、Linux 都能在解压目录执行以下命令。
 
 ```sh
-python -m research.plan_b --adaptive-demo --max-ops 85
+python -m research.plan_b --reasoning-demo
 python -m research.plan_b --evaluate
-python -m unittest research.plan_b.test_engine research.plan_b.test_adaptive -v
+python -m unittest research.plan_b.test_engine research.plan_b.test_adaptive research.plan_b.test_reasoning -v
 ```
+
+回放演示展示假设被反证、修订和请求补证。独立版可以通过 `research.plan_b.reasoning.investigate_with_model` 接入可信模型回调。回调接收当前调查的结构化上下文，并返回一项候选动作。程序执行授权验证。真实模型的集成入口和使用条件见联合版说明。
 
 ## 调查已有脱敏快照
 
