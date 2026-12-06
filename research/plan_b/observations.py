@@ -36,7 +36,7 @@ class ObservationEngine:
         positions = tuple(self.positions[name] for name in query.fields)
         cuts = self._cuts(query)
         centroids, scales = self._clusters(positions) if query.operator == "cluster" else ((), ())
-        counts, entity_totals, members = [], [], []
+        counts, entity_totals, members, entity_sets = [], [], [], []
         for index in indices:
             groups = defaultdict(set)
             entities = set()
@@ -50,19 +50,21 @@ class ObservationEngine:
                 if label is not None:
                     groups[label].add(row.entity)
             if len(groups) > 32:
-                return {"status": "high_cardinality", "samples": None}, {}
+                return {"status": "high_cardinality", "samples": None}, ({}, {})
             counts.append(Counter({label: len(ids) for label, ids in groups.items()}))
             entity_totals.append(len(entities))
+            entity_sets.append(entities)
             members.append(groups)
         labels = sorted(counts[0].keys() | counts[1].keys(), key=repr)
         result = {
             "status": "ok", "samples": entity_totals,
+            "paired_entities": len(entity_sets[0] & entity_sets[1]),
             "windows": [self.snapshot.alert.windows[index] for index in indices],
             "cohorts": [COHORTS[index] for index in indices],
             "cutpoints": cuts, "centroids": centroids, "scales": scales,
             "groups": {label: (counts[0][label], counts[1][label]) for label in labels},
         }
-        return result, members[1]
+        return result, tuple(members)
 
     def _cuts(self, query):
         cuts = []
@@ -152,8 +154,10 @@ def compare(result, label):
         return 0, None, None
     c0, c1 = next((row["counts"] for row in result["groups"] if row["label"] == label), (0, 0))
     effect = c1 / n1 - c0 / n0
-    # Conservative two-sided bound for independent bounded entity indicators.
-    p_value = min(1.0, 2 * exp(-2 * effect ** 2 / (1 / n0 + 1 / n1)))
+    # Each shared entity contributes to both terms. Bound its total influence
+    # instead of treating two observations of the same entity as independent.
+    variance_bound = 1 / n0 + 1 / n1 + 2 * result["paired_entities"] / (n0 * n1)
+    p_value = min(1.0, 2 * exp(-2 * effect ** 2 / variance_bound))
     return max(c0, c1), effect, p_value
 
 

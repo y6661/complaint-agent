@@ -23,6 +23,7 @@ RUN pip install -r requirements.txt -c requirements-core-lock.txt \
 
 # Only what the service needs at runtime (no tests, no local data, no .env: see .dockerignore)
 COPY server/app ./app
+COPY research/plan_b ./research/plan_b
 COPY server/admin ./admin
 COPY server/knowledge ./knowledge
 COPY server/mockdata ./mockdata

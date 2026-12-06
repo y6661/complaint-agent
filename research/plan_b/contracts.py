@@ -90,6 +90,7 @@ class Snapshot:
     exposure: tuple
     snapshot_hash: str
     unavailable_fields: tuple
+    partitioned_population: bool = False
 
     @classmethod
     def load(cls, payload, scope):
@@ -110,6 +111,9 @@ class Snapshot:
         if windows[0][1] > windows[1][0] or windows[2][1] > windows[3][0]:
             raise ValueError("before and after windows must be ordered and disjoint")
         alert = Alert(event_id, platform, metric, *values, code(event["unit"]), claim, windows)
+        partitioned = payload.get("partitioned_population", False)
+        if type(partitioned) is not bool or (partitioned and windows[:2] != windows[2:]):
+            raise ValueError("population partitions require matching time windows")
 
         definitions = payload["catalog"]
         if not isinstance(definitions, list) or len(definitions) > 12:
@@ -147,7 +151,8 @@ class Snapshot:
                 if row.get("platform_id") != platform:
                     raise PermissionError("cross-platform row rejected")
                 record_id, entity = code(row["record_id"]), code(row["entity_id"])
-                if record_id in seen_ids or entity_cohorts.setdefault(entity, index) != index:
+                entity_group = index // 2 if partitioned else index
+                if record_id in seen_ids or entity_cohorts.setdefault(entity, entity_group) != entity_group:
                     raise ValueError("duplicate record ID or entity overlap across cohorts")
                 seen_ids.add(record_id)
                 timestamp = integer(row["timestamp"], start, end - 1)
@@ -164,13 +169,13 @@ class Snapshot:
         fingerprint = digest({
             "event": (event_id, platform, metric, *values, alert.unit, claim, windows),
             "source": (source, version), "schema": [tuple(field.__dict__.values()) for field in fields],
-            "withheld": withheld, "exposure": exposure,
+            "withheld": withheld, "exposure": exposure, "partitioned_population": partitioned,
             "rows": [[(key, row.entity, row.timestamp, row.values) for key, row in group]
                      for group in cohorts],
         })
         return cls(alert, source, version, tuple(fields),
                    tuple(tuple(row for _, row in group) for group in cohorts),
-                   tuple(exposure), fingerprint, withheld)
+                   tuple(exposure), fingerprint, withheld, partitioned)
 
     @property
     def field_positions(self):
@@ -194,14 +199,16 @@ def _value(field, value):
     return code(value)
 
 
-def metric_facts(snapshot, metric, cohort_indices=(0, 1)):
+def metric_facts(snapshot, metric):
     if metric not in METRICS:
         raise ValueError("unsupported metric")
     facts = []
-    for index in cohort_indices:
-        rows = snapshot.cohorts[index]
+    periods = ((0, 2), (1, 3)) if snapshot.partitioned_population else ((0,), (1,))
+    for indices in periods:
+        rows = [row for index in indices for row in snapshot.cohorts[index]]
         unique = len({row.entity for row in rows})
-        denominator = snapshot.exposure[index]
+        denominators = [snapshot.exposure[index] for index in indices]
+        denominator = sum(denominators) if all(value is not None for value in denominators) else None
         numerator = unique if metric.startswith(("unique", "entity")) else len(rows)
         rate = numerator / denominator if denominator else None
         facts.append({"records": len(rows), "unique_entities": unique,

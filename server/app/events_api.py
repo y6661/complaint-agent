@@ -21,6 +21,7 @@ POST /v1/outbox/ack    确认已收到
   report.created  {reporter, target: {kind: content|message|user, id}, reason, scenario?, attachments?}
                   → 建案并进入自动核查；处罚永远需要人工确认（自动处罚开关不受影响）
   appeal.created  {case_no, appellant, reason}
+  risk.anomaly    {metric, baseline, current, before, after} → 方案 B 或人工复核
 
 所有编号都是平台内的编号，我们存储时自动加「平台:」前缀，任何查询都只会落在本平台。
 """
@@ -33,9 +34,10 @@ import threading
 import time
 
 from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from . import community as cm
-from . import db, outbox, platforms, rules
+from . import db, outbox, plan_ab, platforms, rules
 
 router = APIRouter(prefix="/v1")
 
@@ -174,6 +176,8 @@ async def post_event(request: Request):
         ev = json.loads(body or b"{}")
     except ValueError:
         raise HTTPException(400, "请求体不是 JSON")
+    if isinstance(ev, dict) and ev.get("type") == plan_ab.EVENT_TYPE:
+        return await run_in_threadpool(process, pid, ev)
     return process(pid, ev)
 
 
@@ -184,27 +188,48 @@ def process(pid: str, ev) -> dict:
     eid, typ, data = ev.get("event_id"), ev.get("type"), ev.get("data")
     if not isinstance(eid, str) or not platforms.SUB_RE.match(eid):
         raise HTTPException(400, "event_id 必填：字母、数字和 _ . @ -，最长 128")
-    if typ not in TYPES:
-        raise HTTPException(400, "type 只能是：" + " / ".join(TYPES))
+    if typ not in (*TYPES, plan_ab.EVENT_TYPE):
+        raise HTTPException(400, "type 只能是：" + " / ".join((*TYPES, plan_ab.EVENT_TYPE)))
     if not isinstance(data, dict):
         raise HTTPException(400, "data 须为对象")
     digest = hashlib.sha256(json.dumps({"type": typ, "data": data}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    with _event_lock:  # 同一事件并发重放只处理一次
-        old = db.one("SELECT body_sha256, result FROM platform_events WHERE platform_id=? AND event_id=?", (pid, eid))
-        if old:
-            if old["body_sha256"] != digest:
-                raise HTTPException(409, "同一个 event_id 已经用于另一个内容不同的事件")
-            return {**json.loads(old["result"]), "idempotent": True}
+    prepared = None
+    if typ == plan_ab.EVENT_TYPE:
+        old = _cached_result(pid, eid, digest)
+        if old is not None:
+            return old
         try:
-            with db.transaction():
-                res = _handle(pid, typ, {**data, "_event_id": eid})
-                db.x("INSERT INTO platform_events(platform_id,event_id,type,body_sha256,result,received_at) VALUES(?,?,?,?,?,?)",
-                     (pid, eid, typ, digest, json.dumps({"ok": True, **res}, ensure_ascii=False), db.now()))
-        except LookupError as e:
-            raise HTTPException(404, str(e))
+            prepared = plan_ab.prepare(pid, eid, data)
         except ValueError as e:
-            raise HTTPException(400, str(e))
+            raise HTTPException(400, str(e)) from e
+    with _event_lock, db.transaction():
+        old = _cached_result(pid, eid, digest)
+        if old is not None:
+            return old
+        try:
+            if prepared is None:
+                res = {**_handle(pid, typ, {**data, "_event_id": eid}), "plan": "A"}
+            else:
+                res = plan_ab.record(pid, eid, data, prepared)
+            db.x("INSERT INTO platform_events(platform_id,event_id,type,body_sha256,result,received_at) VALUES(?,?,?,?,?,?)",
+                 (pid, eid, typ, digest, json.dumps({"ok": True, **res}, ensure_ascii=False), db.now()))
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
     return {"ok": True, **res, "idempotent": False}
+
+
+def _cached_result(pid, eid, digest):
+    old = db.one("SELECT body_sha256, result FROM platform_events WHERE platform_id=? AND event_id=?", (pid, eid))
+    if old is None:
+        return None
+    if old["body_sha256"] != digest:
+        raise HTTPException(409, "同一个 event_id 已经用于另一个内容不同的事件")
+    result = json.loads(old["result"])
+    if "plan" not in result:
+        result["plan"] = "A"
+    return {**result, "idempotent": True}
 
 
 @router.get("/cases/{no}")

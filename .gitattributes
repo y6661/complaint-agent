@@ -4,3 +4,8 @@ Dockerfile text eol=lf
 *.sh text eol=lf
 .dockerignore text eol=lf
 deploy/*.example text eol=lf
+
+# Source ZIPs retain raw Git blobs; these launchers need Windows line endings.
+run-b.bat -text
+start-ab.bat -text
+demo-ab.bat -text

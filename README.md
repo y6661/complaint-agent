@@ -1,5 +1,7 @@
 # Complaint Agent：通用型 AI 内容安全与平台治理引擎
 
+[下载方案 A、方案 B 或 A+B 联合版](distribution/README.md)
+
 > V2.1 起，任何业务系统（社区、电商评价、游戏聊天、工单系统等）都可以通过标准事件接口 `/v1/events` 接入，各平台的数据按平台隔离。微信小程序论坛是第一个接入案例，核心服务不再依赖微信。
 > 安装：[Windows 安装包 / Docker / 源码](docs/INSTALL.md) · 接入：[业务平台接入指南](docs/INTEGRATION.md) · 交接：[V2.1 说明（已实现 / 已测试 / 需真实环境验证）](docs/V21_PLATFORM.md)
 > 真实自动处罚始终关闭，所有处罚都需要人工确认；回推给业务平台的只是建议（`external_write=false`）。

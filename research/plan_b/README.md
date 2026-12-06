@@ -53,3 +53,8 @@ python -m unittest research.plan_b.test_engine research.plan_b.test_adaptive -v
 ```
 
 使用离线数据时，`--event` 接收合成或已依法授权脱敏的快照，`--scope` 从单独文件读取范围。两个文件的结构见 [开发与验收](DEVELOPMENT.md#输入契约)。这套入口仅用于本地研究。影子适配器仅生成脱敏交接草稿，在模拟环境默认关闭。
+
+
+## 方案 B 独立版和联合版
+
+独立版新增 `--journal` 以保留补证前后的脱敏报告。对同方向且四组成员都一致的信号，报告会给出同一审核分组，原始假设仍可查阅。联合版增加按平台授权的举报元数据适配和自动路由。启动与下载见 [三种发行方式](https://github.com/y6661/complaint-agent/blob/research/plan-ab-distribution/distribution/README.md)。

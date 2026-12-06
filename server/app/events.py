@@ -20,7 +20,7 @@ from . import db
 MODES = ("active", "passive")
 STATUSES = ("open", "linked", "merged", "closed")
 SOURCES = {"report": "用户举报", "appeal": "处罚申诉", "manual": "人工提交", "burst": "发帖量异常", "cluster": "跨账号近似重复",
-           "asset_patrol": "风险资产巡检", "evidence": "举报补充证据", "execution": "执行结果异常"}
+           "asset_patrol": "风险资产巡检", "evidence": "举报补充证据", "execution": "执行结果异常", "plan_b_alert": "方案 B 异常预警"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS risk_events (

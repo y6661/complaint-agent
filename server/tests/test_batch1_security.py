@@ -233,7 +233,8 @@ class BatchSecurity(unittest.TestCase):
         permit("admin governance_lead rule_manager model_manager auditor ops", "governance/objects governance/objects/{oid}")
         permit("admin governance_lead auditor", "governance/changes")
         permit("admin", "grants")
-        permit("admin governance_lead reviewer rule_manager auditor", "events events/{eid}")
+        permit("admin governance_lead reviewer rule_manager auditor",
+               "events events/{eid} plan-ab/reviews plan-ab/reviews/{no}")
         permit("admin governance_lead rule_manager model_manager auditor", "capabilities")
         permit("admin rule_manager", "rules/palette")
         permit("admin model_manager auditor", "training/jobs training/jobs/{jid}")
@@ -277,7 +278,10 @@ class BatchSecurity(unittest.TestCase):
             sample_labels.add(valid[0], "violation", name)
         did = datasets.create("matrix", "synthetic", "test")["id"]
         rid = valid[1]
-        from app import events, lifecycle
+        from app import events, lifecycle, platforms
+        platforms.create("matrix-ab", "Matrix AB", "test")
+        plan_b_event = events.add("active", "plan_b_alert", "other", "matrix-ab-event",
+                                  {"plan": "human"}, "test", platform="matrix-ab")
         oid = lifecycle.create("rule_tree", "matrix-test", {"when": {"all": []}, "actions": []}, "test")["id"]             if "rule_tree" in lifecycle.VALIDATORS else lifecycle.create("experiment", "matrix-test", {}, "test")["id"]
         eid = events.add("passive", "manual", "user", "matrix-user", {"description": "测试"}, "test")["id"]
         knowledge_name = next(config.KNOWLEDGE_DIR.glob("*.md")).name
@@ -290,8 +294,11 @@ class BatchSecurity(unittest.TestCase):
         for pattern, allowed in matrix.items():
             url = pattern.format(jid=jid, cid=cid, sid=1 if "/sample/" in pattern else sid, tid=tid, aid=1,
                                  name="audit-matrix" if "/eval/" in pattern else knowledge_name,
-                                 rule_id="R3-SPAM", kb="policy", rid=rid, did=did, oid=oid, eid=eid)
+                                 rule_id="R3-SPAM", kb="policy", rid=rid, did=did, oid=oid, eid=eid,
+                                 no=plan_b_event["no"])
             params = {"q": "社区"} if pattern in ("/admin/api/search", "/admin/api/vectors-search") else {}
+            if "/plan-ab/reviews" in pattern:
+                params["platform"] = "matrix-ab"
             self.assertEqual(self.client.get(url, params=params).status_code, 401, url)
             for role in all_staff:
                 with self.subTest(path=pattern, role=role):

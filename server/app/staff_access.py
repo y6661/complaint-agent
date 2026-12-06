@@ -152,6 +152,7 @@ PLATFORM_AWARE_ROUTES = {
     "/admin/api/appeals/{cid}/context",
     "/admin/api/sessions", "/admin/api/sessions/{sid}", "/admin/api/sessions/{sid}/reply", "/admin/api/sessions/{sid}/release",
     "/admin/api/tickets", "/admin/api/tickets/{tid}",
+    "/admin/api/plan-ab/reviews", "/admin/api/plan-ab/reviews/{no}",
 }
 
 

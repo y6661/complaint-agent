@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from . import capabilities, events, lifecycle, rbac, rules, staff_access
+from . import capabilities, db, events, lifecycle, plan_ab, platforms, rbac, rules, staff_access
 from .main import actor, perm
 
 router = APIRouter(prefix="/admin/api")
@@ -193,6 +193,32 @@ def event_list(mode: str = "", source: str = "", status: str = "", subject: str 
                staff: dict = Depends(perm("event.read"))):
     events.sync_cases()
     return {"events": events.search(mode, source, status, subject, q, platform=platform), "stats": events.stats(), "sources": events.SOURCES}
+
+
+def _review_platform(platform, staff):
+    if (not platforms.ID_RE.fullmatch(platform) or not staff_access.platform_allowed(staff, platform)
+            or platforms.get(platform) is None):
+        raise HTTPException(404, "业务平台不存在")
+
+
+@router.get("/plan-ab/reviews")
+def plan_ab_reviews(platform: str, limit: int = Query(50, ge=1, le=200),
+                    staff: dict = Depends(perm("event.read"))):
+    _review_platform(platform, staff)
+    return {"events": db.q(
+        """SELECT no,subject_id,status,created_at FROM risk_events
+           WHERE platform_id=? AND source=? ORDER BY id DESC LIMIT ?""",
+        (platform, plan_ab.SOURCE, limit))}
+
+
+@router.get("/plan-ab/reviews/{no}")
+def plan_ab_review(no: str, platform: str, staff: dict = Depends(perm("event.read"))):
+    _review_platform(platform, staff)
+    row = db.one("SELECT * FROM risk_events WHERE platform_id=? AND source=? AND no=?",
+                 (platform, plan_ab.SOURCE, no))
+    if not row:
+        raise HTTPException(404, "异常预警不存在")
+    return {**events._row(row), "logs": events.logs(row["id"])}
 
 
 @router.get("/events/{eid}")

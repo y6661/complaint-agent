@@ -5,7 +5,7 @@ from itertools import islice
 from math import isclose
 from time import monotonic
 
-from .contracts import Snapshot, code, integer, number
+from .contracts import Snapshot, code, digest, integer, number
 from .observations import EvidenceLedger, ObservationEngine, Query, compare
 
 
@@ -120,6 +120,7 @@ class Investigation:
         self.holdout = {}
         self.covered = set()
         self.members = {}
+        self.signal_signatures = {}
         self.after_entities = {row.entity for row in snapshot.cohorts[1]}
         self.alert_verification = "unverified"
         self.original_metric_evidence = None
@@ -129,6 +130,9 @@ class Investigation:
         self.last_investigation_action = None
         self.discovery_rows = sum(map(len, snapshot.cohorts[:2]))
         self.validation_rows = sum(map(len, snapshot.cohorts[2:]))
+        self.metric_rows = self.discovery_rows
+        if snapshot.partitioned_population:
+            self.metric_rows += self.validation_rows
 
     def run(self):
         self._verify_alert()
@@ -177,7 +181,7 @@ class Investigation:
         return self._result(stop)
 
     def _verify_alert(self):
-        if not self.budget.spend("verify_metric", self.discovery_rows):
+        if not self.budget.spend("verify_metric", self.metric_rows):
             return
         alert = self.snapshot.alert
         reference, facts = self.ledger.verify_metric(alert.metric)
@@ -210,7 +214,7 @@ class Investigation:
             metric = "record_rate" if metric == "record_count" else "entity_rate"
         elif self.alert_verification == "mismatch":
             reason = "replace_claimed_values_with_recomputed_metric"
-        if reason and self.budget.spend("reframe", self.discovery_rows, reason=reason):
+        if reason and self.budget.spend("reframe", self.metric_rows, reason=reason):
             reference, _ = self.ledger.verify_metric(metric)
             self.problem.revise(metric, reason, (original, reference))
             if any(item["value"] is None for item in self.ledger.entries[reference]["result"]):
@@ -274,7 +278,8 @@ class Investigation:
             prediction = "increase" if effect > 0 else "decrease"
             self.hypotheses.append(Hypothesis(ident, query, label, prediction, effect,
                                              reference, self.problem.current))
-            self.members[ident] = members[label] if effect > 0 else ()
+            self.members[ident] = members[1].get(label, ()) if effect > 0 else ()
+            self.signal_signatures[ident] = self._membership_signature(members, label)
         return True
 
     def _validation_cost(self, query):
@@ -292,9 +297,11 @@ class Investigation:
             return False
         self.last_investigation_action = "validate"
         if query not in self.holdout:
-            reference, result, _ = self.ledger.observe(query, "holdout")
-            self.holdout[query] = reference, result
-        reference, result = self.holdout[query]
+            reference, result, groups = self.ledger.observe(query, "holdout")
+            signatures = {row["label"]: self._membership_signature(groups, row["label"])
+                          for row in result.get("groups", ())}
+            self.holdout[query] = reference, result, signatures
+        reference, result, signatures = self.holdout[query]
         hypothesis.holdout_ref = reference
         support, effect, bound = compare(result, hypothesis.label)
         hypothesis.holdout_effect, hypothesis.validation_bound = effect, bound
@@ -311,6 +318,7 @@ class Investigation:
             self.failures.add("prediction_contradicted")
         else:
             hypothesis.status = "supported"
+            self.signal_signatures[hypothesis.hypothesis_id] += signatures[hypothesis.label]
             self.covered.update(self.members[hypothesis.hypothesis_id])
         return True
 
@@ -357,6 +365,24 @@ class Investigation:
         if query not in self.scanned:
             self.supplemental_queries.add(query)
 
+    @staticmethod
+    def _membership_signature(groups, label):
+        return tuple(digest(sorted(group.get(label, ()))) for group in groups)
+
+    def _signal_groups(self, hypotheses):
+        equivalent = {}
+        for item in hypotheses:
+            signature = self.signal_signatures[item.hypothesis_id]
+            equivalent.setdefault((item.prediction, signature), []).append(item)
+        result = []
+        for group in equivalent.values():
+            ranked = sorted(group, key=lambda item: (len(item.query.fields), item.query,
+                                                     item.hypothesis_id))
+            result.append({"representative": ranked[0].hypothesis_id,
+                           "hypothesis_ids": [item.hypothesis_id for item in ranked],
+                           "grouping": "same_entities_in_all_four_cohorts"})
+        return result
+
     def _result(self, stop):
         supported = [item for item in self.hypotheses if item.status == "supported"]
         pending = sum(item.status == "planned" for item in self.hypotheses)
@@ -381,6 +407,7 @@ class Investigation:
             "root_cause_status": "UNKNOWN", "problem_revisions": self.problem.revisions,
             "alert_verification": self.alert_verification, "alert_evidence": self.original_metric_evidence,
             "hypotheses": [asdict(item) for item in self.hypotheses],
+            "signal_groups": self._signal_groups(supported),
             "evidence": self.ledger.entries, "missing_data": sorted(self.missing),
             "unexplained": {"uncovered_after_entities": remaining, "total": len(self.after_entities),
                             "interpretation": "coverage_only"},
