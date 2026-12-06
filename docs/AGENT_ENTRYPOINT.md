@@ -23,6 +23,13 @@
 - 数据库只做加表/加列；**不可逆迁移、凭据变更必须先问 Aris**。
 - 重处罚（mute_30d、ban）永远人工；新规则默认影子。
 - 不得宣称任何模型达到生产标准，除非 05 文档里的验收标准在真实数据上全部满足且 Aris 认可。
+- **V2.1 租户隔离（Aris 2026-12-06 决策 1）**：
+  - 任何新的读、写、检索、缓存、定时任务、导出、权限代码都必须带平台条件；
+  - RAG、研判 Agent 工具、知识库检索不得跨租户返回业务数据；
+  - 公共政策知识（`platform_id=''`）和租户私有数据必须分开；
+  - 新的后台接口在完成平台过滤之前，不要加入 `staff_access.PLATFORM_AWARE_ROUTES`，这样被限定平台的员工访问时会自动得到 403。
+  - 见 [V21_PLATFORM.md](V21_PLATFORM.md) 第 2 节。
+- **GitHub 正式 Release 前必须单独征求 Aris 确认**（决策 3）。
 
 ## 1. 项目是什么
 
@@ -31,7 +38,8 @@
 ## 2. 当前代码版本与接手检查
 
 - 版本：`main` 上是 **V1.1** + 交接文档（合并 `541e527`），仓库 https://github.com/y6661/complaint-agent
-- V2.0 开发进行中（Aris 授权，2026-12-05；产品设计 16 项决策全部选 C，Aris 授权按批次在测试通过后合并到 `main`）：
+- **V2.1.0**（2026-12-06）：通用平台接入、租户隔离、免 Key 演示、首次配置向导、Docker、Windows 安装包。见 [V21_PLATFORM.md](V21_PLATFORM.md)，其中列出了哪些已实现、哪些已测试、哪些还需要真实环境验证。
+- V2.0 开发（Aris 授权，2026-12-05；产品设计 16 项决策全部选 C，Aris 授权按批次在测试通过后合并到 `main`）：
   - **Batch 1 安全加固**（已合并，PR #1，Codex 开发）：会话登录、对象级授权、GET 权限矩阵、闸门与急停、执行补偿事务、模型生效资格。见 [BATCH1_SECURITY.md](BATCH1_SECURITY.md)。
   - **Batch 2 真实数据准备链路**（已合并）：只读接入、标准化、脱敏、样本标注、数据集、评测、质量报告。见 [BATCH2_DATA.md](BATCH2_DATA.md)。
   - **Batch 3 治理底座**（已合并）：统一版本生命周期与发布审批、8 类角色、临时授权与二次验证、变更审计、接口注册中心、风险事件中心。见 [BATCH3_GOVERNANCE.md](BATCH3_GOVERNANCE.md)。
@@ -53,7 +61,7 @@ git diff HEAD origin/main --stat
 
 然后按 [04_SETUP_AND_OPERATIONS.md](04_SETUP_AND_OPERATIONS.md) 装环境、跑测试（`test.bat`），确认全部通过。`main` 上是四套（装了 ML 依赖 test_v1 是 129 项，没装是 123 项；另三套 60 / 55 / 全过）；V2 起另有 test_batch1_security（22 个用例）、test_batch2_data（9 个用例）、test_batch3_governance（16 个用例）、test_batch4_strategy（19 个用例）、test_batch5_models（15 个用例）、test_batch6_execution（12 个用例）。测试不过就先查原因，不要在失败的基线上开发。
 
-Batch 1 起 `APP_ENV` 默认是 `production`：生产要求配齐 `WX_APPID/WX_SECRET` 和至少 16 位的 `ADMIN_TOKEN`。本机开发、测试、演示要显式设 `APP_ENV=development`（测试文件自己会设）。
+Batch 1 起 `APP_ENV` 默认是 `production`：生产要求至少 16 位的 `ADMIN_TOKEN`。V2.1 起微信不再是必需项，`WX_APPID/WX_SECRET` 要么都填、要么都不填；两项都没有口令时，服务会进入首次配置模式。本机开发、测试、演示要显式设 `APP_ENV=development`（测试文件自己会设）。
 
 ## 3. 阅读顺序
 

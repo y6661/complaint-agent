@@ -213,3 +213,60 @@
 - `GET /admin/api/review/queue` 返回的 `policy` 不再有 `sla_hours`，改为 `sla`。审核策略里写 `sla_hours` 或关闭强制双审会返回 400。
 - `POST /admin/api/cases/{cid}/appeal`：重处罚申诉要两人独立给出一致意见，第一人返回 `{"ok": true, "pending": {...}}`；原定案人返回 403。
 - 转生产（`/admin/api/governance/objects/{id}/transition`，to=production）：八项发布校验任何一项不通过返回 400，并给出未通过的项。
+
+## V2.1：业务平台接入（`/v1`）与平台管理
+
+说明见 [V21_PLATFORM.md](V21_PLATFORM.md)、[INTEGRATION.md](INTEGRATION.md)。
+
+### 业务平台调用的接口（`/v1`）
+
+鉴权头三个都必填：
+
+- `X-CA-Platform`：平台 ID；
+- `X-CA-Timestamp`：Unix 秒，和服务器相差不能超过 300 秒；
+- `X-CA-Signature`：`hex(HMAC-SHA256(events_secret, "<时间戳>.<方法> <路径>\n<原始请求体>"))`。路径含查询串；GET 的请求体是空字符串。
+
+限制：请求体不超过 256 KB；每个平台每分钟最多 600 次。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/v1/events` | 推送一个事件 `{"event_id", "type", "data"}`。type 可以是 `user.upsert`、`content.upsert`、`message.upsert`、`report.created`、`appeal.created`。同一个 event_id 重复推送：内容相同返回第一次的结果，内容不同返回 409。签名错误、时间戳过期、平台不存在或已停用都返回 401（不区分原因）；超过大小返回 413 |
+| GET | `/v1/cases/{no}` | 查询本平台的案件状态和处理建议。别的平台的案件返回 404 |
+| GET | `/v1/outbox` | 拉取待接收的回推消息（不填回调地址的平台用） |
+| POST | `/v1/outbox/ack` | `{"ids": [...]}` 确认已收到 |
+
+回调：配置了 `callback_url` 的平台会收到 POST 请求。签名头和上面一样，签名内容是 `"<时间戳>.<原始请求体>"`。消息类型有 `case.recommendation`、`case.status`、`user.notify`，每条都带 `external_write=false`。
+
+### 终端用户
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/login` | 新增 `{"platform_token": "pt1...."}`，用平台签发的令牌登录（最长 24 小时）。微信登录（`code`）不变；开发环境的设备登录不变 |
+
+### 后台
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/admin/api/platforms` | platform.read | 平台列表（含每个平台的案件数、用户数）、可用的登录方式、回推统计 |
+| POST | `/admin/api/platforms` | platform.manage | 新建 `{id, name, callback_url?, adapter?}`，响应里的两把密钥只出现这一次 |
+| POST | `/admin/api/platforms/{pid}` | platform.manage | 修改 name、status、callback_url、adapter、config。默认平台不能停用 |
+| POST | `/admin/api/platforms/{pid}/rotate` | platform.manage | 轮换密钥，旧密钥立即失效 |
+| POST | `/admin/api/platforms/{pid}/sync` | platform.manage | 只读拉取平台立即拉一次 |
+| GET | `/admin/api/platforms/outbox` | platform.read | 回推记录，可按 `platform`、`status` 筛选 |
+| POST | `/admin/api/platforms/outbox/{oid}/retry` | platform.manage | 重新投递已放弃的消息 |
+
+platform.read 授予 admin、ops、governance_lead、auditor；platform.manage 只授予 admin。
+
+被数据范围限定了平台的员工，只能访问已经做了平台过滤的接口，其他接口一律返回 403。
+
+带 `platform` 参数的接口：风险资产列表和导出、向量条目列表、标注导出、风险事件、审核队列（这些接口都在白名单里）。
+
+### 首次配置与演示
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/setup` | 首次配置页面。只在没有任何后台口令时开放，只允许本机访问 |
+| GET | `/setup/api/status` | 配置状态 |
+| POST | `/setup/api/complete` | 提交配置 `{code, admin_password, app_env, ...}`。连续 5 次错误后配置码作废并重新生成 |
+| GET | `/demo` `/demo-login/{admin\|reviewer}` | 只在演示模式（DEMO_MODE=1）下存在 |
+| GET | `/health` | 新增 `version`、`demo`、`setup_required` |

@@ -40,6 +40,16 @@
 | 测试 | 四套测试 260 项全过（交接前在本机和全新克隆里各跑一次，见 04 文档） |
 | V2.0 进行中（未合并） | Batch 1 安全加固：`codex/v2-batch1`，PR #1；Batch 2 真实数据准备：`feat/v2-batch2`（基于 Batch 1）。见 [BATCH1_SECURITY.md](BATCH1_SECURITY.md)、[BATCH2_DATA.md](BATCH2_DATA.md) |
 
+**V2.1.0（2026-12-06，分支 `feat/v21-platform` 合并到 `main`）**：
+
+- 定位改为通用型 AI 内容安全与平台治理引擎；
+- 平台令牌登录，单库 + platform_id 租户隔离；
+- 标准事件接口 `/v1`，只读拉取适配器和 SDK，回推 Outbox；
+- 免 Key 演示模式，首次配置向导；
+- Docker Compose，Windows 安装包，升级前自动备份。
+
+完整状态（已实现 / 已测试 / 需真实环境验证）见 [V21_PLATFORM.md](V21_PLATFORM.md)，安装、升级、卸载见 [INSTALL.md](INSTALL.md)。
+
 ## 5. 整体完成情况
 
 一句话：**规则层、复核、执行、后台、权限、审计、评测工具都已实现并接入主流程；模型、检索、融合信号的代码都已实现，但默认只影子运行；所有模型都没有真实数据，没有一个达到上线标准。**

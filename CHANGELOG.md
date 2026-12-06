@@ -1,5 +1,50 @@
 # 更新日志
 
+## V2.1.0 通用平台接入与部署交付（2026-12-06，分支 `feat/v21-platform`）
+
+定位：**Complaint Agent，通用型 AI 内容安全与平台治理引擎**。说明见 `docs/V21_PLATFORM.md`。
+
+安全开关不变：`human_confirm_all`、`auto_punish_authorized=false`、`auto_enabled_scenes={}`、`shadow_signals=true`。生产工作流仍然只做影子运行。没有调用付费模型，没有配置真实生产密钥。
+
+- **P1 通用身份**：
+  - 业务平台用派生密钥签发 `pt1` 用户令牌；
+  - production 不再强制要求微信；
+  - 平台密钥只显示一次，可以停用、轮换。
+- **P2 租户隔离**（Aris 决策 1）：
+  - 单库 + platform_id 逻辑隔离；
+  - 覆盖读、写、检索 / RAG、研判 Agent 工具、知识库纠错、风险资产、缓存、巡检、导出和员工数据范围；
+  - 公共政策知识与租户私有数据分开；
+  - 被限定平台的员工访问未适配的接口一律 403（默认拒绝）。
+- **P3 标准事件接口** `/v1/events`：
+  - HMAC 签名，时间戳相差不超过 300 秒；
+  - 按 event_id 幂等；
+  - 限流、大小限制；
+  - 举报会建案并走现有流程。
+  - 另有 `/v1/cases/{no}` 查询案件。
+- **P4 适配器**：只读拉取（只发 GET、只访问 /events、不跟随重定向）；`examples/` 里有通用平台的 Python SDK 和微信小程序接入说明。
+- **P5 回推 Outbox**：
+  - 结论和建议签名后回调，或者由平台主动拉取；
+  - 失败退避重试，放弃后可人工重投；
+  - 每条都带 `external_write=false`。
+  - 后台新增「业务平台」页。
+- **P6 演示与向导**：
+  - `DEMO_MODE=1` 免 Key 演示，数据目录独立，不调用任何模型；
+  - `/setup` 首次配置向导（只允许本机访问，一次性配置码），另有命令行版 `app.setup_cli`。
+- **P7 Docker**：
+  - Dockerfile 以非 root 用户运行，带健康检查；
+  - compose 只绑定本机端口，只读根文件系统，去掉全部 capabilities，另有演示 profile；
+  - 用 `requirements-core-lock.txt` 锁定版本。
+  - **本机没有 Docker，只做了静态检查。**
+- **升级保护**：`app/version.py` 记录 VERSION 2.1.0、SCHEMA 21。升级前用 SQLite 在线备份数据库、密钥和本地配置；拒绝降级打开。
+- **P8 Windows 安装包**（Aris 决策 2）：
+  - 内置官方 Python 3.12.10 embeddable（校验 SHA-256），用 Inno Setup 6.7.4 打包；
+  - 默认按当前用户安装，数据在 `%LOCALAPPDATA%\ComplaintAgent\data`；
+  - 升级时先停服务，卸载默认保留数据；
+  - 没有代码签名。
+  - 端到端验证 `installer/verify_install.py` 44 项全部通过。
+- **P9 文档**：`docs/V21_PLATFORM.md`、`INSTALL.md`、`INTEGRATION.md`、API 的 V2.1 一节、决策 D71–D82、`installer/README.md`。
+- 测试：新增 test_v21_platform（18）、test_v21_demo（4）、test_v21_setup（6）、test_v21_deploy（9），全部加入 `test.bat`。
+
 ## V2.0 七项决策收尾（2026-12-06）
 
 - 经 Aris 同意，安装可选依赖 `cryptography`（`requirements-backup.txt`），用真实 Fernet 加密验证了异地备份写入、完整性校验、从异地副本恢复演练（新增 `dr.offsite_drill` 和对应接口），换密钥和篡改都能检出。
