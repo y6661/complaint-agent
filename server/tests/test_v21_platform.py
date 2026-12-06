@@ -455,5 +455,25 @@ class P4Adapters(Base):
         os.environ.pop("RO_PLATFORM_TOKEN", None)
 
 
+class AdminPage(unittest.TestCase):
+    """后台「业务平台」页：入口受 platform.read 控制，只调用已有的平台接口，管理按钮受 platform.manage 控制。"""
+
+    def test_platform_page_wired_to_existing_routes(self):
+        import re
+        from pathlib import Path
+        html = (Path(__file__).resolve().parent.parent / "admin" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<button data-tab="platforms">业务平台</button>', html)
+        self.assertIn('platforms: "platform.read"', html)
+        self.assertIn("platforms: platformsView", html)
+        body = html.split("async function platformsView()")[1].split("async function opsView()")[0]
+        self.assertIn('ME.perms.includes("platform.manage")', body)
+        routes = [getattr(r, "path", "") for r in main.app.routes]
+        found = re.findall(r'["`](/admin/api/platforms[^"`?]*)', body)
+        self.assertGreaterEqual(len(found), 5)
+        for path in found:
+            concrete = re.sub(r"\$\{[^}]+\}", "x", path)
+            self.assertTrue(any(re.fullmatch(re.sub(r"\{[^}]+\}", "[^/]+", rt), concrete) for rt in routes), path)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
