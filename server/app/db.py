@@ -89,6 +89,52 @@ def _conn() -> sqlite3.Connection:
     return c
 
 
+def _upgrade_guard():
+    """V2.1 P9：数据结构版本检查。升级前自动备份；拒绝用旧程序打开新数据。必须在任何建表 / 加列之前执行。"""
+    import json as _json
+    import shutil
+
+    from .version import SCHEMA as CODE_SCHEMA, VERSION
+    marker = config.DATA_DIR / "version.json"
+    fresh = not config.DB_PATH.exists() or config.DB_PATH.stat().st_size == 0
+    old = _json.loads(marker.read_text(encoding="utf-8")) if marker.exists() else ({} if fresh else {"schema": 0, "version": "<2.1"})
+    data_schema = int(old.get("schema", CODE_SCHEMA if fresh else 0))
+    if data_schema > CODE_SCHEMA:
+        raise RuntimeError(f"数据目录是更新版本（结构 {data_schema}，程序只支持到 {CODE_SCHEMA}）创建的，请安装新版本或从备份恢复，"
+                           "不要用旧版本打开")
+    if not fresh and data_schema < CODE_SCHEMA:
+        bdir = config.DATA_DIR / "backups"
+        bdir.mkdir(parents=True, exist_ok=True)
+        dst = bdir / f"pre-upgrade-schema{data_schema}-to{CODE_SCHEMA}-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
+        src = sqlite3.connect(config.DB_PATH)
+        try:
+            out = sqlite3.connect(dst)
+            with out:
+                src.backup(out)
+            out.close()
+        finally:
+            src.close()
+        for extra in ("secret.key", "config.local.json"):
+            if (config.DATA_DIR / extra).exists():
+                shutil.copy2(config.DATA_DIR / extra, bdir / f"{dst.stem}.{extra}")
+    _pending_marker.update(old=old, write=fresh or data_schema < CODE_SCHEMA or old.get("version") != VERSION)
+
+
+_pending_marker: dict = {}
+
+
+def mark_schema_current():
+    """全部模块导入（建表 / 加列）完成后调用：记录数据目录当前的结构版本。迁移中途失败则不记录，下次启动会重新备份和迁移。"""
+    import json as _json
+
+    from .version import SCHEMA as CODE_SCHEMA, VERSION
+    if _pending_marker.pop("write", False):
+        (config.DATA_DIR / "version.json").write_text(_json.dumps(
+            {"schema": CODE_SCHEMA, "version": VERSION, "previous": _pending_marker.get("old") or None, "updated_at": now()},
+            ensure_ascii=False), encoding="utf-8")
+
+
+_upgrade_guard()
 _db = _conn()
 _db.executescript(SCHEMA)
 _db.commit()

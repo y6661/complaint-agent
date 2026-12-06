@@ -17,6 +17,16 @@ if DEMO_MODE:
     os.environ["STAFF_TOKENS"] = "xiaowang:reviewer:demo-reviewer"
 DATA_DIR = Path(os.getenv("DATA_DIR") or SERVER_DIR / ("data-demo" if DEMO_MODE else "data"))
 KNOWLEDGE_DIR = SERVER_DIR / "knowledge"
+# V2.1 P7/P8：打包部署（Docker 镜像、Windows 安装包）时程序目录是只读的。第一次启动把自带的社区规则
+# 复制到数据目录，之后在后台修改的规则文件都保存在数据目录里（升级程序不会覆盖你改过的规则）。
+PACKAGED = os.getenv("CA_PACKAGED", "").strip() == "1"
+if PACKAGED:
+    _kd = DATA_DIR / "knowledge"
+    if not _kd.exists():
+        import shutil as _shutil
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        _shutil.copytree(KNOWLEDGE_DIR, _kd)
+    KNOWLEDGE_DIR = _kd
 ADMIN_DIR = SERVER_DIR / "admin"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "complaint.db"

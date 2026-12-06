@@ -830,7 +830,9 @@ def _startup():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "chunks": len(INDEX.chunks), "llm": bool(config.LLM_API_KEY)}
+    from .version import VERSION
+    return {"ok": True, "version": VERSION, "chunks": len(INDEX.chunks), "llm": bool(config.LLM_API_KEY), "demo": config.DEMO_MODE,
+            "setup_required": config.needs_setup()}
 
 
 # ---------------- 评估：评测结果 ----------------
@@ -951,3 +953,6 @@ app.include_router(_setup.router)
 def _setup_code():
     if _setup.active():
         _setup.new_code()
+
+# ================= V2.1 P9：所有模块的建表 / 加列都已完成，记录数据结构版本 =================
+db.mark_schema_current()
