@@ -1,3 +1,0 @@
-.head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8rpx; }
-.title { font-weight: 600; flex: 1; margin-right: 16rpx; }
-.res { margin-top: 12rpx; font-size: 26rpx; background: #f5f6f8; padding: 12rpx; border-radius: 8rpx; }

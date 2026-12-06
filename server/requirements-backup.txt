@@ -1,4 +1,0 @@
-# Optional: encrypted offsite backups (dr_offsite). Not needed to run the service.
-# Install:  .venv\Scripts\python -m pip install -r requirements-backup.txt
-# Without it the offsite backup shows "unavailable" and never writes a plain copy.
-cryptography==51.0.1

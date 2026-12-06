@@ -1,5 +1,7 @@
 # 方案 B 开发与验收
 
+当前记录保留最初离线研究分支的验收事实。A+B 联合版已新增按租户显式启用的举报元数据适配、签名事件分流与风险事件中心交接，详见 [联合版下载与启动](https://github.com/y6661/complaint-agent/blob/research/plan-ab-distribution/distribution/README.md)。
+
 本轮开发局限在研究分支的 `research/plan_b`。保留 B0 入口，新引擎和模拟影子适配器使用 Python 标准库。
 
 | 阶段 | 本轮可运行成果 | 仍需验证或实现 |
