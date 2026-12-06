@@ -41,3 +41,15 @@ Python 接口 `investigate(snapshot, hints=[{"fields":["channel"],"values":["web
 限制：这是**数据驱动研究 MVP，不是通用发散智能或完整生产 Agent**。目前只做单/双类别变量分布发现，没有外部动态工具调用、真实 LLM、数值/图/时序探索、因果干预、自动学习、成本估计；同一复核集多次探索会引入选择偏差，不能称作独立的最终效果评测。完整评估需冻结未见终测集、控制多重比较、使用真实业务暴露分母并核验数据采集过程；与现有 Agent、增强 Prompt、动态假设搜索、开放观察四组在相同预算和权限下比较。不得据此开启自动处罚或替代人工判断。
 
 决策记录：先采用标准库离线原型，避免修改既有任何文件和引入费用。只有独立真实数据评估及权限验收通过、获得用户授权，才考虑设计只读适配器并接入影子工作流。现有主线所有配置原样保留。
+
+## B1–B6 研究开发
+
+B0 的旧入口仍可运行。新增入口和当前验收记录见 [开发与验收](DEVELOPMENT.md)。
+
+```sh
+python -m research.plan_b --adaptive-demo
+python -m research.plan_b --evaluate
+python -m unittest research.plan_b.test_engine research.plan_b.test_adaptive -v
+```
+
+使用离线数据时，`--event` 接收合成或已依法授权脱敏的快照，`--scope` 从单独文件读取范围。两个文件的结构见 [开发与验收](DEVELOPMENT.md#输入契约)。这套入口仅用于本地研究。影子适配器仅生成脱敏交接草稿，在模拟环境默认关闭。

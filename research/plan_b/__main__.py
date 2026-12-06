@@ -2,7 +2,15 @@
 import argparse
 import json
 from pathlib import Path
+from .adaptive import Limits, investigate_event
+from .contracts import Scope
 from .engine import investigate
+
+
+def read_json(path):
+    if path.stat().st_size > 16 * 1024 * 1024:
+        raise ValueError("input exceeds 16 MiB")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def main():
@@ -11,21 +19,41 @@ def main():
     mode.add_argument("--demo", action="store_true")
     mode.add_argument("--all-fail", action="store_true")
     mode.add_argument("--snapshot", type=Path)
-    p.add_argument("--max-ops", type=int, default=40)
+    mode.add_argument("--event", type=Path, help="run the adaptive offline investigator")
+    mode.add_argument("--adaptive-demo", action="store_true")
+    mode.add_argument("--evaluate", action="store_true")
+    p.add_argument("--scope", type=Path, help="authorized offline scope for --event")
+    p.add_argument("--max-ops", type=int)
     p.add_argument("--min-rows", type=int, default=20)
     p.add_argument("--min-group", type=int, default=5)
     p.add_argument("--min-effect", type=float, default=0.20)
     args = p.parse_args()
+    if bool(args.scope) != bool(args.event):
+        p.error("--event requires a separate --scope file")
+    if args.evaluate or args.adaptive_demo or args.event:
+        from .evaluate import evaluate, synthetic_case
+        default_ops = 85 if args.evaluate else 40
+        limits = Limits(operations=default_ops if args.max_ops is None else args.max_ops,
+                        min_entities=args.min_rows, min_support=args.min_group,
+                        min_effect=args.min_effect)
+        if args.evaluate:
+            result = evaluate(limits)
+        elif args.adaptive_demo:
+            case = synthetic_case("mixture", 17)
+            result = investigate_event(case.payload, case.scope, limits=limits, hints=("hint",))
+        else:
+            result = investigate_event(read_json(args.event), Scope(**read_json(args.scope)),
+                                       limits=limits)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
     hints = []
     if args.snapshot:
-        if args.snapshot.stat().st_size > 16 * 1024 * 1024:
-            p.error("snapshot exceeds 16 MiB")
-        snapshot = json.loads(args.snapshot.read_text(encoding="utf-8"))
+        snapshot = read_json(args.snapshot)
     else:
         from .test_engine import fixture
         snapshot = fixture(replicate=not args.all_fail)
         hints = [{"fields": ["bait"], "values": ["hot"]}]
-    print(json.dumps(investigate(snapshot, max_ops=args.max_ops,
+    print(json.dumps(investigate(snapshot, max_ops=40 if args.max_ops is None else args.max_ops,
                                  min_rows=args.min_rows, min_group=args.min_group,
                                  min_effect=args.min_effect, hints=hints), ensure_ascii=False, indent=2))
 
