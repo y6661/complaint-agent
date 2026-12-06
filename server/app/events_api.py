@@ -22,6 +22,7 @@ POST /v1/outbox/ack    确认已收到
                   → 建案并进入自动核查；处罚永远需要人工确认（自动处罚开关不受影响）
   appeal.created  {case_no, appellant, reason}
   risk.anomaly    {metric, baseline, current, before, after} → 方案 B 或人工复核
+  risk.report_review {case_no, claim_summary?} → 方案 B 模型调查或人工复核
 
 所有编号都是平台内的编号，我们存储时自动加「平台:」前缀，任何查询都只会落在本平台。
 """
@@ -176,7 +177,7 @@ async def post_event(request: Request):
         ev = json.loads(body or b"{}")
     except ValueError:
         raise HTTPException(400, "请求体不是 JSON")
-    if isinstance(ev, dict) and ev.get("type") == plan_ab.EVENT_TYPE:
+    if isinstance(ev, dict) and ev.get("type") in plan_ab.EVENT_TYPES:
         return await run_in_threadpool(process, pid, ev)
     return process(pid, ev)
 
@@ -188,20 +189,32 @@ def process(pid: str, ev) -> dict:
     eid, typ, data = ev.get("event_id"), ev.get("type"), ev.get("data")
     if not isinstance(eid, str) or not platforms.SUB_RE.match(eid):
         raise HTTPException(400, "event_id 必填：字母、数字和 _ . @ -，最长 128")
-    if typ not in (*TYPES, plan_ab.EVENT_TYPE):
-        raise HTTPException(400, "type 只能是：" + " / ".join((*TYPES, plan_ab.EVENT_TYPE)))
+    if typ not in (*TYPES, *plan_ab.EVENT_TYPES):
+        raise HTTPException(400, "type 只能是：" + " / ".join((*TYPES, *plan_ab.EVENT_TYPES)))
     if not isinstance(data, dict):
         raise HTTPException(400, "data 须为对象")
     digest = hashlib.sha256(json.dumps({"type": typ, "data": data}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    prepared = None
-    if typ == plan_ab.EVENT_TYPE:
+    if typ not in plan_ab.EVENT_TYPES:
+        return _save_event(pid, eid, typ, data, digest)
+    lock = plan_ab.entry_lock(pid, eid)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(503, "Investigation already in progress; retry", headers={"Retry-After": "2"})
+    try:
         old = _cached_result(pid, eid, digest)
         if old is not None:
             return old
         try:
-            prepared = plan_ab.prepare(pid, eid, data)
+            prepared = plan_ab.prepare(pid, eid, data, typ)
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+        return _save_event(pid, eid, typ, data, digest, prepared)
+    finally:
+        lock.release()
+
+
+def _save_event(pid, eid, typ, data, digest, prepared=None):
     with _event_lock, db.transaction():
         old = _cached_result(pid, eid, digest)
         if old is not None:

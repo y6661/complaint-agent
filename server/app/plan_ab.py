@@ -7,14 +7,16 @@ import hmac
 import json
 import logging
 from functools import lru_cache
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 
 from fastapi import HTTPException
 
-from . import config, db, events, platforms
+from . import config, db, events, llm, platforms
 from .investigator import SCENARIOS
 
 EVENT_TYPE = "risk.anomaly"
+REPORT_EVENT = "risk.report_review"
+EVENT_TYPES = (EVENT_TYPE, REPORT_EVENT)
 SOURCE = "plan_b_alert"
 SOURCE_ID = "tenant-report-metadata"
 FIELDS = ("scenario", "target_kind")
@@ -23,10 +25,11 @@ MAX_PERIOD_ROWS = 4000
 CATEGORIES = {"scenario": set(SCENARIOS), "target_kind": {"message", "content", "user"}}
 LOG = logging.getLogger(__name__)
 _SLOTS = BoundedSemaphore(2)
+_ENTRY_LOCKS = tuple(Lock() for _ in range(128))
 
 
 # The default edition remains operable when the research package is absent or disabled.
-def _policy(pid):
+def _configuration():
     path = config.DATA_DIR / "plan-ab.json"
     try:
         with path.open("rb") as handle:
@@ -34,17 +37,54 @@ def _policy(pid):
         if len(raw) > 32_768:
             raise ValueError
         document = json.loads(raw)
-        if (set(document) != {"enabled_platforms"}
-                or not isinstance(document["enabled_platforms"], list)
-                or any(not isinstance(p, str) or not platforms.ID_RE.fullmatch(p)
-                       or p == platforms.DEFAULT for p in document["enabled_platforms"])):
+        if not isinstance(document, dict) or not set(document) <= {"enabled_platforms", "model_platforms"}:
             raise ValueError
-        return pid in document["enabled_platforms"], "platform_not_enabled"
+        enabled = _platform_list(document["enabled_platforms"])
+        models = _platform_list(document.get("model_platforms", []))
+        if not models <= enabled:
+            raise ValueError
+        return enabled, models, "platform_not_enabled"
     except FileNotFoundError:
-        return False, "plan_b_disabled"
+        return set(), set(), "plan_b_disabled"
     except (OSError, ValueError, TypeError, KeyError):
         LOG.warning("Plan AB config invalid; alert will be routed to human review")
-        return False, "invalid_plan_ab_policy"
+        return set(), set(), "invalid_plan_ab_policy"
+
+
+def _platform_list(values):
+    if not isinstance(values, list) or any(not isinstance(item, str) or not platforms.ID_RE.fullmatch(item)
+                                           or item == platforms.DEFAULT for item in values):
+        raise ValueError
+    return set(values)
+
+
+def _policy(pid):
+    enabled, _, reason = _configuration()
+    return pid in enabled, reason
+
+
+def entry_lock(pid, eid):
+    return _ENTRY_LOCKS[hash((pid, eid)) % len(_ENTRY_LOCKS)]
+
+
+def _model_enabled(pid):
+    _, models, _ = _configuration()
+    return pid in models
+
+
+def _model_planner(pid, eid):
+    from research.plan_b.reasoning import SYSTEM
+
+    def plan(context):
+        if not _model_enabled(pid) or not config.LLM_API_KEY or llm._envint("LLM_DAILY_TOKENS_INVESTIGATE", 0) <= 0:
+            raise PermissionError("Plan B model budget or authorization is missing")
+        reset = llm.PURPOSE.set(("investigate", "plan-b:" + sha256(f"{pid}:{eid}".encode()).hexdigest()))
+        try:
+            return llm.get_llm().plan_b_turn(SYSTEM, context)
+        finally:
+            llm.PURPOSE.reset(reset)
+
+    return plan
 
 
 def _period(value):
@@ -133,37 +173,116 @@ def _manual(reason):
             "human_review_required": True}
 
 
-def prepare(pid, eid, data):
+def _report_data(data):
+    if (not isinstance(data, dict) or set(data) - {"case_no", "claim_summary"}
+            or not isinstance(data.get("case_no"), str)
+            or not platforms.SUB_RE.fullmatch(data["case_no"]) or len(data["case_no"]) > 40):
+        raise ValueError("risk.report_review requires case_no and may include a de-identified claim_summary")
+    claim = data.get("claim_summary")
+    if claim is not None and (not isinstance(claim, str) or len(claim) > 600):
+        raise ValueError("claim_summary must be de-identified text of at most 600 characters")
+
+
+def _case_snapshot(pid, eid, data):
+    from research.plan_b.contracts import COHORTS, Scope
+
+    case = db.one("""SELECT target_kind,target_id,accused,scenario,created_at FROM cases
+                     WHERE platform_id=? AND kind='report' AND no=?""", (pid, data["case_no"]))
+    if not case:
+        raise LookupError("Report case unavailable for this platform")
+    kind = case["target_kind"] if case["target_kind"] in CATEGORIES["target_kind"] else None
+    scenario = case["scenario"] if case["scenario"] in CATEGORIES["scenario"] else None
+    facts = {"target_resolved_when_ingested": bool(case["accused"]), "target_kind": kind,
+             **_report_fact_readers(pid, case, kind)}
+    event_id = sha256(eid.encode()).hexdigest()[:40]
+    payload = {
+        "event": {"event_id": event_id, "platform_id": pid, "metric": "record_count", "unit": "reports",
+                  "claim": data.get("claim_summary") or (f"Reporter category hint: {scenario}" if scenario else None),
+                  "windows": dict(zip(COHORTS, ((0, 1), (1, 2), (0, 1), (1, 2))))},
+        "source_id": "tenant-report-case", "source_version": "v1", "catalog": [],
+        "cohorts": {cohort: [] for cohort in COHORTS},
+    }
+    return payload, Scope(pid, "tenant-report-case", frozenset(), event_id), facts
+
+
+def _report_fact_readers(pid, case, kind):
+    source_sql = {
+        "content": "SELECT 1 FROM c_posts WHERE platform_id=? AND id=?",
+        "message": "SELECT 1 FROM c_messages WHERE platform_id=? AND id=?",
+        "user": "SELECT 1 FROM c_users WHERE platform_id=? AND username=?",
+    }
+    target = case.get("target_id")
+
+    def target_present():
+        return bool(db.one(source_sql[kind], (pid, target))) if kind and target else None
+
+    @lru_cache(maxsize=1)
+    def report_counts():
+        if not (kind and target and case["created_at"]):
+            return None, None
+        row = db.one(
+            """SELECT COUNT(*) reports, COUNT(DISTINCT reporter) reporters FROM
+               (SELECT reporter FROM cases WHERE platform_id=? AND kind='report' AND target_kind=?
+                AND target_id=? AND created_at BETWEEN datetime(?, '-30 days') AND ? LIMIT ?)""",
+            (pid, kind, target, case["created_at"], case["created_at"], MAX_PERIOD_ROWS + 1))
+        return ((row["reports"], row["reporters"]) if row["reports"] <= MAX_PERIOD_ROWS else (None, None))
+
+    return {"target_present_at_review": target_present,
+            "same_target_reports_prior_30_days": lambda: report_counts()[0],
+            "distinct_reporters_prior_30_days": lambda: report_counts()[1]}
+
+
+def _run_model(payload, scope, planner, facts=None):
+    from research.plan_b.adaptive import Limits
+    from research.plan_b.reasoning import investigate_with_model
+    return investigate_with_model(payload, scope, planner, case_facts=facts,
+                                  limits=Limits(operations=28, seconds=24, replay_rounds=5))
+
+
+def prepare(pid, eid, data, typ=EVENT_TYPE):
     """Compute a bounded read-only result outside the event write transaction."""
-    windows = _alert(data)
+    is_report = typ == REPORT_EVENT
+    if is_report:
+        _report_data(data)
+    else:
+        windows = _alert(data)
     enabled, reason = _policy(pid)
     if not enabled:
         return _manual(reason)
+    use_model = _model_enabled(pid)
+    if is_report and not use_model:
+        return _manual("model_not_enabled")
     if not _SLOTS.acquire(blocking=False):
         raise HTTPException(503, "Investigator busy; retry the same event", headers={"Retry-After": "2"})
     try:
         from research.plan_b.adaptive import Limits, investigate_event
 
-        # One locked read snapshot for both periods. Budget failure is referred to a reviewer.
-        with db._lock:
-            groups = (_platform_rows(pid, data["before"]), _platform_rows(pid, data["after"]))
-        if any(len(rows) > MAX_PERIOD_ROWS for rows in groups):
-            return _manual("source_window_exceeds_row_limit")
-        if any(not rows for rows in groups):
-            return _manual("missing_observations")
-        if data["metric"] == "unique_entity_count" and any(
-                not row["reporter"] for rows in groups for row in rows):
-            return _manual("missing_reporter_identifiers")
-        payload, scope = _scope_snapshot(pid, eid, data, windows, groups)
-        result = investigate_event(payload, scope, limits=Limits(operations=36, seconds=2))
+        if is_report:
+            payload, scope, facts = _case_snapshot(pid, eid, data)
+            result = _run_model(payload, scope, _model_planner(pid, eid), facts)
+        else:
+            with db._lock:
+                groups = (_platform_rows(pid, data["before"]), _platform_rows(pid, data["after"]))
+            if any(len(rows) > MAX_PERIOD_ROWS for rows in groups):
+                return _manual("source_window_exceeds_row_limit")
+            if any(not rows for rows in groups):
+                return _manual("missing_observations")
+            if data["metric"] == "unique_entity_count" and any(
+                    not row["reporter"] for rows in groups for row in rows):
+                return _manual("missing_reporter_identifiers")
+            payload, scope = _scope_snapshot(pid, eid, data, windows, groups)
+            result = (_run_model(payload, scope, _model_planner(pid, eid)) if use_model else
+                      investigate_event(payload, scope, limits=Limits(operations=36, seconds=2)))
+    except LookupError:
+        raise
     except Exception:
-        # Log type only. Case records and exceptions may contain untrusted or sensitive values.
         LOG.warning("Plan B investigation failed safely")
         return _manual("investigation_unavailable")
     finally:
         _SLOTS.release()
     summary = _manual(result["stop_reason"])
-    summary.update(plan="B", investigation_status=result["status"],
+    summary.update(plan="human" if result["stop_reason"] == "planner_unavailable" else "B",
+                   engine=result.get("engine", "statistical_fallback"), investigation_status=result["status"],
                    alert_verification=result["alert_verification"])
     return {"summary": summary, "review": summarize(result)}
 
@@ -184,12 +303,21 @@ def summarize(report):
                                             "discovery_ref", "holdout_ref")}
         signal["equivalent_hypotheses"] = len(representatives[item["hypothesis_id"]])
         signals.append(signal)
-    return {
+    model_hypotheses = report.get("model_hypotheses", [])
+    for item in model_hypotheses:
+        evidence_refs.update(item["evidence"])
+        evidence_refs.update(item["cites"])
+    result = {
         "signals": signals, "supported_count": len(supported), "distinct_groups": len(representatives),
         "evidence": {ref: value for ref, value in report["evidence"].items() if ref in evidence_refs},
         "problem_revisions": report["problem_revisions"], "missing_data": report["missing_data"],
         "failure_reasons": report["coverage_limitations"]["failures"], "usage": report["usage"],
     }
+    if report.get("engine") == "model_investigation":
+        result.update(model_hypotheses=model_hypotheses,
+                      requests_for_evidence=report["requests_for_evidence"],
+                      rejected_model_actions=report["model_action_rejections"])
+    return result
 
 
 def record(pid, eid, data, prepared):
@@ -198,7 +326,10 @@ def record(pid, eid, data, prepared):
         enabled, reason = _policy(pid)
         if not enabled:
             prepared = summary = _manual(reason)
-    review = {**summary, "alert": data, **prepared.get("review", {})}
+        elif summary.get("engine") == "model_investigation" and not _model_enabled(pid):
+            prepared = summary = _manual("model_not_enabled")
+    safe_input = {key: value for key, value in data.items() if key != "claim_summary"}
+    review = {**summary, "alert": safe_input, **prepared.get("review", {})}
     fingerprint = "plan-ab:" + sha256(f"{pid}:{eid}".encode()).hexdigest()
     event = events.add("active", SOURCE, "other", eid, review, "system:plan-ab",
                        labels=["human_review"], fingerprint=fingerprint, platform=pid)

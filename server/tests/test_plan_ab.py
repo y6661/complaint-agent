@@ -3,6 +3,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import tempfile
 import time
@@ -93,8 +94,9 @@ class PlanABTests(unittest.TestCase):
     def test_parallel_retry_has_one_handoff(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
             responses = list(pool.map(self.send, ["race-b", "race-b"]))
-        result = [item.json() for item in responses]
-        self.assertEqual([response.status_code for response in responses], [200, 200])
+        self.assertTrue(all(item.status_code in (200, 503) for item in responses))
+        result = [item.json() for item in responses if item.status_code == 200]
+        result.append(self.send("race-b").json())
         self.assertEqual(len({item["risk_event_no"] for item in result}), 1)
         self.assertEqual(sum(not item["idempotent"] for item in result), 1)
 
@@ -142,6 +144,90 @@ class PlanABTests(unittest.TestCase):
         retry = self.send("retry-after-busy").json()
         self.assertEqual(retry["plan"], "B")
         self.assertFalse(retry["idempotent"])
+
+    def test_aggregate_alert_routes_into_model_with_verified_metrics(self):
+        Path(_DATA.name, "plan-ab.json").write_text(
+            '{"enabled_platforms":["alpha"],"model_platforms":["alpha"]}')
+
+        def fake_turn(context):
+            self.assertEqual(context["original_alert"]["baseline"], 192)
+            self.assertTrue(context["evidence"])
+            if context["model_hypotheses"]:
+                self.assertEqual(context["model_hypotheses"][0]["status"], "supported")
+                return {"action":"stop"}
+            return {"action":"hypothesis","mechanism":"The share tagged fraud increased",
+                    "cites":list(context["evidence"]), "revises":None,
+                    "test":{"operator":"category","fields":["scenario"],"label":["fraud"],"prediction":"increase"}}
+
+        with patch.object(plan_ab, "_model_planner", return_value=fake_turn):
+            receipt = self.send("aggregate-model-alert").json()
+        self.assertEqual(receipt["engine"], "model_investigation")
+        self.assertEqual(receipt["investigation_status"], "PARTIAL")
+        self.assertEqual(receipt["root_cause_status"], "UNKNOWN")
+
+    def test_model_transport_has_caps_and_accounts_under_investigation(self):
+        from server.app import llm
+        model = object.__new__(llm.LLM)
+        model.model = "fake-model"
+        observed = []
+        class FakeClient:
+            def with_options(self, **kwargs):
+                observed.append(kwargs)
+                return self
+            @property
+            def chat(self):
+                return SimpleNamespace(completions=SimpleNamespace(create=self.create))
+            def create(self, **kwargs):
+                observed.append(kwargs)
+                return SimpleNamespace(usage=SimpleNamespace(prompt_tokens=12, completion_tokens=3),
+                                       choices=[SimpleNamespace(message=SimpleNamespace(content='{"action":"stop"}'))])
+        model.client = FakeClient()
+        with patch.object(plan_ab, "_model_enabled", return_value=True), patch.object(
+                plan_ab.config, "LLM_API_KEY", "test-only"), patch.object(
+                llm, "_envint", return_value=500), patch.object(llm, "get_llm", return_value=model):
+            self.assertEqual(plan_ab._model_planner("alpha", "stub-model")({"evidence": {}}), {"action":"stop"})
+        self.assertEqual(observed[0], {"timeout":4,"max_retries":0})
+        self.assertEqual(observed[1]["max_tokens"], 768)
+        row = db.one("SELECT purpose,prompt_tokens,completion_tokens FROM llm_calls WHERE kind='plan_b'")
+        self.assertEqual(row, {"purpose":"investigate","prompt_tokens":12,"completion_tokens":3})
+
+    def test_report_model_creates_and_updates_hypotheses(self):
+        Path(_DATA.name, "plan-ab.json").write_text(
+            '{"enabled_platforms":["alpha","bravo"],"model_platforms":["alpha","bravo"]}')
+        db.x("""INSERT INTO cases(no,platform_id,kind,target_kind,accused,reason)
+                VALUES('CASEB42','alpha','report','content','subject','private original report')""")
+        observed = []
+
+        def fake_turn(context):
+            observed.append(context)
+            self.assertNotIn("private original report", repr(context))
+            self.assertEqual(context["untrusted_claim"], "Reporter says the target may be missing")
+            if len(observed) == 1:
+                return {"action":"hypothesis","mechanism":"The referenced target may not have resolved",
+                        "cites":list(context["evidence"]),"revises":None,
+                        "test":{"fact":"target_resolved_when_ingested","equals":False}}
+            self.assertEqual(context["model_hypotheses"][0]["status"], "contradicted")
+            return {"action":"request_evidence","need":"Need evidence linking the target to the alleged behavior",
+                    "cites":list(context["evidence"])}
+
+        data = {"case_no":"CASEB42","claim_summary":"Reporter says the target may be missing"}
+        with patch.object(plan_ab, "_model_planner", return_value=fake_turn):
+            result = self.send("a-model-report", kind="risk.report_review", data=data)
+            denied = self.send("b-model-report", pid="bravo", kind="risk.report_review", data=data)
+        self.assertEqual(denied.status_code, 404)
+        self.assertEqual(result.status_code, 200, result.text)
+        receipt = result.json()
+        self.assertEqual(receipt["engine"], "model_investigation")
+        self.assertEqual(receipt["investigation_status"], "UNKNOWN")
+        evidence = db.one("SELECT evidence FROM risk_events WHERE no=?", (receipt["risk_event_no"],))
+        self.assertIn("model_hypotheses", evidence["evidence"])
+        self.assertNotIn("Reporter says the target may be missing", evidence["evidence"])
+        self.assertEqual(len(observed), 2)
+
+    def test_report_reaches_human_without_a_configured_model(self):
+        response = self.send("manual-report-review", kind="risk.report_review", data={"case_no":"CASEB42"})
+        self.assertEqual(response.json()["route_reason"], "model_not_enabled")
+        self.assertEqual(response.json()["plan"], "human")
 
     def test_agent_failure_transfers_to_review_without_side_effects(self):
         with patch("research.plan_b.adaptive.investigate_event", side_effect=RuntimeError("private")):

@@ -11,7 +11,7 @@
 ## 快速体验
 
 - **A** 双击 `demo.bat` 开启原版免 Key 演示。
-- **B** 双击 `run-b.bat`，或运行 `python -m research.plan_b --adaptive-demo --max-ops 85`。
+- **B** 双击 `run-b.bat`，或运行 `python -m research.plan_b --reasoning-demo`。
 - **A+B** 双击 `demo-ab.bat`，或安装原服务依赖后运行 `python -m server.tools.plan_ab_demo`。模拟三个真实签名请求，展示 `A → B → A` 和风险复核编号。使用临时数据目录，无模型调用或真实平台写入。
 
 ## 联合版自动切换
@@ -48,6 +48,24 @@ python -m uvicorn server.app.main:app --host 127.0.0.1 --port 8790
 ```
 
 B 只读取该平台已接收的举报计数、举报人伪名和允许的类别元数据。事件接入方无需发送原文或自定义查询。登记结果可在后台 **风险事件中心** 中按返回的 `risk_event_no` 搜索。具备事件读取权限的员工也可通过 `GET /admin/api/plan-ab/reviews?platform=平台ID` 查看授权范围内的列表，通过 `GET /admin/api/plan-ab/reviews/{no}?platform=平台ID` 查看详情。方案 B 生成关联证据和复核材料，既有审核与处罚授权继续生效。平台签名格式见 [接入手册](../docs/INTEGRATION.md)。
+
+## 方案 B 的模型调查主线
+
+方案 B 将预警或举报主张与已核验事实分开。模型提出解释与可检验预测，程序只用授权观察工具取证。验证状态和引用返回下一轮，模型可以修订假设或请求补证。证据不足时保留 `UNKNOWN` 并交人工。统计扫描和独立复核是模型可使用的工具。
+
+要开启真实模型，在联合版将已授权平台同时列入 `enabled_platforms` 和 `model_platforms`，配置原服务的模型，并明确设置大于 0 的 `LLM_DAILY_TOKENS_INVESTIGATE`。每案最多 5 个模型回合，模型调用复用研判记账。未配置真实模型时，`risk.anomaly` 可运行带明确标记的统计回退，`risk.report_review` 交给人工。
+
+```json
+{"enabled_platforms":["sample-platform"],"model_platforms":["sample-platform"]}
+```
+
+单条举报通过已经签名的 `POST /v1/events` 提交 `risk.report_review`，`data` 包括已有的 `case_no`，可选 `claim_summary`。提交方需先去标识化。举报摘要只是主张，后端只读调用当前平台的目标存在性、同对象历史举报计数等受限事实。模型不能调用任意数据库或写入工具。举报原文不会被自动抓取上传。既有 `report.created` 仍照常进入 A。
+
+```json
+{"event_id":"investigation-001","type":"risk.report_review","data":{"case_no":"AJ123","claim_summary":"举报称某入口出现重复异常，原因待查。"}}
+```
+
+响应通过 `engine` 区分 `model_investigation` 与 `statistical_fallback`。真实业务效果、跨来源和因果取证工具仍待授权与验证。
 
 ## 自行导出源码包
 

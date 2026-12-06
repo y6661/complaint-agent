@@ -161,6 +161,29 @@ class LLM:
         return out
 
 
+    def plan_b_turn(self, system: str, context: dict) -> dict:
+        """One bounded investigation call; retain token accounting and no automatic retry."""
+        check_budget(PURPOSE.get()[0])
+        user = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+        if len(user.encode("utf-8")) > 24_000:
+            raise ValueError("Plan B model context exceeds its byte budget")
+        kw = self._kwargs([{"role": "system", "content": system}, {"role": "user", "content": user}],
+                          json_mode=True, temperature=0)
+        start = time.monotonic()
+        try:
+            response = self.client.with_options(timeout=4, max_retries=0).chat.completions.create(
+                **kw, max_tokens=768)
+        except Exception as exc:
+            _log("plan_b", self.model, {}, int((time.monotonic() - start) * 1000), False,
+                 err=type(exc).__name__)
+            raise
+        usage = response.usage
+        _log("plan_b", self.model, {"prompt": getattr(usage, "prompt_tokens", 0) or 0,
+                                    "completion": getattr(usage, "completion_tokens", 0) or 0},
+             int((time.monotonic() - start) * 1000), True)
+        return json.loads(response.choices[0].message.content or "{}")
+
+
 def cost_stats(days: int = 30) -> list[dict]:
     """按用途分开统计：调用数、失败数、缓存命中、token、平均耗时、估算费用。客服与研判不混用。"""
     import datetime as dt
