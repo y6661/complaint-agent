@@ -53,3 +53,8 @@ python -m unittest research.plan_b.test_engine research.plan_b.test_adaptive -v
 ```
 
 使用离线数据时，`--event` 接收合成或已依法授权脱敏的快照，`--scope` 从单独文件读取范围。两个文件的结构见 [开发与验收](DEVELOPMENT.md#输入契约)。这套入口仅用于本地研究。影子适配器仅生成脱敏交接草稿，在模拟环境默认关闭。
+
+
+## 语义调查与问题修订
+
+研究分支提供根据当前证据生成与调度调查任务的独立入口。运行 `python -m research.plan_b --cognitive-demo` 查看离线反馈模拟，运行 `python -m research.plan_b --evaluate-cognition` 查看冻结场景的消融。接口约束及结果见 [开发与验收](DEVELOPMENT.md#认知调查闭环)。
