@@ -1,4 +1,10 @@
-# 论坛投诉客服 Agent（微信小程序）
+# Complaint Agent：通用型 AI 内容安全与平台治理引擎
+
+> V2.1 起，任何业务系统（社区、电商评价、游戏聊天、工单系统等）都可以通过标准事件接口 `/v1/events` 接入，各平台的数据按平台隔离。微信小程序论坛是第一个接入案例，核心服务不再依赖微信。
+> 安装：[Windows 安装包 / Docker / 源码](docs/INSTALL.md) · 接入：[业务平台接入指南](docs/INTEGRATION.md) · 交接：[V2.1 说明（已实现 / 已测试 / 需真实环境验证）](docs/V21_PLATFORM.md)
+> 真实自动处罚始终关闭，所有处罚都需要人工确认；回推给业务平台的只是建议（`external_write=false`）。
+
+以下是第一个接入案例（论坛 + 微信小程序）的说明。
 
 论坛用户在微信小程序里投诉、申诉、举报，AI 客服先接待：按社区规则答复、收集信息建工单、查进度；遇到高风险或解决不了的情况自动转人工，并把整理好的交接摘要交给客服。
 
@@ -10,7 +16,7 @@
 
 ## 交接文档（接手开发请从这里开始）
 
-当前版本 V1.1。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
+当前版本 V2.1.0（见 [CHANGELOG.md](CHANGELOG.md)）。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
 
 | 文档 | 用途 |
 |---|---|
@@ -24,7 +30,7 @@
 
 ## 快速体验（不需要模型 Key）
 
-Windows：下载后双击根目录的 **`demo.bat`**，会自动装依赖、启动演示并打开浏览器。
+Windows：下载后双击根目录的 **`demo.bat`**（V2.1 起是正式的演示模式 `DEMO_MODE=1`：数据放在单独目录，不调用任何模型，打开 http://127.0.0.1:8791/demo ）。Docker：`docker compose --profile demo up -d demo`。下面是旧的写法，仍然可用：，会自动装依赖、启动演示并打开浏览器。
 
 手动运行（注意要先进到 `server` 目录，`tests.demo_server` 是相对这个目录的模块名）：
 
@@ -73,6 +79,10 @@ set PYTHONIOENCODING=utf-8
 .venv\Scripts\python -m tests.test_batch6_execution  # V2 Batch 6 工作流 / 证据 / 处罚执行 12 个用例
 .venv\Scripts\python -m tests.test_batch7_ops        # V2 Batch 7 审核调度 / 实验 / 驾驶舱 / 容灾 14 个用例
 .venv\Scripts\python -m tests.test_batch8_decisions # Aris 2026-12-06 七项决策 21 个用例
+.venv\Scripts\python -m tests.test_v21_platform     # V2.1 平台身份 / 隔离 / 事件 / 适配器 / 回推 18 个用例
+.venv\Scripts\python -m tests.test_v21_demo         # V2.1 演示模式 4 个用例
+.venv\Scripts\python -m tests.test_v21_setup        # V2.1 首次配置向导 6 个用例
+.venv\Scripts\python -m tests.test_v21_deploy       # V2.1 Docker / 升级 / 安装包 9 个用例
 ```
 
 或在仓库根目录运行 `test.bat` 一次跑完。Batch 1 起服务默认 `APP_ENV=production`，本机开发请在 `.env` 里设 `APP_ENV=development`。

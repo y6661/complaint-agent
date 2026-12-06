@@ -1,0 +1,62 @@
+# Complaint Agent (V2.1) one-command deploy.
+#
+#   cp deploy/docker.env.example deploy/docker.env   # then edit: at least ADMIN_TOKEN (16+ chars)
+#   docker compose up -d                             # service:  http://127.0.0.1:8790/admin
+#   docker compose --profile demo up -d demo         # key-free demo: http://127.0.0.1:8791/demo
+#
+# Ports are bound to 127.0.0.1 only. Put an HTTPS reverse proxy in front before exposing anything.
+# Data lives in named volumes (ca-data / ca-demo-data); "docker compose down" keeps them, "down -v" deletes them.
+# Automatic punishment stays off; every penalty needs a human decision. No secrets are baked into the image.
+
+services:
+  app:
+    build:
+      context: .
+      args:
+        WITH_ML: "0"
+        WITH_BACKUP: "0"
+    image: complaint-agent:2.1.0
+    restart: unless-stopped
+    env_file:
+      - path: deploy/docker.env
+        required: false
+    environment:
+      DATA_DIR: /data
+      APP_ENV: ${APP_ENV:-production}
+    ports:
+      - "127.0.0.1:8790:8790"
+    volumes:
+      - ca-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  demo:
+    profiles: ["demo"]
+    image: complaint-agent:2.1.0
+    build:
+      context: .
+    restart: "no"
+    environment:
+      DEMO_MODE: "1"
+      APP_ENV: development
+      DATA_DIR: /data
+    ports:
+      - "127.0.0.1:8791:8790"
+    volumes:
+      - ca-demo-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  ca-data:
+  ca-demo-data:

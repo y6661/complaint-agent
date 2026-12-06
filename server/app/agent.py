@@ -251,15 +251,17 @@ def do_handoff(uid: str, session: dict, cls: dict, priority: str, reason: str) -
 # ---------------- 工具 ----------------
 def run_tool(name: str, args: dict, uid: str, sid: int, ctx: dict) -> str:
     if name == "search_knowledge":
-        hits = INDEX.search(args.get("query", ""), k=4)
+        hits = INDEX.search(args.get("query", ""), k=4, platform=db.uid_platform(uid))
         ctx.setdefault("sources", [])
         out = []
         for score, c in hits:
             ctx["sources"].append(c.title)
             out.append(f"【{c.title}】（来源：{c.source}）\n{c.text}")
         return "\n\n".join(out) or "知识库中没有找到相关内容。"
+    if name in ("bind_forum_account", "verify_forum_account") and uid.startswith("p:"):
+        return "该用户由业务平台签发的令牌登录，账号身份已由平台验证，不需要也不能再绑定其他账号。"
     if name == "create_ticket":
-        if args.get("forum_account"):
+        if args.get("forum_account") and not uid.startswith("p:"):
             db.x("UPDATE users SET forum_uid=? WHERE id=?", (args["forum_account"], uid))
         detail = args.get("detail", "")
         if args.get("forum_account"):
@@ -282,7 +284,7 @@ def run_tool(name: str, args: dict, uid: str, sid: int, ctx: dict) -> str:
             t = db.create_ticket(uid, sid, cat, f"举报：{args.get('target', '')}"[:40], args.get("reason", ""),
                                  args.get("target", ""), "high" if args.get("type") in ("privacy", "fraud") else "normal")
             case = rules.create_case(me, uid, args.get("target", ""), args.get("reason", ""), t["id"],
-                                     args.get("type", ""), args.get("attachments"))
+                                     args.get("type", ""), args.get("attachments"), platform=db.uid_platform(uid))
             db.update_ticket(t["id"], "ai", f"关联案件 {case['no']}", status="processing")
             rules.process_async(case["id"])
             ctx["ticket"] = t["no"]
@@ -412,7 +414,7 @@ def fast_path(uid: str, session: dict, text: str) -> dict | None:
         db.add_message(sid, "user", text, {"cls": {**DEFAULT_CLS, "category": "progress"}, "fastpath": "ticket"})
         db.add_message(sid, "assistant", reply, {"fastpath": "ticket"})
         return {"session": sid, "mode": "ai"}
-    hits = INDEX.search(text, 1)
+    hits = INDEX.search(text, 1, platform=db.uid_platform(uid))
     if hits and hits[0][1].source == "客服纠错" and hits[0][0] >= float(config.env("FAQ_MIN_SCORE", "12")):
         ans = hits[0][1].text.split("答：", 1)[-1].strip()
         db.add_message(sid, "user", text, {"cls": DEFAULT_CLS, "fastpath": "faq"})

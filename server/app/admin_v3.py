@@ -189,10 +189,10 @@ class EventOp(BaseModel):
 
 
 @router.get("/events")
-def event_list(mode: str = "", source: str = "", status: str = "", subject: str = "", q: str = "",
+def event_list(mode: str = "", source: str = "", status: str = "", subject: str = "", q: str = "", platform: str = "",
                staff: dict = Depends(perm("event.read"))):
     events.sync_cases()
-    return {"events": events.search(mode, source, status, subject, q), "stats": events.stats(), "sources": events.SOURCES}
+    return {"events": events.search(mode, source, status, subject, q, platform=platform), "stats": events.stats(), "sources": events.SOURCES}
 
 
 @router.get("/events/{eid}")

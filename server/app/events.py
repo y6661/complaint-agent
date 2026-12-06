@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS risk_event_logs (
 with db._lock:
     db._db.executescript(SCHEMA)
     db._db.commit()
+db.add_columns("risk_events", {"platform_id": "TEXT DEFAULT 'default'"})
 
 
 def _log(eid: int, actor: str, action: str, detail=None):
@@ -53,7 +54,8 @@ def _row(r):
 
 
 def add(mode: str, source: str, subject_type: str, subject_id: str, evidence: dict, actor: str, labels: list | None = None,
-        severity: str = "normal", occurred_at: str = "", case_id: int | None = None, fingerprint: str = "") -> dict | None:
+        severity: str = "normal", occurred_at: str = "", case_id: int | None = None, fingerprint: str = "",
+        platform: str = "") -> dict | None:
     """新建事件。fingerprint 相同的事件只记一次（返回 None 表示已存在）。"""
     if mode not in MODES or source not in SOURCES:
         raise ValueError("事件来源不合法")
@@ -63,14 +65,19 @@ def add(mode: str, source: str, subject_type: str, subject_id: str, evidence: di
                                      .encode()).hexdigest()
     if db.one("SELECT 1 FROM risk_events WHERE fingerprint=?", (fp,)):
         return None
+    if case_id:  # 事件平台以关联案件为准
+        platform = (db.one("SELECT platform_id FROM cases WHERE id=?", (case_id,)) or {}).get("platform_id") or platform
+    if not platform:
+        from . import platforms
+        platform = platforms.platform_of_ns(str(subject_id).split(",")[0])
     with db.transaction():
         n = db.one("SELECT COUNT(*) n FROM risk_events")["n"] + 1
         no = dt.datetime.now().strftime("EV%y%m%d") + f"{n:05d}"
         eid = db.x("""INSERT INTO risk_events(no,mode,source,fingerprint,subject_type,subject_id,occurred_at,evidence,labels,severity,
-                      status,case_id,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      status,case_id,created_by,created_at,updated_at,platform_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (no, mode, source, fp, subject_type, str(subject_id)[:80], occurred_at or db.now(),
                     json.dumps(evidence, ensure_ascii=False, default=str), json.dumps(labels or [], ensure_ascii=False), severity,
-                    "linked" if case_id else "open", case_id, actor, db.now(), db.now()))
+                    "linked" if case_id else "open", case_id, actor, db.now(), db.now(), platform))
         _log(eid, actor, "创建", {"source": source})
     return get(eid)
 
@@ -83,9 +90,10 @@ def logs(eid: int) -> list[dict]:
     return db.q("SELECT * FROM risk_event_logs WHERE event_id=? ORDER BY id", (eid,))
 
 
-def search(mode: str = "", source: str = "", status: str = "", subject: str = "", q: str = "", limit: int = 200) -> list[dict]:
+def search(mode: str = "", source: str = "", status: str = "", subject: str = "", q: str = "", limit: int = 200,
+           platform: str = "") -> list[dict]:
     conds, args = [], []
-    for col, v in (("mode", mode), ("source", source), ("status", status)):
+    for col, v in (("mode", mode), ("source", source), ("status", status), ("platform_id", platform)):
         if v:
             conds.append(f"{col}=?")
             args.append(v)
@@ -103,8 +111,11 @@ def link(eid: int, case_id: int, actor: str) -> dict:
     e = get(eid)
     if not e or e["status"] in ("merged", "closed"):
         raise ValueError("事件不存在或已合并/关闭")
-    if not db.one("SELECT 1 FROM cases WHERE id=?", (case_id,)):
+    c = db.one("SELECT platform_id FROM cases WHERE id=?", (case_id,))
+    if not c:
         raise ValueError("案件不存在")
+    if c["platform_id"] != e.get("platform_id", "default"):
+        raise ValueError("事件和案件属于不同业务平台，不能关联")
     db.x("UPDATE risk_events SET case_id=?, status='linked', updated_at=? WHERE id=?", (case_id, db.now(), eid))
     _log(eid, actor, "关联案件", {"case_id": case_id})
     return get(eid)
@@ -117,6 +128,8 @@ def merge(eid: int, into: int, actor: str) -> dict:
         raise ValueError("事件不存在")
     if e["status"] == "merged" or t["status"] == "merged":
         raise ValueError("已合并的事件不能再合并")
+    if e.get("platform_id", "default") != t.get("platform_id", "default"):
+        raise ValueError("不同业务平台的事件不能合并")
     db.x("UPDATE risk_events SET status='merged', merged_into=?, updated_at=? WHERE id=?", (into, db.now(), eid))
     _log(eid, actor, "合并到", {"into": t["no"]})
     _log(into, actor, "并入事件", {"from": e["no"]})
@@ -155,23 +168,26 @@ def patrol(actor: str = "system:patrol", hours: int = 24) -> dict:
     from . import assets, ml
     out = {"burst": 0, "cluster": 0, "asset_patrol": 0}
     day = dt.datetime.now().strftime("%Y-%m-%d")
-    for a in ml.burst_anomalies(hours):
-        if add("active", "burst", "user", a["user"], {"posts": a["posts"], "z": round(a["z"], 2), "window_h": hours}, actor,
-               labels=["spam"], fingerprint=f"burst:{a['user']}:{day}"):
-            out["burst"] += 1
-    for c in ml.simhash_clusters(max(hours, 72)):
-        key = hashlib.sha1(",".join(sorted(c["posts"])).encode()).hexdigest()[:16]
-        if add("active", "cluster", "cluster", ",".join(c["accounts"][:5]), c, actor, labels=["spam"],
-               severity="high" if len(c["accounts"]) >= 5 else "normal", fingerprint=f"cluster:{key}"):
-            out["cluster"] += 1
-    since = (dt.datetime.now() - dt.timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
-    for p in db.q("SELECT id, author, content, created_at FROM c_posts WHERE created_at>=? AND hidden=0 LIMIT 5000", (since,)):
-        hits = [h for h in assets.match(p["content"] or "", account=p["author"]) if h["list"] == "block"]
-        if hits:
-            if add("active", "asset_patrol", "content", p["id"], {"author": p["author"], "hits": hits[:5]}, actor,
-                   labels=sorted({h["category"] for h in hits if h.get("category")}), occurred_at=p["created_at"],
-                   fingerprint=f"asset:{p['id']}:{','.join(str(h['id']) for h in hits)}"):
-                out["asset_patrol"] += 1
+    # V2.1：逐个平台巡检，发帖量基线、近似重复簇、风险资产都只在同一平台内计算，不跨平台关联
+    for pid in [r["platform_id"] for r in db.q("SELECT DISTINCT platform_id FROM c_posts")]:
+        for a in ml.burst_anomalies(hours, platform=pid):
+            if add("active", "burst", "user", a["user"], {"posts": a["posts"], "z": round(a["z"], 2), "window_h": hours}, actor,
+                   labels=["spam"], fingerprint=f"burst:{a['user']}:{day}", platform=pid):
+                out["burst"] += 1
+        for c in ml.simhash_clusters(max(hours, 72), platform=pid):
+            key = hashlib.sha1(",".join(sorted(c["posts"])).encode()).hexdigest()[:16]
+            if add("active", "cluster", "cluster", ",".join(c["accounts"][:5]), c, actor, labels=["spam"],
+                   severity="high" if len(c["accounts"]) >= 5 else "normal", fingerprint=f"cluster:{key}", platform=pid):
+                out["cluster"] += 1
+        since = (dt.datetime.now() - dt.timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+        for p in db.q("SELECT id, author, content, created_at FROM c_posts WHERE created_at>=? AND hidden=0 AND platform_id=? LIMIT 5000",
+                      (since, pid)):
+            hits = [h for h in assets.match(p["content"] or "", account=p["author"], platform=pid) if h["list"] == "block"]
+            if hits:
+                if add("active", "asset_patrol", "content", p["id"], {"author": p["author"], "hits": hits[:5]}, actor,
+                       labels=sorted({h["category"] for h in hits if h.get("category")}), occurred_at=p["created_at"],
+                       fingerprint=f"asset:{p['id']}:{','.join(str(h['id']) for h in hits)}", platform=pid):
+                    out["asset_patrol"] += 1
     return out
 
 

@@ -42,6 +42,11 @@ def init():
         db._db.commit()
     # V0.2：作者删除 ≠ 从未存在。deleted=1 表示作者/平台已删除，正文是否还留存看 content 是否为空
     db.add_columns("c_posts", {"deleted": "INTEGER DEFAULT 0", "deleted_at": "TEXT DEFAULT ''"})
+    # V2.1：业务平台（租户）。其他平台的用户名、内容编号、私信编号都带「平台:」前缀（platforms.ns），按编号查询天然隔离；
+    # platform_id 列用于按平台扫描（相似内容、实体扩散、巡检）和后台过滤。旧数据属于 default。
+    for t in ("c_users", "c_posts", "c_messages", "c_violations", "c_notifications"):
+        db.add_columns(t, {"platform_id": "TEXT DEFAULT 'default'"})
+    db.x("CREATE INDEX IF NOT EXISTS idx_c_posts_platform ON c_posts(platform_id, created_at)")
     if db.one("SELECT COUNT(*) n FROM c_users")["n"]:
         return
     data = json.loads((config.SERVER_DIR / "mockdata" / "community.json").read_text(encoding="utf-8"))
@@ -54,7 +59,7 @@ def init():
         for e in p.get("edits", []):
             db.x("INSERT INTO c_post_edits(post_id,content,edited_at) VALUES(?,?,?)", (p["id"], e["content"], e["edited_at"]))
     for m in data["messages"]:
-        db.x("INSERT INTO c_messages VALUES(?,?,?,?,?)", (m["id"], m["sender"], m["receiver"], m["content"], m["created_at"]))
+        db.x("INSERT INTO c_messages(id,sender,receiver,content,created_at) VALUES(?,?,?,?,?)", (m["id"], m["sender"], m["receiver"], m["content"], m["created_at"]))
     for v in data["violations"]:
         db.x("INSERT INTO c_violations(user,rule,penalty,note,created_at) VALUES(?,?,?,?,?)",
              (v["user"], v["rule"], v["penalty"], v["note"], v["created_at"]))
@@ -69,19 +74,26 @@ def get_user(username: str) -> dict | None:
     return u
 
 
-def find_user(text: str) -> dict | None:
-    """按用户名或昵称找人。"""
+def find_user(text: str, platform: str = "default") -> dict | None:
+    """按用户名或昵称找人，只在本平台内找（V2.1）。"""
+    from . import platforms
     text = (text or "").strip().lstrip("@")
-    return db.one("SELECT * FROM c_users WHERE username=? OR nickname=?", (text, text))
+    return db.one("SELECT * FROM c_users WHERE platform_id=? AND (username=? OR nickname=?)",
+                  (platform, platforms.ns(platform, text), text))
+
+
+def _norm_id(x: str) -> str:
+    x = (x or "").strip()
+    return x if ":" in x else x.upper()  # 默认平台的 P/C/M 编号大小写不敏感；其他平台编号原样保留
 
 
 def get_content(cid: str) -> dict | None:
     """帖子或评论（含已隐藏的）。"""
-    return db.one("SELECT * FROM c_posts WHERE id=?", ((cid or "").strip().upper(),))
+    return db.one("SELECT * FROM c_posts WHERE id=?", (_norm_id(cid),))
 
 
 def get_message(mid: str) -> dict | None:
-    return db.one("SELECT * FROM c_messages WHERE id=?", ((mid or "").strip().upper(),))
+    return db.one("SELECT * FROM c_messages WHERE id=?", (_norm_id(mid),))
 
 
 def edit_history(cid: str) -> list[dict]:
@@ -129,7 +141,8 @@ def similar_contents(cid: str, threshold: float = 0.5) -> list[dict]:
         return []
     a = _bigrams(c["content"])
     out = []
-    for p in db.q("SELECT id, author, title, content, created_at FROM c_posts WHERE id!=?", (c["id"],)):
+    for p in db.q("SELECT id, author, title, content, created_at FROM c_posts WHERE id!=? AND platform_id=?",
+                  (c["id"], c.get("platform_id") or "default")):
         b = _bigrams(p["content"])
         if a and b:
             sim = len(a & b) / len(a | b)
@@ -182,8 +195,49 @@ def set_status(username: str, status: str, days: int = 0):
 
 
 def add_violation(username: str, rule: str, penalty: str, note: str, case_id: int) -> int:
-    return db.x("INSERT INTO c_violations(user,rule,penalty,note,case_id,created_at) VALUES(?,?,?,?,?,?)",
-                (username, rule, penalty, note, case_id, db.now()))
+    from . import platforms
+    return db.x("INSERT INTO c_violations(user,rule,penalty,note,case_id,created_at,platform_id) VALUES(?,?,?,?,?,?,?)",
+                (username, rule, penalty, note, case_id, db.now(), platforms.platform_of_ns(username)))
+
+
+# ---------------- 业务平台推送的数据（V2.1 P3，只写本平台命名空间） ----------------
+def upsert_user(pid: str, ext: str, nickname: str = "", joined: str = "", level: int = 0) -> str:
+    from . import platforms
+    un = platforms.ns(pid, ext)
+    db.x("""INSERT INTO c_users(username,nickname,joined,level,platform_id) VALUES(?,?,?,?,?)
+            ON CONFLICT(username) DO UPDATE SET nickname=excluded.nickname, level=excluded.level,
+            joined=CASE WHEN excluded.joined!='' THEN excluded.joined ELSE c_users.joined END""",
+         (un, nickname[:60], joined or db.now(), int(level or 0), pid))
+    return un
+
+
+def upsert_content(pid: str, ext: str, kind: str, author: str, content: str, created_at: str, parent: str = "",
+                   board: str = "", title: str = "") -> str:
+    """内容有变化时把旧版本记入编辑历史（证据核对用），不覆盖历史。"""
+    from . import platforms
+    cid, au = platforms.ns(pid, ext), platforms.ns(pid, author)
+    if not get_user(au):
+        upsert_user(pid, author)
+    old = get_content(cid)
+    if old and old["content"] != content:
+        db.x("INSERT INTO c_post_edits(post_id,content,edited_at) VALUES(?,?,?)", (cid, old["content"], db.now()))
+        db.x("UPDATE c_posts SET content=?, title=?, board=? WHERE id=?", (content, title, board, cid))
+    elif not old:
+        db.x("""INSERT INTO c_posts(id,kind,parent_id,author,board,title,content,created_at,platform_id) VALUES(?,?,?,?,?,?,?,?,?)""",
+             (cid, kind, platforms.ns(pid, parent) if parent else "", au, board[:60], title[:200], content, created_at, pid))
+    return cid
+
+
+def upsert_message(pid: str, ext: str, sender: str, receiver: str, content: str, created_at: str) -> str:
+    from . import platforms
+    mid = platforms.ns(pid, ext)
+    for u in (sender, receiver):
+        if not get_user(platforms.ns(pid, u)):
+            upsert_user(pid, u)
+    if not get_message(mid):
+        db.x("INSERT INTO c_messages(id,sender,receiver,content,created_at,platform_id) VALUES(?,?,?,?,?,?)",
+             (mid, platforms.ns(pid, sender), platforms.ns(pid, receiver), content, created_at, pid))
+    return mid
 
 
 def revoke_violations(case_id: int):
@@ -191,8 +245,13 @@ def revoke_violations(case_id: int):
 
 
 def notify(username: str, content: str):
-    """站内信（模拟）。"""
-    db.x("INSERT INTO c_notifications(user,content,created_at) VALUES(?,?,?)", (username, content, db.now()))
+    """站内信（模拟）。其他平台的通知同时进入该平台的回推队列（V2.1 P3），由平台自己投递。"""
+    from . import platforms
+    pid = platforms.platform_of_ns(username)
+    db.x("INSERT INTO c_notifications(user,content,created_at,platform_id) VALUES(?,?,?,?)", (username, content, db.now(), pid))
+    if pid != platforms.DEFAULT:
+        from . import outbox
+        outbox.enqueue(pid, "user.notify", {"user": platforms.strip_ns(pid, username), "content": content})
 
 
 def adjust_credibility(username: str, delta: int, valid: bool | None = None, case_id: int | None = None):

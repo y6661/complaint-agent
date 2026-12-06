@@ -7,7 +7,6 @@ import hmac
 import json
 import logging
 import re
-import secrets
 import time
 
 import httpx
@@ -34,10 +33,9 @@ if config.CORS_ORIGINS:
                        allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
 
 # 用户 token 的签名密钥：存在 data/ 下，首次启动自动生成
-_secret_file = config.DATA_DIR / "secret.key"
-if not _secret_file.exists():
-    _secret_file.write_text(secrets.token_hex(32))
-SECRET = _secret_file.read_text().strip().encode()
+from . import platforms  # noqa: E402
+
+SECRET = platforms.server_secret()
 
 
 def sign(uid: str) -> str:
@@ -59,6 +57,10 @@ def current_user(authorization: str = Header("")) -> str:
         raise HTTPException(401, "登录已失效")
     if not hmac.compare_digest(mac.encode(), hmac.new(SECRET, payload.encode(), hashlib.sha256).hexdigest().encode()):
         raise HTTPException(401, "登录已失效")
+    if uid.startswith("p:"):  # V2.1：平台被停用后，该平台用户的会话立即失效
+        p = platforms.get(platforms.platform_of_uid(uid))
+        if not p or p["status"] != "active":
+            raise HTTPException(401, "登录已失效")
     return uid
 
 
@@ -70,7 +72,10 @@ def admin_only(request: Request, x_admin_token: str = Header("")) -> dict:
     if not st and config.APP_ENV == "development":
         st = staff_access.staff_by_password(x_admin_token)
     if st:
-        return {"name": st["name"], "role": st["role"]}
+        staff = {"name": st["name"], "role": st["role"]}
+        route = request.scope.get("route")
+        staff_access.platform_gate(staff, getattr(route, "path", request.url.path))
+        return staff
     raise HTTPException(401, "后台会话已失效")
 
 
@@ -135,11 +140,29 @@ def me(staff: dict = Depends(admin_only)):
 class LoginIn(BaseModel):
     code: str = ""
     device_id: str = ""
+    platform_token: str = ""
+
+
+@app.get("/api/login/methods")
+def login_methods():
+    return {"methods": platforms.login_methods()}
 
 
 @app.post("/api/login")
 async def login(body: LoginIn):
+    if body.platform_token:  # V2.1：业务平台签发的用户令牌（任何业务系统都能接入，不依赖微信）
+        try:
+            pid, sub = platforms.verify_user_token(body.platform_token)
+        except (ValueError, TypeError, UnicodeError):
+            raise HTTPException(401, "平台令牌无效或已过期")
+        uid = platforms.uid_for(pid, sub)
+        db.ensure_user(uid)
+        db.x("UPDATE users SET forum_uid=?, platform_id=? WHERE id=?", (platforms.ns(pid, sub), pid, uid))  # 身份由平台担保，无需再绑定
+        p = platforms.get(pid)
+        return {"token": sign(uid), "dev_mode": False, "platform": pid, "community": p["name"]}
     if not config.DEV_LOGIN:
+        if not (config.WX_APPID and config.WX_SECRET):
+            raise HTTPException(400, "没有启用微信登录，请用业务平台签发的令牌（platform_token）登录")
         if not body.code:
             raise HTTPException(400, "需要微信登录凭证")
         try:
@@ -252,6 +275,10 @@ def supplement(no: str, body: NoteIn, uid: str = Depends(current_user)):
 # ================= 管理后台 =================
 @app.get("/admin")
 def admin_page():
+    from . import setup_wizard
+    if setup_wizard.active():  # V2.1 P6：还没有任何后台口令 → 先完成首次配置
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse("<p>还没有完成首次配置。请在服务器本机浏览器打开 <a href='/setup'>/setup</a>。</p>")
     return FileResponse(config.ADMIN_DIR / "index.html")
 
 
@@ -271,7 +298,7 @@ def stats():
 
 
 @app.get("/admin/api/sessions")
-def sessions(mode: str = "", staff: dict = Depends(perm("support.read"))):
+def sessions(mode: str = "", platform: str = "", staff: dict = Depends(perm("support.read"))):
     sql = """SELECT s.*, u.forum_uid,
              (SELECT content FROM messages WHERE session_id=s.id AND role='user' ORDER BY id DESC LIMIT 1) last_user_msg,
              (SELECT COUNT(*) FROM messages WHERE session_id=s.id) n_msgs
@@ -281,6 +308,9 @@ def sessions(mode: str = "", staff: dict = Depends(perm("support.read"))):
     if mode:
         sql += " AND s.mode=?"
         args += (mode,)
+    if platform:
+        sql += " AND u.platform_id=?"
+        args += (platform,)
     return db.q(sql + " ORDER BY s.updated_at DESC LIMIT 100", args)
 
 
@@ -317,7 +347,7 @@ def release(sid: int, staff: dict = Depends(perm("case.review"))):
 
 
 @app.get("/admin/api/tickets")
-def tickets(status: str = "", category: str = "", staff: dict = Depends(perm("support.read"))):
+def tickets(status: str = "", category: str = "", platform: str = "", staff: dict = Depends(perm("support.read"))):
     scope, params = staff_access.assigned_filter(staff, "ticket", "t.id")
     sql = "SELECT t.*, u.forum_uid FROM tickets t LEFT JOIN users u ON u.id=t.user_id WHERE " + scope
     args = list(params)
@@ -327,6 +357,9 @@ def tickets(status: str = "", category: str = "", staff: dict = Depends(perm("su
     if category:
         sql += " AND t.category=?"
         args.append(category)
+    if platform:
+        sql += " AND u.platform_id=?"
+        args.append(platform)
     sql += """ ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
                t.id DESC LIMIT 200"""
     return {"tickets": db.q(sql, tuple(args)), "categories": agent.CATEGORIES, "status": agent.STATUS_CN}
@@ -387,8 +420,11 @@ def add_correction(body: CorrectionIn):
     if body.message_id:
         m = db.one("SELECT content FROM messages WHERE id=?", (body.message_id,))
         wrong = m["content"] if m else ""
-    cid = db.x("INSERT INTO corrections(question, wrong_answer, answer, message_id, created_at) VALUES(?,?,?,?,?)",
-               (body.question.strip(), wrong, body.answer.strip(), body.message_id, db.now()))
+    # V2.1：纠错答案属于提问用户所在的平台，只在该平台的客服检索里出现
+    pr = db.one("""SELECT u.platform_id p FROM messages m JOIN sessions s ON s.id=m.session_id JOIN users u ON u.id=s.user_id
+                   WHERE m.id=?""", (body.message_id,)) if body.message_id else None
+    cid = db.x("INSERT INTO corrections(question, wrong_answer, answer, message_id, created_at, platform_id) VALUES(?,?,?,?,?,?)",
+               (body.question.strip(), wrong, body.answer.strip(), body.message_id, db.now(), (pr or {}).get("p") or "default"))
     INDEX.reload()
     return {"ok": True, "id": cid}
 
@@ -432,14 +468,17 @@ def kb_put(name: str, body: KBIn):
 
 @app.get("/admin/api/search")
 def kb_search(q: str, staff: dict = Depends(perm("policy.read"))):
-    hits = INDEX.search(q, 5, include_corrections=staff["role"] == "admin")
+    hits = INDEX.search(q, 5, include_corrections=staff["role"] == "admin", platform=None if staff["role"] == "admin" else "default")
     return [{"score": round(s, 2), "title": c.title, "source": c.source, "text": c.text} for s, c in hits]
 
 
 # ---------- 举报案件 ----------
 @app.get("/admin/api/cases")
-def cases(status: str = "", kind: str = "", staff: dict = Depends(perm("case.read"))):
-    sql, args = "SELECT id,no,kind,reporter,accused,target_id,scenario,status,final_rule,final_penalty,route_reason,decided_by,created_at,updated_at FROM cases WHERE 1=1", []
+def cases(status: str = "", kind: str = "", platform: str = "", staff: dict = Depends(perm("case.read"))):
+    sql, args = "SELECT id,no,kind,reporter,accused,target_id,scenario,status,final_rule,final_penalty,route_reason,decided_by,created_at,updated_at,platform_id FROM cases WHERE 1=1", []
+    if platform:
+        sql += " AND platform_id=?"
+        args.append(platform)
     scope, params = staff_access.assigned_filter(staff, "case", "id")
     sql += " AND " + scope
     args.extend(params)
@@ -464,7 +503,7 @@ def case_detail(cid: int, staff: dict = Depends(perm("case.read"))):
         raise HTTPException(404)
     from .investigator import Scope
     scope = Scope(c, rules.load_cfg())
-    ev_ids = {e.get("id", "").upper() for e in c["verdict"].get("evidence", [])}
+    ev_ids = {community._norm_id(e.get("id", "")) for e in c["verdict"].get("evidence", [])}
     if c["target_kind"] in ("content", "message"):
         ev_ids.add(c["target_id"])
     platform = {}
@@ -791,7 +830,9 @@ def _startup():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "chunks": len(INDEX.chunks), "llm": bool(config.LLM_API_KEY)}
+    from .version import VERSION
+    return {"ok": True, "version": VERSION, "chunks": len(INDEX.chunks), "llm": bool(config.LLM_API_KEY), "demo": config.DEMO_MODE,
+            "setup_required": config.needs_setup()}
 
 
 # ---------------- 评估：评测结果 ----------------
@@ -880,3 +921,38 @@ app.include_router(_v6_router)
 from .admin_v7 import router as _v7_router  # noqa: E402
 
 app.include_router(_v7_router)
+
+# ================= V2.1：业务平台（租户）与回推队列 =================
+from .admin_v21 import router as _v21_router  # noqa: E402
+
+app.include_router(_v21_router)
+
+# ================= V2.1 P3：标准化业务事件接入（业务平台 → 我们，签名 + 幂等） =================
+from .events_api import router as _events_router  # noqa: E402
+
+app.include_router(_events_router)
+
+# ================= V2.1 P5：演示模式（DEMO_MODE=1，不调用模型、单独数据目录） =================
+if config.DEMO_MODE:
+    from . import demo as _demo  # noqa: E402
+
+    _demo.install()
+    _demo.mount(app)
+
+    @app.on_event("startup")
+    def _demo_seed():
+        _demo.seed()
+
+# ================= V2.1 P6：首次启动配置向导（只在没有任何后台口令时出现，只接受本机访问） =================
+from . import setup_wizard as _setup  # noqa: E402
+
+app.include_router(_setup.router)
+
+
+@app.on_event("startup")
+def _setup_code():
+    if _setup.active():
+        _setup.new_code()
+
+# ================= V2.1 P9：所有模块的建表 / 加列都已完成，记录数据结构版本 =================
+db.mark_schema_current()

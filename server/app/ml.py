@@ -466,19 +466,21 @@ def zscores(values: dict[str, float]) -> dict[str, float]:
     return {k: round((v - mu) / sd, 2) for k, v in values.items()}
 
 
-def burst_anomalies(hours: int = 24, z: float = 3.0) -> list[dict]:
-    """近 N 小时发帖量异常高的账号（相对全体活跃账号）。"""
+def burst_anomalies(hours: int = 24, z: float = 3.0, platform: str = "default") -> list[dict]:
+    """近 N 小时发帖量异常高的账号（相对同一平台的全体活跃账号）。"""
     since = (__import__("datetime").datetime.now() - __import__("datetime").timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
-    cnt = {r["author"]: r["n"] for r in db.q("SELECT author, COUNT(*) n FROM c_posts WHERE created_at>=? GROUP BY author", (since,))}
+    cnt = {r["author"]: r["n"] for r in db.q("SELECT author, COUNT(*) n FROM c_posts WHERE created_at>=? AND platform_id=? GROUP BY author",
+                                             (since, platform))}
     zs = zscores({k: float(v) for k, v in cnt.items()})
     return sorted(({"user": k, "posts": cnt[k], "z": v} for k, v in zs.items() if v >= z), key=lambda x: -x["z"])
 
 
-def simhash_clusters(hours: int = 72, max_dist: int = 3, min_accounts: int = 2) -> list[dict]:
-    """跨账号的近似重复内容簇（批量引流/水军）。"""
+def simhash_clusters(hours: int = 72, max_dist: int = 3, min_accounts: int = 2, platform: str = "default") -> list[dict]:
+    """跨账号的近似重复内容簇（批量引流/水军），只在同一平台内聚类。"""
     import datetime as dt
     since = (dt.datetime.now() - dt.timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
-    posts = [p for p in db.q("SELECT id, author, content FROM c_posts WHERE created_at>=?", (since,)) if len(tn.squash(p["content"])) >= 8]
+    posts = [p for p in db.q("SELECT id, author, content FROM c_posts WHERE created_at>=? AND platform_id=?", (since, platform))
+             if len(tn.squash(p["content"])) >= 8]
     sig = [(p, tn.simhash(p["content"])) for p in posts]
     parent = list(range(len(sig)))
 

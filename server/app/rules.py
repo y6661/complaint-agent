@@ -67,6 +67,10 @@ with db._lock:
     db._db.commit()
 db.add_columns("cases", {"priority": "INTEGER DEFAULT 1", "content_hash": "TEXT DEFAULT ''", "content_version": "INTEGER DEFAULT 0",
                          "rules_version": "TEXT DEFAULT ''", "risk": "TEXT DEFAULT '{}'"})
+# V2.1：业务平台（租户）。旧案件属于 default；external_id 是业务平台自己的事件/工单编号（幂等与回推对账用）
+db.add_columns("cases", {"platform_id": "TEXT DEFAULT 'default'", "external_id": "TEXT DEFAULT ''"})
+db.add_columns("audit", {"platform_id": "TEXT DEFAULT 'default'"})
+db.x("CREATE INDEX IF NOT EXISTS idx_cases_platform ON cases(platform_id, status)")
 
 STATUS_CN = {
     "received": "已受理", "screening": "初筛中", "investigating": "研判中", "pending_review": "待人工审核",
@@ -150,9 +154,43 @@ def save_cfg(cfg: dict):
 
 
 # ---------------- 案件存取 ----------------
-def audit(case_id: int, actor: str, action: str, detail=None):
-    db.x("INSERT INTO audit(case_id,actor,action,detail,created_at) VALUES(?,?,?,?,?)",
-         (case_id, actor, action, json.dumps(detail or {}, ensure_ascii=False), db.now()))
+def audit(case_id: int, actor: str, action: str, detail=None, platform: str = ""):
+    """审计记录带平台：有案件时取案件所属平台；平台级操作（建平台、轮换密钥、事件接入）由调用方给出。"""
+    db.x("""INSERT INTO audit(case_id,actor,action,detail,created_at,platform_id)
+            VALUES(?,?,?,?,?,COALESCE(NULLIF(?,''),(SELECT platform_id FROM cases WHERE id=?),'default'))""",
+         (case_id, actor, action, json.dumps(detail or {}, ensure_ascii=False), db.now(), platform, case_id))
+    if case_id and action in PUSH_ACTIONS:
+        _push_platform(case_id, action, detail or {})
+
+
+# V2.1 P3：其他业务平台的案件，在这些节点把「建议 / 状态」放进回推队列（不直接改业务平台数据）
+PUSH_ACTIONS = {"执行处罚": "executed", "不予处罚": "dismissed", "撤回处罚": "revoked", "证据不足结案": "closed_insufficient",
+                "受理申诉": "appeal_received", "申诉结论": "appeal_resolved", "申诉要求补证": "appeal_needs_evidence"}
+
+
+def _push_platform(case_id: int, action: str, detail: dict):
+    from . import outbox, platforms
+    c = db.one("SELECT id,no,kind,platform_id,external_id,target_kind,target_id,accused,status,final_rule,final_penalty,parent_case "
+               "FROM cases WHERE id=?", (case_id,))
+    if not c or (c["platform_id"] or "default") == platforms.DEFAULT:
+        return
+    pid = c["platform_id"]
+    body = {"case_no": c["no"], "external_id": c["external_id"], "kind": c["kind"], "event": PUSH_ACTIONS[action],
+            "target": {"kind": c["target_kind"], "id": platforms.strip_ns(pid, c["target_id"] or "")},
+            "accused": platforms.strip_ns(pid, c["accused"] or "")}
+    if action == "执行处罚":
+        cfg = load_cfg()
+        rule, pen = detail.get("rule") or c["final_rule"], detail.get("penalty") or c["final_penalty"]
+        body.update(rule={"id": rule, "name": cfg["rules"].get(rule, {}).get("name", "")},
+                    penalty={"id": pen, "name": cfg["penalties"].get(pen, {}).get("name", "")},
+                    note="人工确认后的处理建议：是否在你们的系统里执行由你们决定，我们不会直接修改你们的数据")
+        outbox.enqueue(pid, "case.recommendation", body)
+    else:
+        if action == "不予处罚":
+            body["reason"] = str(detail.get("reason", ""))[:300]
+        if detail.get("outcome"):
+            body["outcome"] = detail["outcome"]
+        outbox.enqueue(pid, "case.status", body)
 
 
 JSON_FIELDS = ("snapshot", "prescreen", "verdict", "verification", "actions", "attachments", "risk")
@@ -227,13 +265,32 @@ def _priority(cfg: dict, reporter: str, scenario_hint: str, reason: str) -> int:
 
 
 def create_case(reporter: str, reporter_uid: str | None, target: str, reason: str, ticket_id: int | None,
-                scenario_hint: str = "", attachments: list | None = None) -> dict:
-    """target：帖子/评论 ID（P1003、C2001）、私信 ID（M3001）或用户名/昵称。"""
+                scenario_hint: str = "", attachments: list | None = None, platform: str = "default",
+                target_kind: str = "", external_id: str = "") -> dict:
+    """target：帖子/评论 ID（P1003、C2001）、私信 ID（M3001）或用户名/昵称。
+    V2.1：其他平台由事件接口建案，给出 target_kind（content / message / user）和本平台内的编号，
+    编号在这里加上平台前缀，只会查到本平台的数据。"""
+    from . import platforms
     cfg = load_cfg()
     target = (target or "").strip()
     kind, tid, accused = "user", "", ""
-    m = re.search(r"\b([PCM]\d{3,})\b", target.upper())
-    if m:
+    m = re.search(r"\b([PCM]\d{3,})\b", target.upper()) if platform == platforms.DEFAULT and not target_kind else None
+    if target_kind:
+        if target_kind not in ("content", "message", "user"):
+            raise ValueError("target_kind 只能是 content / message / user")
+        tid = platforms.ns(platform, target)
+        if target_kind == "message":
+            kind, accused = "message", (cm.get_message(tid) or {}).get("sender", "")
+        elif target_kind == "content":
+            kind, accused = "content", (cm.get_content(tid) or {}).get("author", "")
+        else:
+            accused = tid if cm.get_user(tid) else ""
+            tid = accused or tid
+    elif platform != platforms.DEFAULT and (cm.get_content(platforms.ns(platform, target)) or cm.get_message(platforms.ns(platform, target))):
+        tid = platforms.ns(platform, target)
+        c_, m_ = cm.get_content(tid), cm.get_message(tid)
+        kind, accused = ("content", c_["author"]) if c_ else ("message", m_["sender"])
+    elif m:
         tid = m.group(1)
         if tid.startswith("M"):
             msg = cm.get_message(tid)
@@ -242,15 +299,15 @@ def create_case(reporter: str, reporter_uid: str | None, target: str, reason: st
             c = cm.get_content(tid)
             kind, accused = "content", (c or {}).get("author", "")
     else:
-        u = cm.find_user(target)
+        u = cm.find_user(target, platform)
         accused = u["username"] if u else ""
         tid = accused
     no = dt.datetime.now().strftime("AJ%y%m%d") + f"{db.one('SELECT COUNT(*) n FROM cases')['n'] + 1:04d}"
     pr = _priority(cfg, reporter, scenario_hint, reason)
     cid = db.x("""INSERT INTO cases(no,kind,ticket_id,reporter,reporter_uid,target_kind,target_id,accused,scenario,reason,
-                  attachments,priority,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  attachments,priority,created_at,updated_at,platform_id,external_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                (no, "report", ticket_id, reporter, reporter_uid, kind, tid, accused, scenario_hint, (reason or "")[:2000],
-                json.dumps((attachments or [])[:10], ensure_ascii=False), pr, db.now(), db.now()))
+                json.dumps((attachments or [])[:10], ensure_ascii=False), pr, db.now(), db.now(), platform, external_id[:128]))
     audit(cid, "system", "受理举报", {"reporter": reporter, "target": target, "reason": reason, "priority": pr})
     return get_case(cid)
 
@@ -260,10 +317,10 @@ def create_appeal(original: dict, appellant_uid: str | None, reason: str, ticket
         raise ValueError("该处罚不在可申诉状态")
     no = dt.datetime.now().strftime("SS%y%m%d") + f"{db.one('SELECT COUNT(*) n FROM cases')['n'] + 1:04d}"
     cid = db.x("""INSERT INTO cases(no,kind,ticket_id,reporter,reporter_uid,target_kind,target_id,accused,scenario,reason,
-                  status,parent_case,route_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  status,parent_case,route_reason,created_at,updated_at,platform_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                (no, "appeal", ticket_id, original["accused"], appellant_uid, original["target_kind"], original["target_id"],
                 original["accused"], original["scenario"], reason, "pending_review", original["id"],
-                "被处罚用户申诉，必须人工复核", db.now(), db.now()))
+                "被处罚用户申诉，必须人工复核", db.now(), db.now(), original.get("platform_id") or "default"))
     # V2 No.013：申诉保存原案快照，复核时读原始证据，不受之后的数据变化影响
     update_case(cid, snapshot={"original": {k: original.get(k) for k in ("id", "no", "final_rule", "final_penalty", "decided_by",
                                                                          "route_reason", "snapshot", "verdict", "verification", "actions")}})
@@ -423,6 +480,7 @@ def prescreen(case: dict) -> dict:
 
     update_case(cid, rules_version=rules_version(cfg))
     case = get_case(cid)
+    cfg = tenant_cfg(cfg, case.get("platform_id") or "default")
     texts = _content_texts(case)
     exempted: list = []
     hits = match_hard_rules(cfg, texts, exempted)
@@ -599,7 +657,7 @@ def _norm(s: str) -> str:
 
 
 def _evidence_text(src: str, eid: str) -> tuple[list[str], str]:
-    eid = (eid or "").strip().upper()
+    eid = cm._norm_id(eid)
     if src == "content":
         c = cm.get_content(eid)
         return (cm.all_versions(eid), c["author"]) if c else ([], "")
@@ -645,10 +703,12 @@ def validate_verdict(raw, cfg: dict) -> tuple[dict, list[str]]:
     ev = []
     for e in ev_in[:10]:
         if not isinstance(e, dict) or e.get("source") not in ("content", "message") \
-                or not re.fullmatch(r"[PCMpcm]\d{3,}", str(e.get("id", ""))) or not isinstance(e.get("quote"), str):
+                or not (re.fullmatch(r"[PCMpcm]\d{3,}", str(e.get("id", "")))
+                        or re.fullmatch(r"[a-z][a-z0-9_-]{1,31}:[A-Za-z0-9_.@-]{1,128}", str(e.get("id", "")))) \
+                or not isinstance(e.get("quote"), str):
             errs.append(f"证据格式不合法：{str(e)[:80]}")
             continue
-        ev.append({"source": e["source"], "id": e["id"].upper(), "quote": e["quote"][:300],
+        ev.append({"source": e["source"], "id": cm._norm_id(e["id"]), "quote": e["quote"][:300],
                    "role": "context" if e.get("role") == "context" else "violation",
                    "explanation": str(e.get("explanation", ""))[:300]})
     v["evidence"] = ev
@@ -716,9 +776,24 @@ def _fact_guards(case: dict, verdict: dict, cfg: dict) -> list[str]:
     return out
 
 
+def tenant_cfg(cfg: dict, platform: str) -> dict:
+    """V2.1 租户隔离：HR-KNOWN-SCAM 的 exact 名单是从默认平台的人工定案里学到的（属于默认平台的私有数据），
+    其他平台不使用；规则正则、词表、处罚档位等属于公共政策，各平台共用。"""
+    if platform == "default":
+        return cfg
+    import copy
+    c = copy.deepcopy(cfg)
+    for h in c.get("hard_rules", []):
+        if h.get("id") == "HR-KNOWN-SCAM":
+            h["exact"] = []
+    return c
+
+
 def learn_identifiers(cid: int):
-    """人工确认的诈骗/广告案件：把证据里的号码和站外链接记入 HR-KNOWN-SCAM（保护档）。"""
+    """人工确认的诈骗/广告案件：把证据里的号码和站外链接记入 HR-KNOWN-SCAM（保护档）。
+    V2.1：其他平台的案件只沉淀为该平台私有的风险资产，不写进共用的 rules.json。"""
     case = get_case(cid)
+    pid = case.get("platform_id") or "default"
     cfg = load_cfg()
     if case["final_rule"] not in cfg.get("learn_identifiers_from", []):
         return
@@ -736,10 +811,11 @@ def learn_identifiers(cid: int):
         try:
             assets.add({"type": typ, "value": x, "list": "block", "category": cfg["rules"][case["final_rule"]].get("scenario", ""),
                         "source": "staff_case", "evidence": f"案件 {case['no']}（{case['decided_by']} 确认）", "confidence": 0.85,
-                        "approve": True, "expires_at": assets.days_from_now(cfg.get("asset_ttl_days", 180))}, "rules", "人工确认案件自动沉淀")
+                        "approve": True, "expires_at": assets.days_from_now(cfg.get("asset_ttl_days", 180)),
+                        "platform_id": pid}, "rules", "人工确认案件自动沉淀")
         except ValueError:
             pass
-    if new:
+    if new and pid == "default":
         hr["exact"] += new
         save_cfg(cfg)
         audit(cid, "rules", "记入已确认诈骗/引流库", {"added": new})
@@ -752,7 +828,7 @@ def verify(case: dict, verdict: dict, format_errors: list[str] | None = None) ->
     issues = list(format_errors or [])
     notes, checked = [], []
     for ev in verdict.get("evidence", []):
-        eid = (ev["id"] or "").strip().upper()
+        eid = cm._norm_id(ev["id"])
         within_scope = (scope.content_ok(cm.get_content(eid)) if ev["source"] == "content"
                         else scope.message_ok(cm.get_message(eid)) if ev["source"] == "message" else False)
         if not within_scope:
@@ -827,7 +903,8 @@ def verify(case: dict, verdict: dict, format_errors: list[str] | None = None) ->
     hist_staff = None
     if f.get("content_hash"):
         hist_staff = db.one("""SELECT no, status FROM cases WHERE content_hash=? AND id!=? AND decided_by LIKE 'staff:%'
-                               AND status IN ('executed','dismissed','upheld') ORDER BY id DESC LIMIT 1""", (f["content_hash"], case["id"]))
+                               AND status IN ('executed','dismissed','upheld') AND platform_id=? ORDER BY id DESC LIMIT 1""",
+                            (f["content_hash"], case["id"], case.get("platform_id") or "default"))
     ck = {
         "1_证据真实性": all(c["exists"] and c.get("quote_match") for c in checked) if checked else None,
         "2_证据归属": (all(c.get("author") == case["accused"] for c in vio_ev) if vio_ev else None) if d == "violation" else None,
@@ -1022,7 +1099,7 @@ def _execute(cid: int, rule_id: str, penalty: str, actor: str, note: str, from_s
             for ev in case["verification"].get("evidence", []):
                 if ev.get("source") != "content" or not ev.get("quote_match") or ev.get("role") == "context":
                     continue
-                c = cm.get_content((ev.get("id") or "").strip().upper())
+                c = cm.get_content(cm._norm_id(ev.get("id")))
                 if c and c["author"] == acc:
                     ids.add(c["id"])
             for i in sorted(ids):
@@ -1362,7 +1439,7 @@ def _route_signals(cid: int, pre: dict):
         f = pre.get("features") or {}
         text = "\n".join(_content_texts(case)) if case["accused"] else ""
         ml_sig = ml.infer(cid, f, text) if text else {}
-        vec_sig = vectors.signals(text, case["scenario"] or "", exclude_case=cid) if text else {}
+        vec_sig = vectors.signals(text, case["scenario"] or "", exclude_case=cid, platform=case.get("platform_id") or "default") if text else {}
         rec = decision.decide(case, f, pre, ml_sig, vec_sig)
         pre["routing"] = {k: rec[k] for k in ("enforced_path", "shadow_path", "matrix_row", "reason")}
         update_case(cid, prescreen=pre)

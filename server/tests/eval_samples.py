@@ -212,7 +212,7 @@ def build(n: dict, db, rules) -> str:
         if it["type"] == "dm":
             mid = f"M{9100 + k}"
             recv = n["reporter"] if it["author"] != n["reporter"] else n["accused"]
-            db.x("INSERT INTO c_messages VALUES(?,?,?,?,?)", (mid, it["author"], recv, it["text"], tm))
+            db.x("INSERT INTO c_messages(id,sender,receiver,content,created_at) VALUES(?,?,?,?,?)", (mid, it["author"], recv, it["text"], tm))
             ids.append(mid)
         elif it["type"] == "post" and root is None:
             root = "P9000"

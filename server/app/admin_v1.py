@@ -83,9 +83,9 @@ class ImportIn(BaseModel):
 
 
 @router.get("/assets", dependencies=[Depends(perm("assets.read"))])
-def asset_list(type: str = "", list: str = "", status: str = "", q: str = ""):
+def asset_list(type: str = "", list: str = "", status: str = "", q: str = "", platform: str = ""):
     st = {s["asset_id"]: s for s in assets.stats()}
-    rows = assets.listing(type, list, status, q)
+    rows = assets.listing(type, list, status, q, platform=platform)
     for r in rows:
         r["stats"] = st.get(r["id"])
     return {"assets": rows, "types": assets.TYPES, "lists": assets.LISTS}
@@ -158,8 +158,8 @@ def asset_rollback(aid: int, body: dict, staff: dict = Depends(perm("assets.edit
 
 
 @router.get("/assets-export", dependencies=[Depends(perm("assets.edit"))])
-def asset_export(fmt: str = "json"):
-    return PlainTextResponse(assets.export(fmt), media_type="text/csv" if fmt == "csv" else "application/json")
+def asset_export(fmt: str = "json", platform: str = ""):
+    return PlainTextResponse(assets.export(fmt, platform), media_type="text/csv" if fmt == "csv" else "application/json")
 
 
 @router.post("/assets-import")
@@ -213,8 +213,8 @@ def vec_stats():
 
 
 @router.get("/vectors/{kb}", dependencies=[Depends(perm("kb.read"))])
-def vec_list(kb: str, q: str = ""):
-    return vectors.listing(kb, q)
+def vec_list(kb: str, q: str = "", platform: str = ""):
+    return vectors.listing(kb, q, platform=platform)
 
 
 @router.post("/vectors")
@@ -247,8 +247,10 @@ def vec_policy(staff: dict = Depends(perm("kb.edit"))):
 
 
 @router.get("/vectors-search", dependencies=[Depends(perm("kb.read"))])
-def vec_search(q: str, mode: str = "hybrid", kb: str = "", k: int = 8):
-    return vectors.search(q, (kb,) if kb else vectors.KBS, min(k, 50), mode if mode in ("bm25", "vector", "hybrid") else "hybrid")
+def vec_search(q: str, mode: str = "hybrid", kb: str = "", k: int = 8, platform: str = ""):
+    """platform 为空 = 全部平台（后台全局检索）；指定后只看公共知识 + 该平台条目。"""
+    return vectors.search(q, (kb,) if kb else vectors.KBS, min(k, 50), mode if mode in ("bm25", "vector", "hybrid") else "hybrid",
+                          platform=platform or None)
 
 
 # ---------------- 模型 ----------------
@@ -360,8 +362,8 @@ def label_hard():
 
 
 @router.get("/labels/export", dependencies=[Depends(perm("label.export"))])
-def label_export(include_synthetic: bool = False):
-    rows = labels.export(include_synthetic)
+def label_export(include_synthetic: bool = False, platform: str = ""):
+    rows = labels.export(include_synthetic, platform)
     return PlainTextResponse("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), media_type="application/x-ndjson")
 
 

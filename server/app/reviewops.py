@@ -195,6 +195,7 @@ def queue(limit: int = 300, names: set[str] | None = None) -> list[dict]:
             + min(prior, 5) * 4 + min(item["waited_min"] / h, 2) * 50 + (50 if item["handle_overdue"] else 0) \
             + (40 if item["response_overdue"] else 0) - (30 if c["status"] == "needs_evidence" else 0)
         out.append({"id": c["id"], "no": c["no"], "kind": c["kind"], "status": c["status"], "scenario": c["scenario"],
+                    "platform_id": c.get("platform_id") or "default",
                     **item, "tier": tier(c, pol, cfg), "forced": forced(c, cfg),
                     "proposed": [c["final_rule"], c["final_penalty"]], "heavy": heavy, "prior_violations": prior,
                     "waited_h": round(item["waited_min"] / 60, 2), "sla_h": round(h / 60, 2),

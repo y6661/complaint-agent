@@ -115,6 +115,7 @@
       <button data-tab="sexp">策略实验与黄金集</button>
       <button data-tab="drscope">容灾与数据范围</button>
       <div class="grp">系统</div>
+      <button data-tab="platforms">业务平台</button>
       <button data-tab="ops">运维</button>
       <button data-tab="audit">审计日志</button>
       <button data-tab="community">社区数据</button>
@@ -153,7 +154,8 @@ const pagePermissions = {
   events: "event.read", release: "release.read", caps: "capability.read", grants: "grant.manage", ruleedit: "rules.read",
   train: "model.read", kbgov: "kb.read", llmgov: "llm.costs.read",
   wf: "workflow.read", fusion: "fusion.read", penalty: "penalty.read",
-  cockpit: "cockpit.read", revops: "review.queue", sexp: "experiment.read", drscope: "dr.read"
+  cockpit: "cockpit.read", revops: "review.queue", sexp: "experiment.read", drscope: "dr.read",
+  platforms: "platform.read"
 };
 function showLogin() {
   sessionEpoch++;
@@ -218,7 +220,7 @@ function show(tab) {
     models: modelsView, exp: expView, llm: llmView, ops: opsView, data: () => dataView(),
     events: () => eventsView(), release: () => releaseView(), caps: capsView, grants: grantsView, ruleedit: ruleEditView,
     train: trainView, kbgov: kbGovView, llmgov: llmGovView, wf: wfView, fusion: fusionView, penalty: penaltyView,
-    cockpit: cockpitView, revops: revOpsView, sexp: sexpView, drscope: drView})[tab]();
+    cockpit: cockpitView, revops: revOpsView, sexp: sexpView, drscope: drView, platforms: platformsView})[tab]();
 }
 
 // ---------- 会话 ----------
@@ -1457,6 +1459,65 @@ async function scEdit(name) {
   let spec = null; if (t.trim()) { try { spec = JSON.parse(t); } catch (e) { alert("不是合法 JSON"); return; } }
   await api(`/admin/api/scopes/${encodeURIComponent(name)}`, {method: "PUT", body: JSON.stringify({spec})}); drView();
 }
+
+// ---------- V2.1 业务平台（多租户接入） ----------
+const PSTATUS = {active: "启用", disabled: "停用"}, OBST = {pending: "待投递", failed: "重试中", sent: "已送达", dead: "已放弃"};
+async function platformsView() {
+  const d = await api("/admin/api/platforms"), ob = await api("/admin/api/platforms/outbox");
+  const mg = ME.perms.includes("platform.manage");
+  single(`<h3>业务平台</h3><p class="muted">每个接入的业务系统是一个平台，数据按平台隔离（案件、用户、内容、检索、风险资产、导出都只落在本平台）。
+      默认平台 default 是原有的小程序论坛。回推只发结论和建议动作（external_write=false），是否执行由平台自己决定。
+      当前可用的终端用户登录方式：${esc(d.login_methods.join("、") || "无")}。</p>
+    <table><tr><th>ID</th><th>名称</th><th>状态</th><th>适配器</th><th>回调地址</th><th>案件</th><th>用户</th><th>密钥版本</th><th></th></tr>${d.platforms.map(p =>
+      `<tr><td>${esc(p.id)}</td><td>${esc(p.name)}</td><td>${esc(PSTATUS[p.status] || p.status)}</td><td>${esc(p.adapter)}${p.adapter_state ?
+        `<div class="muted">上次拉取 ${esc(p.adapter_state.last_run || "-")} ${esc(p.adapter_state.last_error || "")}</div>` : ""}</td>
+       <td>${p.id === "default" ? "-" : esc(p.callback_url || "（平台主动拉取）")}</td><td>${p.cases}</td><td>${p.users}</td><td>${p.id === "default" ? "-" : p.key_version}</td>
+       <td>${mg && p.id !== "default" ? `<button class="btn ghost" onclick="platformEdit('${esc(p.id)}')">修改</button>
+         <button class="btn ghost" onclick="platformRotate('${esc(p.id)}')">轮换密钥</button>
+         <button class="btn ghost" onclick="platformToggle('${esc(p.id)}','${p.status === "active" ? "disabled" : "active"}')">${p.status === "active" ? "停用" : "启用"}</button>
+         ${p.adapter === "http_readonly" ? `<button class="btn ghost" onclick="platformSync('${esc(p.id)}')">立即拉取</button>` : ""}` : ""}</td></tr>`).join("")}</table>
+    ${mg ? `<div class="row"><input id="np-id" placeholder="平台 ID（小写字母开头）" style="width:180px"><input id="np-name" placeholder="名称" style="width:160px">
+      <input id="np-cb" placeholder="回调地址 https://…（可空）" style="width:260px"><button class="btn" onclick="platformCreate()">新建平台</button></div>
+      <div id="np-keys"></div>` : ""}
+    <h4>回推消息</h4><p class="muted">${ob.stats.map(x => `${esc(x.platform_id)} ${esc(OBST[x.status] || x.status)} ${x.n}`).join("；") || "暂无"}</p>
+    <table><tr><th>#</th><th>平台</th><th>类型</th><th>状态</th><th>尝试</th><th>下次</th><th>最近错误</th><th></th></tr>${ob.items.slice(0, 100).map(o =>
+      `<tr><td>${o.id}</td><td>${esc(o.platform_id)}</td><td>${esc(o.kind)}</td><td>${esc(OBST[o.status] || o.status)}</td><td>${o.attempts}</td>
+       <td>${esc(o.next_at || "-")}</td><td>${esc(o.last_error || "")}</td>
+       <td>${mg && o.status === "dead" ? `<button class="btn ghost" onclick="outboxRetry(${o.id})">重新投递</button>` : ""}</td></tr>`).join("") ||
+      "<tr><td colspan=8 class=muted>暂无</td></tr>"}</table>`);
+}
+function showKeys(r) {
+  $("#np-keys").innerHTML = `<div class="summary"><b>${esc(r.id)} 的密钥（只显示这一次）</b>
+    user_token_secret：<code>${esc(r.keys.user_token_secret)}</code>
+    events_secret：<code>${esc(r.keys.events_secret)}</code>
+    ${esc(r.keys.note)}</div>`;
+}
+async function platformCreate() {
+  const r = await api("/admin/api/platforms", {method: "POST", body: JSON.stringify({id: $("#np-id").value.trim(),
+    name: $("#np-name").value.trim(), callback_url: $("#np-cb").value.trim()})});
+  await platformsView(); showKeys(r);
+}
+async function platformRotate(pid) {
+  if (!confirm(`轮换 ${pid} 的密钥？旧密钥立即失效，平台需要同步更新配置。`)) return;
+  const r = await api(`/admin/api/platforms/${encodeURIComponent(pid)}/rotate`, {method: "POST"});
+  await platformsView(); showKeys(r);
+}
+async function platformToggle(pid, status) {
+  if (status === "disabled" && !confirm(`停用 ${pid}？该平台的事件接口和用户登录会立即拒绝。`)) return;
+  await api(`/admin/api/platforms/${encodeURIComponent(pid)}`, {method: "POST", body: JSON.stringify({status})}); platformsView();
+}
+async function platformEdit(pid) {
+  const d = await api("/admin/api/platforms"), p = d.platforms.find(x => x.id === pid);
+  const t = prompt(`修改 ${pid}（JSON：name / callback_url / adapter / config）`, JSON.stringify({name: p.name, callback_url: p.callback_url,
+    adapter: p.adapter, config: p.config}));
+  if (t === null) return;
+  let b; try { b = JSON.parse(t); } catch (e) { alert("不是合法 JSON"); return; }
+  await api(`/admin/api/platforms/${encodeURIComponent(pid)}`, {method: "POST", body: JSON.stringify(b)}); platformsView();
+}
+async function platformSync(pid) {
+  const r = await api(`/admin/api/platforms/${encodeURIComponent(pid)}/sync`, {method: "POST"}); alert(JSON.stringify(r, null, 1)); platformsView();
+}
+async function outboxRetry(oid) { await api(`/admin/api/platforms/outbox/${oid}/retry`, {method: "POST"}); platformsView(); }
 
 async function opsView() {
   const d = await api("/admin/api/dashboard");
