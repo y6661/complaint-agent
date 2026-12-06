@@ -102,5 +102,96 @@ class Upgrade(unittest.TestCase):
         self.assertTrue(list(Path(d, "knowledge").glob("*.md")))
 
 
+def load_launcher():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ca_launcher", ROOT / "installer" / "launcher.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Installer(unittest.TestCase):
+    """V2.1 P8：Windows 安装包。完整的安装 / 升级 / 卸载流程由 installer/verify_install.py 在真实安装包上验证，
+    这里检查安装脚本的安全约束和启动器的进程保护（不需要 Inno Setup）。"""
+
+    def test_iss_keeps_data_and_only_touches_program_dir(self):
+        raw = (ROOT / "installer" / "ComplaintAgent.iss").read_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), "含中文，必须 UTF-8 BOM")
+        s = raw.decode("utf-8-sig")
+        self.assertIn("PrivilegesRequired=lowest", s)
+        for sec in ("InstallDelete", "UninstallDelete"):
+            body = s.split(f"[{sec}]")[1].split("\n[")[0]
+            names = re.findall(r'Name:\s*"([^"]+)"', body)
+            self.assertEqual(sorted(names), ['{app}\\python', '{app}\\server'], f"{sec} 只能删程序文件")
+        self.assertNotRegex(s.split("[Code]")[0], r"(?i)localappdata\}\\ComplaintAgent\\data\"?\s*;?\s*Flags:.*delete")
+        code = s.split("[Code]")[1]
+        self.assertIn("not UninstallSilent", code, "静默卸载必须保留数据")
+        self.assertIn("MB_DEFBUTTON2", code, "删除数据的默认按钮必须是“否”")
+        self.assertEqual(code.count("DelTree("), 1)
+        self.assertIn("--stop", code)
+
+    def test_build_script_pins_python_and_disables_user_site(self):
+        b = (ROOT / "installer" / "build.ps1").read_bytes()
+        b.decode("ascii")
+        s = b.decode()
+        self.assertRegex(s, r'PythonSha256 = "[0-9a-f]{64}"')
+        self.assertIn("Get-FileHash $PythonZip", s)
+        self.assertIn("--only-binary=:all:", s)
+        self.assertIn("requirements-core-lock.txt", s)
+        pth_line = [ln for ln in s.splitlines() if "WriteAllText($pth" in ln][0]
+        self.assertNotIn("import site", pth_line, "不能启用 site：用户的 pip --user 包会覆盖内置依赖")
+        self.assertIn("refusing to package", s)
+        (ROOT / "installer" / "launcher.py").read_bytes().decode("ascii")
+        self.assertIn("build/", (ROOT / ".gitignore").read_text(encoding="utf-8"))
+
+    def test_launcher_data_dir_and_port(self):
+        L = load_launcher()
+        old = {k: os.environ.get(k) for k in ("DATA_DIR", "LOCALAPPDATA", "CA_PORT")}
+        try:
+            os.environ.pop("DATA_DIR", None)
+            os.environ["LOCALAPPDATA"] = r"C:\x\lad"
+            self.assertEqual(L.data_dir(), Path(r"C:\x\lad") / "ComplaintAgent" / "data")
+            os.environ["DATA_DIR"] = r"D:\ca"
+            self.assertEqual(L.data_dir(), Path(r"D:\ca"))
+            os.environ["CA_PORT"] = "80"
+            with self.assertRaises(SystemExit):
+                L.port()
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    @unittest.skipUnless(os.name == "nt", "Windows 进程检查")
+    def test_launcher_stop_only_kills_its_own_python(self):
+        L = load_launcher()
+        d = tempfile.mkdtemp(prefix="launcher-stop-")
+        old = os.environ.get("DATA_DIR")
+        os.environ["DATA_DIR"] = d
+        other = subprocess.Popen(["ping", "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL)
+        ours = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            Path(d, "server.pid").write_text(json.dumps({"pid": other.pid}), encoding="utf-8")
+            self.assertEqual(L.stop(), 0)
+            self.assertIsNone(other.poll(), "别的程序（不是本安装的 python.exe）绝不能被结束")
+            self.assertFalse(Path(d, "server.pid").exists())
+            Path(d, "server.pid").write_text("garbage", encoding="utf-8")
+            self.assertEqual(L.stop(), 0)
+            self.assertIsNone(other.poll())
+            Path(d, "server.pid").write_text(json.dumps({"pid": ours.pid}), encoding="utf-8")
+            self.assertEqual(L.stop(), 0)
+            self.assertIsNotNone(ours.wait(timeout=15), "本安装的 python.exe 应被结束")
+        finally:
+            for p in (other, ours):
+                if p.poll() is None:
+                    p.kill()
+                p.wait(timeout=15)
+            if old is None:
+                os.environ.pop("DATA_DIR", None)
+            else:
+                os.environ["DATA_DIR"] = old
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
