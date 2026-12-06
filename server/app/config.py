@@ -21,6 +21,17 @@ ADMIN_DIR = SERVER_DIR / "admin"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "complaint.db"
 
+# V2.1 P6：首次启动配置向导写入的本地配置（DATA_DIR/config.local.json）。只补环境变量里没有的项：
+# 环境变量 / server/.env 永远优先，所以 Docker、手工部署的做法不受影响。
+LOCAL_CONFIG = DATA_DIR / "config.local.json"
+LOCAL_KEYS = ("APP_ENV", "ADMIN_TOKEN", "COMMUNITY_NAME", "SERVICE_CONTACT", "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
+              "WX_APPID", "WX_SECRET", "CORS_ORIGINS")
+if LOCAL_CONFIG.exists() and not DEMO_MODE:
+    import json as _json
+    for _k, _v in (_json.loads(LOCAL_CONFIG.read_text(encoding="utf-8")).get("env") or {}).items():
+        if _k in LOCAL_KEYS and isinstance(_v, str) and _v and not os.environ.get(_k, "").strip():
+            os.environ[_k] = _v
+
 
 def env(name: str, default: str = "") -> str:
     return os.getenv(name, default).strip()
@@ -72,8 +83,15 @@ def validate_http_config():
         raise RuntimeError("演示模式只能在 development / test 环境运行，不能用于预发布或生产")
     if bool(WX_APPID) != bool(WX_SECRET):
         raise RuntimeError("必须同时配置 WX_APPID 和 WX_SECRET，设备登录仅限显式开发环境")
-    if strict() and (not ADMIN_TOKEN or len(ADMIN_TOKEN) < 16):
+    if strict() and ADMIN_TOKEN and len(ADMIN_TOKEN) < 16:
         raise RuntimeError("生产管理口令至少需要 16 个字符")
+    if strict() and STAFF_TOKENS and not ADMIN_TOKEN:
+        raise RuntimeError("配置了员工账号但没有管理员口令（ADMIN_TOKEN）")
+    # 没有任何管理口令：进入首次配置模式（只有本机能打开 /setup，后台无人能登录），不再直接拒绝启动
+
+
+def needs_setup() -> bool:
+    return not DEMO_MODE and not ADMIN_TOKEN and not STAFF_TOKENS
 
 # 社区信息（演示用，可改成你自己的论坛）
 COMMUNITY_NAME = env("COMMUNITY_NAME", "示例论坛")

@@ -275,6 +275,10 @@ def supplement(no: str, body: NoteIn, uid: str = Depends(current_user)):
 # ================= 管理后台 =================
 @app.get("/admin")
 def admin_page():
+    from . import setup_wizard
+    if setup_wizard.active():  # V2.1 P6：还没有任何后台口令 → 先完成首次配置
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse("<p>还没有完成首次配置。请在服务器本机浏览器打开 <a href='/setup'>/setup</a>。</p>")
     return FileResponse(config.ADMIN_DIR / "index.html")
 
 
@@ -936,3 +940,14 @@ if config.DEMO_MODE:
     @app.on_event("startup")
     def _demo_seed():
         _demo.seed()
+
+# ================= V2.1 P6：首次启动配置向导（只在没有任何后台口令时出现，只接受本机访问） =================
+from . import setup_wizard as _setup  # noqa: E402
+
+app.include_router(_setup.router)
+
+
+@app.on_event("startup")
+def _setup_code():
+    if _setup.active():
+        _setup.new_code()
