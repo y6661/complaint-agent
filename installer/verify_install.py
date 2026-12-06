@@ -154,11 +154,11 @@ def sha(p: Path) -> str:
 
 
 def make_v20_data(sb: Sandbox) -> Path:
-    """V2.0 data: run the main-branch server code (before V2.1) once against an empty data dir."""
+    """V2.0 data: run the last V2.0 commit (310adaa, override with CA_V20_REF) once against an empty data dir."""
     src = sb.root / "v20src"
     src.mkdir()
     arc = sb.root / "v20.tar"
-    subprocess.run(["git", "-C", str(ROOT), "archive", "-o", str(arc), "main", "server/app", "server/knowledge",
+    subprocess.run(["git", "-C", str(ROOT), "archive", "-o", str(arc), os.environ.get("CA_V20_REF", "310adaa"), "server/app", "server/knowledge",
                     "server/mockdata", "server/rules.default.json", "server/admin"], check=True)
     with tarfile.open(arc) as t:
         t.extractall(src, filter="data")
