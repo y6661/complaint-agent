@@ -79,6 +79,9 @@ def tick() -> list[dict]:
     if _due("outbox", EVERY.get("outbox", 1)):  # V2.1：回推队列（只投到平台自己配置的回调地址）
         from . import outbox
         done.append(_run("outbox", outbox.deliver_due))
+    from . import adapters
+    for pid in adapters.due():  # V2.1：只读拉取适配器（poll_minutes>0 的平台；默认不开启）
+        done.append(_run(f"adapter:{pid}", lambda pid=pid: adapters.sync(pid)))
     return done
 
 

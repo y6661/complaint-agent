@@ -174,6 +174,11 @@ async def post_event(request: Request):
         ev = json.loads(body or b"{}")
     except ValueError:
         raise HTTPException(400, "请求体不是 JSON")
+    return process(pid, ev)
+
+
+def process(pid: str, ev) -> dict:
+    """处理一个事件（推送接口和只读拉取适配器共用同一套校验、幂等和隔离逻辑）。错误抛 HTTPException。"""
     if not isinstance(ev, dict):
         raise HTTPException(400, "请求体须为对象")
     eid, typ, data = ev.get("event_id"), ev.get("type"), ev.get("data")

@@ -95,8 +95,10 @@ def create(pid: str, name: str, actor: str, callback_url: str = "", adapter: str
         raise ValueError("需要平台名称")
     _check_callback(callback_url)
     from . import adapters
-    if adapter not in adapters.KINDS:
-        raise ValueError("适配器只能是：" + "/".join(adapters.KINDS))
+    if adapter not in adapters.KINDS or adapter == "local":
+        raise ValueError("新平台的适配器只能是 pushed 或 http_readonly（local 只属于默认平台）")
+    if adapter == "http_readonly":
+        raise ValueError("只读拉取平台请先用 pushed 创建，再在修改里同时设置 adapter 和 config（含 base_url）")
     db.x("""INSERT INTO platforms(id,name,status,callback_url,adapter,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)""",
          (pid, name.strip()[:60], "active", callback_url, adapter, actor, db.now(), db.now()))
     _audit(actor, "创建业务平台", {"platform": pid, "name": name, "adapter": adapter})
@@ -126,15 +128,15 @@ def update(pid: str, actor: str, *, name: str | None = None, status: str | None 
     if callback_url is not None:
         _check_callback(callback_url)
         ch["callback_url"] = callback_url
+    from . import adapters
     if adapter is not None:
-        from . import adapters
-        if adapter not in adapters.KINDS:
-            raise ValueError("适配器只能是：" + "/".join(adapters.KINDS))
+        if adapter not in adapters.KINDS or (adapter == "local") != (pid == DEFAULT):
+            raise ValueError("适配器不合法（local 只属于默认平台）")
         ch["adapter"] = adapter
-    if config_ is not None:
-        from . import adapters
-        adapters.validate_config(adapter or p["adapter"], config_)
-        ch["config"] = json.dumps(config_, ensure_ascii=False)
+    if adapter is not None or config_ is not None:
+        cfg = config_ if config_ is not None else p["config"]
+        adapters.validate_config(adapter or p["adapter"], cfg)
+        ch["config"] = json.dumps(cfg, ensure_ascii=False)
     if ch:
         ch["updated_at"] = db.now()
         db.x(f"UPDATE platforms SET {', '.join(k + '=?' for k in ch)} WHERE id=?", (*ch.values(), pid))

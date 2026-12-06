@@ -7,7 +7,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import db, outbox, platforms
+from . import adapters, db, outbox, platforms
 from .main import actor, perm
 
 router = APIRouter(prefix="/admin/api")
@@ -39,7 +39,8 @@ class PlatformEdit(BaseModel):
 def platform_list(staff: dict = Depends(perm("platform.read"))):
     counts = {r["platform_id"]: r["n"] for r in db.q("SELECT platform_id, COUNT(*) n FROM cases GROUP BY platform_id")}
     users = {r["platform_id"]: r["n"] for r in db.q("SELECT platform_id, COUNT(*) n FROM c_users GROUP BY platform_id")}
-    items = [{**p, "cases": counts.get(p["id"], 0), "users": users.get(p["id"], 0)} for p in platforms.listing()]
+    items = [{**p, "cases": counts.get(p["id"], 0), "users": users.get(p["id"], 0),
+              "adapter_state": adapters.state(p["id"]) if p["adapter"] == "http_readonly" else None} for p in platforms.listing()]
     return {"platforms": items, "login_methods": platforms.login_methods(), "outbox": outbox.stats()}
 
 
@@ -61,6 +62,12 @@ def platform_edit(pid: str, body: PlatformEdit, staff: dict = Depends(perm("plat
         raise HTTPException(400, "默认平台不能停用")
     return _call(platforms.update, pid, actor(staff), name=body.name, status=body.status, callback_url=body.callback_url,
                  adapter=body.adapter, config_=body.config)
+
+
+@router.post("/platforms/{pid}/sync")
+def platform_sync(pid: str, staff: dict = Depends(perm("platform.manage"))):
+    """手动触发只读适配器拉取一次。"""
+    return _call(adapters.sync, pid, actor(staff))
 
 
 @router.get("/platforms/outbox")

@@ -379,5 +379,81 @@ class P3Events(Base):
         self.client.post("/admin/api/platforms/beta", headers=H(), json={"callback_url": ""}).raise_for_status()
 
 
+class P4Adapters(Base):
+    def test_sdk_interoperates(self):
+        import importlib.util
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location("ca_client", Path(main.config.SERVER_DIR).parent / "examples" / "generic-platform" / "ca_client.py")
+        sdk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sdk)
+
+        def transport(method, url, headers, body):
+            path = url.split("testserver", 1)[1]
+            r = self.client.request(method, path, content=body or None, headers=headers)
+            return r.status_code, r.json()
+        c = sdk.Client("http://testserver", "acme", platforms.secret("acme", "events"), transport=transport)
+        self.assertEqual(c.upsert_content("sdk-c1", "sdk1", "sdkauthor", "SDK 推送的内容")[0], 200)
+        st, body = c.report("sdk-r1", "sdkrep", "content", "sdk1", "测试")
+        self.assertEqual(st, 200, body)
+        self.assertEqual(c.report("sdk-r1", "sdkrep", "content", "sdk1", "测试")[1]["case_no"], body["case_no"])
+        self.assertEqual(c.case(body["case_no"])[1]["status"], "received")
+        tok = sdk.issue_user_token("acme", "sdk-user", platforms.secret("acme", "user_token"))
+        self.assertEqual(self.client.post("/api/login", json={"platform_token": tok}).status_code, 200)
+        raw = b'{"id":1}'
+        ts = str(int(time.time()))
+        hdr = {"X-CA-Timestamp": ts, "X-CA-Signature": outbox.sign(platforms.secret("acme", "events"), ts, raw)}
+        self.assertTrue(sdk.verify_callback(platforms.secret("acme", "events"), hdr, raw))
+        self.assertFalse(sdk.verify_callback(platforms.secret("beta", "events"), hdr, raw))
+
+    def test_readonly_adapter_boundaries_and_sync(self):
+        from app import adapters
+        self.client.post("/admin/api/platforms", headers=H(), json={"id": "ro", "name": "只读平台"}).raise_for_status()
+        bad = [{"base_url": "http://ro.example.com"}, {"base_url": "https://ro.example.com/?token=abc"},
+               {"base_url": "https://ro.example.com", "token_env": "abc-secret-token-value"},
+               {"base_url": "https://ro.example.com", "poll_minutes": -1}, {"base_url": "https://ro.example.com", "x": 1}]
+        for cfg in bad:
+            r = self.client.post("/admin/api/platforms/ro", headers=H(), json={"adapter": "http_readonly", "config": cfg})
+            self.assertEqual(r.status_code, 400, cfg)
+        self.assertEqual(self.client.post("/admin/api/platforms/ro", headers=H(), json={"adapter": "local"}).status_code, 400)
+        self.assertEqual(self.client.post("/admin/api/platforms/ro", headers=H(), json={"adapter": "http_readonly"}).status_code, 400,
+                         "切换为只读适配器必须同时给出合法配置")
+        os.environ["RO_PLATFORM_TOKEN"] = "ro-test-token-value"
+        r = self.client.post("/admin/api/platforms/ro", headers=H(), json={"adapter": "http_readonly", "config": {
+            "base_url": "https://ro.example.com/api", "token_env": "RO_PLATFORM_TOKEN"}})
+        self.assertEqual(r.status_code, 200, r.text)
+        pages = {"": {"items": [{"event_id": "ro-1", "type": "content.upsert", "data": {"id": "r1", "kind": "post", "author": "ra",
+                                                                                         "content": "只读拉取的内容"}},
+                                {"event_id": "ro-2", "type": "report.created", "data": {"reporter": "rb", "target": {"kind": "content", "id": "r1"},
+                                                                                          "reason": "广告"}},
+                                {"event_id": "ro-bad", "type": "nope", "data": {}}], "next_cursor": "c2"},
+                 "c2": {"items": [{"event_id": "ro-3", "type": "user.upsert", "data": {"id": "rc"}}], "next_cursor": ""}}
+        seen = []
+
+        def transport(url, headers):
+            seen.append((url, headers))
+            q = dict(x.split("=", 1) for x in url.split("?", 1)[1].split("&") if "=" in x)
+            return pages[q.get("cursor", "")]
+        out = adapters.sync("ro", "staff:admin", transport)
+        self.assertEqual((out["pulled"], out["rejected"]), (3, 1), out)
+        self.assertTrue(all(u.startswith("https://ro.example.com/api/events?") for u, _ in seen))
+        self.assertEqual(seen[0][1]["Authorization"], "Bearer ro-test-token-value")
+        self.assertEqual(cm.get_content("ro:r1")["platform_id"], "ro")
+        self.assertEqual(adapters.state("ro")["cursor"], "")
+        out2 = adapters.sync("ro", "staff:admin", transport)  # 游标走完后重新从头拉：已处理的事件按幂等跳过
+        self.assertEqual(out2["pulled"], 0)
+        blob = json.dumps(db.q("SELECT detail FROM audit WHERE platform_id='ro'")) + json.dumps(platforms.get("ro"))
+        self.assertNotIn("ro-test-token-value", blob, "访问令牌不能落库或进审计")
+        src = adapters.ReadOnlyEventSource(platforms.get("ro")["config"], transport)
+        for call in (lambda: src.request("POST", "/events"), lambda: src.request("DELETE", "/events"), lambda: src.get("/users", {})):
+            with self.assertRaises(PermissionError):
+                call()
+        # 拉取失败：记录错误，不抛出，游标不丢
+        adapters.sync("ro", "staff:admin", lambda u, h: (_ for _ in ()).throw(OSError("down")))
+        self.assertIn("OSError", adapters.state("ro")["last_error"])
+        self.assertEqual(adapters.due(), [], "默认不定时拉取")
+        self.assertEqual(self.client.post("/admin/api/platforms/acme/sync", headers=H()).status_code, 400)
+        os.environ.pop("RO_PLATFORM_TOKEN", None)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
