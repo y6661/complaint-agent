@@ -467,7 +467,7 @@ class AdminPage(unittest.TestCase):
         self.assertIn("platforms: platformsView", html)
         body = html.split("async function platformsView()")[1].split("async function opsView()")[0]
         self.assertIn('ME.perms.includes("platform.manage")', body)
-        routes = [getattr(r, "path", "") for r in main.app.routes]
+        routes = list(main.app.openapi()["paths"])
         found = re.findall(r'["`](/admin/api/platforms[^"`?]*)', body)
         self.assertGreaterEqual(len(found), 5)
         for path in found:
