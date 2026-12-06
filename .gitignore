@@ -4,3 +4,7 @@ server/data/
 __pycache__/
 *.pyc
 miniprogram/project.private.config.json
+server/data-demo/
+server/data.local/
+dist/
+build/

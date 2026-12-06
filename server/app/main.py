@@ -925,3 +925,14 @@ app.include_router(_v21_router)
 from .events_api import router as _events_router  # noqa: E402
 
 app.include_router(_events_router)
+
+# ================= V2.1 P5：演示模式（DEMO_MODE=1，不调用模型、单独数据目录） =================
+if config.DEMO_MODE:
+    from . import demo as _demo  # noqa: E402
+
+    _demo.install()
+    _demo.mount(app)
+
+    @app.on_event("startup")
+    def _demo_seed():
+        _demo.seed()
