@@ -1,5 +1,14 @@
 # 方案 B 开发与验收
 
+## 研究、联合和独立分发同步
+
+认知基线是导入自 `957d1a5` 的 `cognition.investigate_cognitively()`。三种方案 B 交付共用同一份 `research/plan_b` 目录。研究和独立分发可用标准库启动离线演示与消融。联合版启用模型的异常预警与经过平台鉴权的举报调查以此函数执行，通过原有签名事件、模型调用与记账、权限及风险事件中心交接。方案 A 原版仍按原安装方式交付。
+
+- 研究及独立分发运行 `python -m research.plan_b --cognitive-demo` 可查看反证后的问题重构，运行 `python -m research.plan_b --evaluate-cognition` 可重现实验。旧 CLI 的 `--adaptive-demo` 和 `--reasoning-demo` 用于历史对照。
+- 联合版运行 `python -m server.tools.plan_ab_demo`。它提交签名事件，模拟模型反馈并读取有权限的复核详情。真实服务使用 `start-ab.bat` 或 `python -m uvicorn server.app.main:app --host 127.0.0.1 --port 8790`。
+- 联合版的认知调查收据标记 `cognitive_investigation`。未授权模型的异常仍可启用统计回退并标记 `statistical_fallback`。有生产模型权限并不代表证据充分，报告依旧保留人工复核。运行详情、配置和下载入口见 [联合版交付说明](https://github.com/y6661/complaint-agent/blob/research/plan-ab-distribution/distribution/README.md)。
+- 集成测试通过模拟模型验证事件分流、租户隔离、独立观察、反证、重构、UNKNOWN、回合及每日预算、撤权和人工交接。付费模型与生产数据未用作本次测试输入。
+
 ## 认知调查闭环
 
 本轮只在 `research/plan_b` 开发。在独立研究分支复用既有统计观察、证据账本、预算和可替换模型回调。

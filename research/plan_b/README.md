@@ -57,4 +57,6 @@ python -m unittest research.plan_b.test_engine research.plan_b.test_adaptive -v
 
 ## 语义调查与问题修订
 
-研究分支提供根据当前证据生成与调度调查任务的独立入口。运行 `python -m research.plan_b --cognitive-demo` 查看离线反馈模拟，运行 `python -m research.plan_b --evaluate-cognition` 查看冻结场景的消融。接口约束及结果见 [开发与验收](DEVELOPMENT.md#认知调查闭环)。
+研究分支提供根据当前证据生成与调度调查任务的独立入口。运行 `python -m research.plan_b --cognitive-demo` 查看独立观察、反证与问题重构的离线反馈模拟，运行 `python -m research.plan_b --evaluate-cognition` 查看冻结场景的消融。接口约束及结果见 [开发与验收](DEVELOPMENT.md#认知调查闭环)。
+
+联合版模型路由与独立分发共用本目录。服务启动、授权与下载见 [交付说明](https://github.com/y6661/complaint-agent/blob/research/plan-ab-distribution/distribution/README.md)。

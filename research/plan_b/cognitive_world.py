@@ -6,7 +6,7 @@ from .cognitive_tools import Tool, ToolGrant
 from .evaluate import synthetic_case
 
 # Separate manifests. These fixed seeds are synthetic evaluation scenarios, not business data.
-DEVELOPMENT = ((17, "single"), (23, "hidden"))
+DEVELOPMENT = ((17, "single"), (23, "hidden"), (31, "bad_frame"))
 FINAL = ((42311, "single"), (85081, "single"), (92147, "compound"), (27631, "compound"),
          (55313, "bad_frame"), (72307, "bad_frame"), (31039, "unidentifiable"), (69661, "unidentifiable"))
 

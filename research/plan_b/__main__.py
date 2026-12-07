@@ -44,7 +44,7 @@ def main():
         if args.evaluate_cognition:
             result = evaluate()
         else:
-            case = world(*DEVELOPMENT[0])
+            case = world(*DEVELOPMENT[-1])
             result = investigate_cognitively(case.payload, case.grant, observation_planner,
                                              tools=case.tools, limits=LIMITS)
             result["planner_source"] = "offline_feedback_simulator"
