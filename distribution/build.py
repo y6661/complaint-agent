@@ -32,7 +32,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("dist"))
     parser.add_argument("--combined-ref", default="HEAD")
+    parser.add_argument("--check-plan-b", nargs=2, metavar=("RESEARCH_REF", "STANDALONE_REF"),
+                        help="compare the Plan B directory across three committed editions without exporting")
     options = parser.parse_args()
+    if options.check_plan_b:
+        revisions = [options.combined_ref, *options.check_plan_b]
+        hashes = [git("rev-parse", f"{revision}:research/plan_b").decode().strip() for revision in revisions]
+        if len(set(hashes)) != 1:
+            parser.error("Plan B directory trees differ: " + ", ".join(f"{ref}={tree}" for ref, tree in zip(revisions, hashes)))
+        print("Plan B directory tree " + hashes[0])
+        return
     options.output.mkdir(parents=True, exist_ok=True)
     a = {name: name for name in branch_files(A_BASELINE)}
     combined = {name: name for name in branch_files(options.combined_ref)}

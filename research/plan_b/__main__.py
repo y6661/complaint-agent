@@ -23,6 +23,8 @@ def main():
     mode.add_argument("--adaptive-demo", action="store_true")
     mode.add_argument("--reasoning-demo", action="store_true")
     mode.add_argument("--evaluate", action="store_true")
+    mode.add_argument("--evaluate-cognition", action="store_true")
+    mode.add_argument("--cognitive-demo", action="store_true")
     p.add_argument("--scope", type=Path, help="authorized offline scope for --event")
     p.add_argument("--journal", type=Path, help="append a sanitized review version to a local SQLite journal")
     p.add_argument("--proposals", type=Path, help="replay structured proposals with evidence references")
@@ -35,6 +37,19 @@ def main():
         p.error("--event requires a separate --scope file")
     if (args.journal or args.proposals) and not args.event:
         p.error("--journal and --proposals require --event")
+    if args.evaluate_cognition or args.cognitive_demo:
+        from .cognition import investigate_cognitively
+        from .cognitive_evaluate import LIMITS, evaluate, observation_planner
+        from .cognitive_world import DEVELOPMENT, world
+        if args.evaluate_cognition:
+            result = evaluate()
+        else:
+            case = world(*DEVELOPMENT[-1])
+            result = investigate_cognitively(case.payload, case.grant, observation_planner,
+                                             tools=case.tools, limits=LIMITS)
+            result["planner_source"] = "offline_feedback_simulator"
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
     if args.reasoning_demo:
         from .model_demo import demo
         print(json.dumps(demo(), ensure_ascii=False, indent=2))

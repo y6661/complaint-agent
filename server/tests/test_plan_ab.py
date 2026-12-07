@@ -40,8 +40,8 @@ class PlanABTests(unittest.TestCase):
             for pid in ("alpha", "bravo"):
                 for day, scenario in (("01", "spam"), ("02", "fraud")):
                     for i in range(192 if pid == "alpha" else 5):
-                        db.x("""INSERT INTO cases(platform_id,kind,reporter,target_kind,scenario,created_at,reason)
-                                VALUES(?,'report',?,'content',?,?,?)""",
+                        db.x("""INSERT INTO cases(platform_id,kind,reporter,target_kind,scenario,created_at,reason,status)
+                                VALUES(?,'report',?,'content',?,?,?,'dismissed')""",
                              (pid, f"private-account-{i}", scenario,
                               f"2026-01-{day} 09:12:00", "untrusted-private-text"))
 
@@ -145,25 +145,123 @@ class PlanABTests(unittest.TestCase):
         self.assertEqual(retry["plan"], "B")
         self.assertFalse(retry["idempotent"])
 
-    def test_aggregate_alert_routes_into_model_with_verified_metrics(self):
+    def test_aggregate_feedback_reframes_through_signed_event_and_reviewer_api(self):
+        from server.app import llm
+        from server.tools.plan_ab_demo import demo_planner
+
         Path(_DATA.name, "plan-ab.json").write_text(
             '{"enabled_platforms":["alpha"],"model_platforms":["alpha"]}')
+        calls = []
 
-        def fake_turn(context):
-            self.assertEqual(context["original_alert"]["baseline"], 192)
-            self.assertTrue(context["evidence"])
-            if context["model_hypotheses"]:
-                self.assertEqual(context["model_hypotheses"][0]["status"], "supported")
-                return {"action":"stop"}
-            return {"action":"hypothesis","mechanism":"The share tagged fraud increased",
-                    "cites":list(context["evidence"]), "revises":None,
-                    "test":{"operator":"category","fields":["scenario"],"label":["fraud"],"prediction":"increase"}}
+        model = object.__new__(llm.LLM)
+        model.model = "offline-feedback-simulation"
+        testcase = self
 
-        with patch.object(plan_ab, "_model_planner", return_value=fake_turn):
-            receipt = self.send("aggregate-model-alert").json()
-        self.assertEqual(receipt["engine"], "model_investigation")
+        class Transport:
+            def with_options(self, *, timeout, max_retries):
+                testcase.assertGreater(timeout, 0)
+                testcase.assertLessEqual(timeout, 4)
+                testcase.assertEqual(max_retries, 0)
+                return self
+
+            @property
+            def chat(self):
+                return SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+            def create(self, *, messages, max_tokens, **_options):
+                context = json.loads(messages[1]["content"])
+                calls.append(context)
+                testcase.assertIn("registered read-only tools", messages[0]["content"])
+                testcase.assertEqual(max_tokens, 768)
+                testcase.assertEqual(context["original_alert"]["current"], 900)
+                testcase.assertNotIn("private-account-", repr(context))
+                return SimpleNamespace(usage=SimpleNamespace(prompt_tokens=12, completion_tokens=3),
+                                       choices=[SimpleNamespace(message=SimpleNamespace(
+                                           content=json.dumps(demo_planner(context))))])
+
+        model.client = Transport()
+        with patch.object(plan_ab.config, "LLM_API_KEY", "test-only"), patch.object(
+                llm, "_envint", return_value=500), patch.object(llm, "get_llm", return_value=model):
+            receipt = self.send("aggregate-model-alert", data={**NOW, "current": 900}).json()
+        self.assertEqual(receipt["engine"], "cognitive_investigation")
         self.assertEqual(receipt["investigation_status"], "PARTIAL")
+        self.assertEqual(receipt["alert_verification"], "mismatch")
         self.assertEqual(receipt["root_cause_status"], "UNKNOWN")
+        self.assertFalse(receipt["auto_punish"] or receipt["external_write"])
+        self.assertTrue(receipt["human_review_required"])
+        self.assertGreaterEqual(len(calls), 3)
+        with TestClient(app) as reviewer:
+            reviewer.post("/admin/api/login", json={"password": "plan-ab-test-admin"}).raise_for_status()
+            response = reviewer.get(f"/admin/api/plan-ab/reviews/{receipt['risk_event_no']}?platform=alpha")
+            response.raise_for_status()
+            review = response.json()["evidence"]
+        self.assertEqual([row["status"] for row in review["model_hypotheses"]], ["contradicted", "supported"])
+        self.assertEqual([row["metric"] for row in review["problem_revisions"]],
+                         ["record_count", "unique_entity_count"])
+        self.assertTrue(review["model_hypotheses"][0]["counter_evidence"])
+        self.assertIn("incorrect_alert_premise", {row["reason"] for row in review["cognitive_failures"]})
+        self.assertTrue(any(step.get("lane") == "independent_open_observation" for step in review["trace"]))
+        self.assertTrue(review["requests_for_evidence"])
+
+    def test_model_round_budget_and_bad_tool_transfer_to_review(self):
+        Path(_DATA.name, "plan-ab.json").write_text(
+            '{"enabled_platforms":["alpha"],"model_platforms":["alpha"]}')
+        calls = []
+
+        def planner(context):
+            calls.append(context)
+            variable = f"candidate{len(calls)}"
+            return {"actions": [
+                {"action":"task","tool":"private_sql","arguments":{},"checks":[]},
+                {"action":"hypothesis","mechanism":"Needs additional evidence","entities":["report"],
+                 "variables":[variable,"result"],"links":[[variable,"changes","result"]],
+                 "covers":[],"cites":[],"members":[]},
+            ]}
+
+        with patch.object(plan_ab, "_model_planner", return_value=planner):
+            resp = self.send("bounded-cognition")
+        resp.raise_for_status()
+        receipt = resp.json()
+        self.assertEqual(receipt["engine"], "cognitive_investigation")
+        self.assertEqual(receipt["route_reason"], "model_round_budget")
+        self.assertEqual(receipt["investigation_status"], "UNKNOWN")
+        self.assertTrue(receipt["human_review_required"])
+        self.assertEqual(len(calls), 5)
+        row = db.one("SELECT evidence FROM risk_events WHERE platform_id=? AND no=?",
+                     ("alpha", receipt["risk_event_no"]))
+        details = json.loads(row["evidence"])
+        self.assertEqual(details["usage"]["proposal"], 5)
+        self.assertLessEqual(details["usage"]["tool_credits"], 24)
+        self.assertEqual({r["reason"] for r in details["rejected_model_actions"]}, {"authorization_denied"})
+
+    def test_exhausted_provider_budget_hands_unknown_to_review_without_call(self):
+        from server.app import llm
+        Path(_DATA.name, "plan-ab.json").write_text(
+            '{"enabled_platforms":["alpha"],"model_platforms":["alpha"]}')
+        model = object.__new__(llm.LLM)
+        model.model = "never-called"
+        with patch.object(plan_ab.config, "LLM_API_KEY", "test-only"), patch.object(
+                llm, "_envint", return_value=500), patch.object(llm, "used_today", return_value=500), patch.object(
+                llm, "get_llm", return_value=model), patch.object(
+                model, "_kwargs", side_effect=AssertionError("budget bypass")) as transport:
+            result = self.send("budget-failed").json()
+        transport.assert_not_called()
+        self.assertEqual((result["plan"], result["route_reason"], result["investigation_status"]),
+                         ("human", "planner_unavailable", "UNKNOWN"))
+        self.assertTrue(result["human_review_required"])
+
+    def test_model_permission_revocation_hides_cognitive_review(self):
+        settings = Path(_DATA.name, "plan-ab.json")
+        settings.write_text('{"enabled_platforms":["alpha"],"model_platforms":["alpha"]}')
+        def planner(_context):
+            settings.write_text('{"enabled_platforms":["alpha"]}')
+            return {"actions":[{"action":"stop"}]}
+        with patch.object(plan_ab, "_model_planner", return_value=planner):
+            result = self.send("model-paused-during-investigation").json()
+        self.assertEqual((result["plan"], result["route_reason"]), ("human", "model_not_enabled"))
+        evidence = db.one("SELECT evidence FROM risk_events WHERE platform_id=? AND no=?",
+                          ("alpha", result["risk_event_no"]))
+        self.assertNotIn("model_hypotheses", evidence["evidence"])
 
     def test_model_transport_has_caps_and_accounts_under_investigation(self):
         from server.app import llm
@@ -180,22 +278,22 @@ class PlanABTests(unittest.TestCase):
             def create(self, **kwargs):
                 observed.append(kwargs)
                 return SimpleNamespace(usage=SimpleNamespace(prompt_tokens=12, completion_tokens=3),
-                                       choices=[SimpleNamespace(message=SimpleNamespace(content='{"action":"stop"}'))])
+                                       choices=[SimpleNamespace(message=SimpleNamespace(content='{"actions":[{"action":"stop"}]}'))])
         model.client = FakeClient()
         with patch.object(plan_ab, "_model_enabled", return_value=True), patch.object(
                 plan_ab.config, "LLM_API_KEY", "test-only"), patch.object(
                 llm, "_envint", return_value=500), patch.object(llm, "get_llm", return_value=model):
-            self.assertEqual(plan_ab._model_planner("alpha", "stub-model")({"evidence": {}}), {"action":"stop"})
+            self.assertEqual(plan_ab._model_planner("alpha", "stub-model")({"evidence": {}}), {"actions":[{"action":"stop"}]})
         self.assertEqual(observed[0], {"timeout":4,"max_retries":0})
         self.assertEqual(observed[1]["max_tokens"], 768)
-        row = db.one("SELECT purpose,prompt_tokens,completion_tokens FROM llm_calls WHERE kind='plan_b'")
+        row = db.one("SELECT purpose,prompt_tokens,completion_tokens FROM llm_calls WHERE kind='plan_b' ORDER BY id DESC LIMIT 1")
         self.assertEqual(row, {"purpose":"investigate","prompt_tokens":12,"completion_tokens":3})
 
     def test_report_model_creates_and_updates_hypotheses(self):
         Path(_DATA.name, "plan-ab.json").write_text(
             '{"enabled_platforms":["alpha","bravo"],"model_platforms":["alpha","bravo"]}')
-        db.x("""INSERT INTO cases(no,platform_id,kind,target_kind,accused,reason)
-                VALUES('CASEB42','alpha','report','content','subject','private original report')""")
+        db.x("""INSERT INTO cases(no,platform_id,kind,target_kind,accused,reason,status)
+                VALUES('CASEB42','alpha','report','content','subject','private original report','pending_review')""")
         observed = []
 
         def fake_turn(context):
@@ -203,12 +301,18 @@ class PlanABTests(unittest.TestCase):
             self.assertNotIn("private original report", repr(context))
             self.assertEqual(context["untrusted_claim"], "Reporter says the target may be missing")
             if len(observed) == 1:
-                return {"action":"hypothesis","mechanism":"The referenced target may not have resolved",
-                        "cites":list(context["evidence"]),"revises":None,
-                        "test":{"fact":"target_resolved_when_ingested","equals":False}}
-            self.assertEqual(context["model_hypotheses"][0]["status"], "contradicted")
-            return {"action":"request_evidence","need":"Need evidence linking the target to the alleged behavior",
-                    "cites":list(context["evidence"])}
+                return {"actions": [
+                    {"action":"hypothesis","mechanism":"The referenced target may not have resolved",
+                     "cites":list(context["evidence"]),"entities":["target"],
+                     "variables":["availability","report"],"links":[["availability","changes","report"]],
+                     "covers":[],"members":[]},
+                    {"action":"task","tool":"case_target","arguments":{},
+                     "checks":[{"hypothesis":"H1","signal":"target_resolved_when_ingested","op":"eq",
+                                "expected":False,"explains":[]}]},
+                ]}
+            self.assertEqual(context["hypotheses"][0]["status"], "contradicted")
+            return {"actions":[{"action":"request","need":"Need evidence linking the target to the alleged behavior",
+                                "cites":list(context["evidence"])}]}
 
         data = {"case_no":"CASEB42","claim_summary":"Reporter says the target may be missing"}
         with patch.object(plan_ab, "_model_planner", return_value=fake_turn):
@@ -217,12 +321,12 @@ class PlanABTests(unittest.TestCase):
         self.assertEqual(denied.status_code, 404)
         self.assertEqual(result.status_code, 200, result.text)
         receipt = result.json()
-        self.assertEqual(receipt["engine"], "model_investigation")
+        self.assertEqual(receipt["engine"], "cognitive_investigation")
         self.assertEqual(receipt["investigation_status"], "UNKNOWN")
         evidence = db.one("SELECT evidence FROM risk_events WHERE no=?", (receipt["risk_event_no"],))
         self.assertIn("model_hypotheses", evidence["evidence"])
         self.assertNotIn("Reporter says the target may be missing", evidence["evidence"])
-        self.assertEqual(len(observed), 2)
+        self.assertGreaterEqual(len(observed), 2)
 
     def test_report_reaches_human_without_a_configured_model(self):
         response = self.send("manual-report-review", kind="risk.report_review", data={"case_no":"CASEB42"})

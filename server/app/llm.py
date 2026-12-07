@@ -164,6 +164,9 @@ class LLM:
     def plan_b_turn(self, system: str, context: dict) -> dict:
         """One bounded investigation call; retain token accounting and no automatic retry."""
         check_budget(PURPOSE.get()[0])
+        remaining = context.get("limits", {}).get("remaining_seconds", 4)
+        if remaining <= 0:
+            raise BudgetExceeded("Plan B investigation time budget exhausted")
         user = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         if len(user.encode("utf-8")) > 24_000:
             raise ValueError("Plan B model context exceeds its byte budget")
@@ -171,7 +174,7 @@ class LLM:
                           json_mode=True, temperature=0)
         start = time.monotonic()
         try:
-            response = self.client.with_options(timeout=4, max_retries=0).chat.completions.create(
+            response = self.client.with_options(timeout=min(4, remaining), max_retries=0).chat.completions.create(
                 **kw, max_tokens=768)
         except Exception as exc:
             _log("plan_b", self.model, {}, int((time.monotonic() - start) * 1000), False,

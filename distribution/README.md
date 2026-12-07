@@ -11,8 +11,8 @@
 ## 快速体验
 
 - **A** 双击 `demo.bat` 开启原版免 Key 演示。
-- **B** 双击 `run-b.bat`，或运行 `python -m research.plan_b --reasoning-demo`。
-- **A+B** 双击 `demo-ab.bat`，或安装原服务依赖后运行 `python -m server.tools.plan_ab_demo`。模拟三个真实签名请求，展示 `A → B → A` 和风险复核编号。使用临时数据目录，无模型调用或真实平台写入。
+- **B** 双击 `run-b.bat`，或运行 `python -m research.plan_b --cognitive-demo`。
+- **A+B** 双击 `demo-ab.bat`，或安装原服务依赖后运行 `python -m server.tools.plan_ab_demo`。模拟三个真实签名请求，展示 `A → B → A`、旧假设被反证、问题重构和风险复核编号。演示在临时数据目录使用离线模拟模型，无付费请求或真实平台写入。
 
 ## 联合版自动切换
 
@@ -51,9 +51,9 @@ B 只读取该平台已接收的举报计数、举报人伪名和允许的类别
 
 ## 方案 B 的模型调查主线
 
-方案 B 将预警或举报主张与已核验事实分开。模型提出解释与可检验预测，程序只用授权观察工具取证。验证状态和引用返回下一轮，模型可以修订假设或请求补证。证据不足时保留 `UNKNOWN` 并交人工。统计扫描和独立复核是模型可使用的工具。
+研究分支、B 独立分发和联合版共用从 `957d1a5` 同步的 `cognition.investigate_cognitively()`。方案 B 将原始主张与已核验事实分开。独立观察和模型提议各自调度，反证及未解释现象可以推动问题重构，历史问题和证据随交接保留。联合版继续使用原模型客户端、日预算计量、租户权限和审核接口。
 
-要开启真实模型，在联合版将已授权平台同时列入 `enabled_platforms` 和 `model_platforms`，配置原服务的模型，并明确设置大于 0 的 `LLM_DAILY_TOKENS_INVESTIGATE`。每案最多 5 个模型回合，模型调用复用研判记账。未配置真实模型时，`risk.anomaly` 可运行带明确标记的统计回退，`risk.report_review` 交给人工。
+要开启真实模型，在联合版将已授权平台同时列入 `enabled_platforms` 和 `model_platforms`，配置原服务的模型，并明确设置大于 0 的 `LLM_DAILY_TOKENS_INVESTIGATE`。每案最多 5 个模型回合、24 秒调查时间和 24 个工具额度。模型请求还检查研判日 Token 预算，单次请求的超时为 4 秒与剩余时间中的较小值。未配置真实模型时，`risk.anomaly` 可运行带明确标记的统计回退，`risk.report_review` 交给人工。
 
 ```json
 {"enabled_platforms":["sample-platform"],"model_platforms":["sample-platform"]}
@@ -65,12 +65,16 @@ B 只读取该平台已接收的举报计数、举报人伪名和允许的类别
 {"event_id":"investigation-001","type":"risk.report_review","data":{"case_no":"AJ123","claim_summary":"举报称某入口出现重复异常，原因待查。"}}
 ```
 
-响应通过 `engine` 区分 `model_investigation` 与 `statistical_fallback`。真实业务效果、跨来源和因果取证工具仍待授权与验证。
+响应通过 `engine` 区分 `cognitive_investigation` 与 `statistical_fallback`。真实业务效果、跨来源和因果取证工具仍待授权与验证。
 
 ## 自行导出源码包
 
-在联合版 Git 检出目录运行 `python distribution/build.py --output dist`。脚本使用 Git 已提交文件生成三个 ZIP，包含 [MIT 许可证](../LICENSE)。公开下载链接分发的是源码包，正式 GitHub Release 和安装包发布另行确认。
+在联合版 Git 检出目录运行 `python distribution/build.py --output dist`。脚本使用 Git 已提交文件生成三个 ZIP，包含 [MIT 许可证](../LICENSE)。公开下载链接提供源码包。可在 Git 检出目录执行以下命令，比较三个交付分支中 `research/plan_b` 的 Git 树哈希。方案 A 源码包始终由原提交导出。
+
+```sh
+python distribution/build.py --combined-ref origin/research/plan-ab-distribution --check-plan-b origin/research/plan-b-adaptive-investigation origin/distribution/plan-b
+```
 
 ## 验收范围
 
-已验证合成数据和测试租户上的同入口路由、平台隔离、复核交接、冲突和幂等、重试与停用。真实业务效果仍需要平台样本、同案对照、人工盲评和运维验收。真实模型、多平台外部数据工具和因果验证仍须在资源授权之后扩展。工具脚本和演示不需要真实凭据。
+在合成数据和测试租户上回归了签名事件、假设反馈、独立观察、反证、重构、UNKNOWN、预算、撤权、幂等与人工复核详情。16 项联合版集成测试、45 项方案 B 专项测试及 16 套原项目回归通过。集成测试保留实际模型适配器并使用模拟传输层。真实付费模型和真实业务同案对照待授权后验证。

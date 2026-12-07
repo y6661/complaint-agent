@@ -73,14 +73,14 @@ def _model_enabled(pid):
 
 
 def _model_planner(pid, eid):
-    from research.plan_b.reasoning import SYSTEM
+    from research.plan_b.cognition import PROMPT
 
     def plan(context):
         if not _model_enabled(pid) or not config.LLM_API_KEY or llm._envint("LLM_DAILY_TOKENS_INVESTIGATE", 0) <= 0:
             raise PermissionError("Plan B model budget or authorization is missing")
         reset = llm.PURPOSE.set(("investigate", "plan-b:" + sha256(f"{pid}:{eid}".encode()).hexdigest()))
         try:
-            return llm.get_llm().plan_b_turn(SYSTEM, context)
+            return llm.get_llm().plan_b_turn(PROMPT, context)
         finally:
             llm.PURPOSE.reset(reset)
 
@@ -192,8 +192,7 @@ def _case_snapshot(pid, eid, data):
         raise LookupError("Report case unavailable for this platform")
     kind = case["target_kind"] if case["target_kind"] in CATEGORIES["target_kind"] else None
     scenario = case["scenario"] if case["scenario"] in CATEGORIES["scenario"] else None
-    facts = {"target_resolved_when_ingested": bool(case["accused"]), "target_kind": kind,
-             **_report_fact_readers(pid, case, kind)}
+    facts = _report_fact_readers(pid, case, kind)
     event_id = sha256(eid.encode()).hexdigest()[:40]
     payload = {
         "event": {"event_id": event_id, "platform_id": pid, "metric": "record_count", "unit": "reports",
@@ -227,16 +226,52 @@ def _report_fact_readers(pid, case, kind):
             (pid, kind, target, case["created_at"], case["created_at"], MAX_PERIOD_ROWS + 1))
         return ((row["reports"], row["reporters"]) if row["reports"] <= MAX_PERIOD_ROWS else (None, None))
 
-    return {"target_present_at_review": target_present,
+    return {"target_resolved_when_ingested": bool(case["accused"]), "target_kind": kind,
+            "target_present_at_review": target_present,
             "same_target_reports_prior_30_days": lambda: report_counts()[0],
             "distinct_reporters_prior_30_days": lambda: report_counts()[1]}
 
 
+def _case_tools(scope, facts):
+    from research.plan_b.cognitive_tools import Tool
+
+    def target(current_scope, _parameters):
+        if current_scope != scope:
+            raise PermissionError("report target outside investigation scope")
+        ingested = facts["target_resolved_when_ingested"]
+        present = facts["target_present_at_review"]()
+        phenomena = {"target_state_changed": True} if present is not None and ingested != present else {}
+        return {"signals": {"target_resolved_when_ingested": ingested, "target_present_at_review": present,
+                            "target_kind": facts["target_kind"]}, "phenomena": phenomena}
+
+    def history(current_scope, _parameters):
+        if current_scope != scope:
+            raise PermissionError("report history outside investigation scope")
+        records = facts["same_target_reports_prior_30_days"]()
+        reporters = facts["distinct_reporters_prior_30_days"]()
+        phenomena = {"repeat_reporting": records - reporters} if (
+            records is not None and reporters is not None and records > reporters) else {}
+        return {"signals": {"same_target_reports_prior_30_days": records,
+                            "distinct_reporters_prior_30_days": reporters}, "phenomena": phenomena}
+
+    return (
+        Tool("case_target", scope.source_id, "v1", "Read scoped report target metadata", (), target,
+             strength=2, probe=(), family="case-record"),
+        Tool("case_history", scope.source_id, "v1", "Read bounded report counts for the same scoped target", (),
+             history, strength=2, cost=2, probe=(), row_cost=MAX_PERIOD_ROWS + 1, family="case-record"),
+    )
+
+
 def _run_model(payload, scope, planner, facts=None):
     from research.plan_b.adaptive import Limits
-    from research.plan_b.reasoning import investigate_with_model
-    return investigate_with_model(payload, scope, planner, case_facts=facts,
-                                  limits=Limits(operations=28, seconds=24, replay_rounds=5))
+    from research.plan_b.cognition import CognitivePolicy, investigate_cognitively
+    from research.plan_b.cognitive_tools import ToolGrant
+
+    tools = _case_tools(scope, facts) if facts is not None else ()
+    grant = ToolGrant(scope, frozenset((tool.source, tool.name) for tool in tools))
+    return investigate_cognitively(payload, grant, planner, tools=tools,
+                                  limits=Limits(operations=28, seconds=24, replay_rounds=5),
+                                  policy=CognitivePolicy(credits=24, open_probes=2))
 
 
 def prepare(pid, eid, data, typ=EVENT_TYPE):
@@ -283,11 +318,23 @@ def prepare(pid, eid, data, typ=EVENT_TYPE):
     summary = _manual(result["stop_reason"])
     summary.update(plan="human" if result["stop_reason"] == "planner_unavailable" else "B",
                    engine=result.get("engine", "statistical_fallback"), investigation_status=result["status"],
-                   alert_verification=result["alert_verification"])
+                   alert_verification=result.get("alert_status", result.get("alert_verification", "unverified")))
     return {"summary": summary, "review": summarize(result)}
 
 
 def summarize(report):
+    if report.get("engine") == "cognitive_investigation":
+        current = report["problem_revisions"][-1]["id"]
+        supported = [item for item in report["hypotheses"]
+                     if item["revision"] == current and item["status"] == "supported"]
+        return {
+            "supported_count": len(supported), "model_hypotheses": report["hypotheses"],
+            "problem_revisions": report["problem_revisions"], "evidence": report["evidence"],
+            "phenomena": report["phenomena"], "unexplained": report["unexplained"],
+            "cognitive_failures": report["failures"], "tasks": report["tasks"], "trace": report["trace"],
+            "requests_for_evidence": report["requests_for_evidence"],
+            "rejected_model_actions": report["rejections"], "usage": report["usage"],
+        }
     supported = [item for item in report["hypotheses"] if item["status"] == "supported"]
     # Comparable discovery/holdout subgroups can be listed once while retaining audit details.
     by_id = {item["hypothesis_id"]: item for item in supported}
@@ -303,30 +350,21 @@ def summarize(report):
                                             "discovery_ref", "holdout_ref")}
         signal["equivalent_hypotheses"] = len(representatives[item["hypothesis_id"]])
         signals.append(signal)
-    model_hypotheses = report.get("model_hypotheses", [])
-    for item in model_hypotheses:
-        evidence_refs.update(item["evidence"])
-        evidence_refs.update(item["cites"])
-    result = {
+    return {
         "signals": signals, "supported_count": len(supported), "distinct_groups": len(representatives),
         "evidence": {ref: value for ref, value in report["evidence"].items() if ref in evidence_refs},
         "problem_revisions": report["problem_revisions"], "missing_data": report["missing_data"],
         "failure_reasons": report["coverage_limitations"]["failures"], "usage": report["usage"],
     }
-    if report.get("engine") == "model_investigation":
-        result.update(model_hypotheses=model_hypotheses,
-                      requests_for_evidence=report["requests_for_evidence"],
-                      rejected_model_actions=report["model_action_rejections"])
-    return result
 
 
 def record(pid, eid, data, prepared):
     summary = prepared.get("summary", prepared)
-    if summary["plan"] == "B":
+    if summary["plan"] == "B" or summary.get("engine") == "cognitive_investigation":
         enabled, reason = _policy(pid)
         if not enabled:
             prepared = summary = _manual(reason)
-        elif summary.get("engine") == "model_investigation" and not _model_enabled(pid):
+        elif summary.get("engine") == "cognitive_investigation" and not _model_enabled(pid):
             prepared = summary = _manual("model_not_enabled")
     safe_input = {key: value for key, value in data.items() if key != "claim_summary"}
     review = {**summary, "alert": safe_input, **prepared.get("review", {})}
