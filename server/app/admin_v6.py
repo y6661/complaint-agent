@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from . import capabilities, derived, evidence, lifecycle, penalty, rules, staff_access, workflow
 from .admin_v3 import can_fn
-from .main import actor, perm
+from .auth_deps import actor, perm
 
 router = APIRouter(prefix="/admin/api")
 

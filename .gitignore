@@ -1,5 +1,6 @@
 server/.env
 server/.venv/
+server/.venv-test/
 server/data/
 __pycache__/
 *.pyc
