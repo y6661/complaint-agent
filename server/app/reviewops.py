@@ -290,7 +290,8 @@ def vote(case: dict, actor: str, role: str, decision: str, rule: str = "", penal
     """返回 {"final": True, ...} 时由调用方执行最终意见；还需要其他人时抛 NeedsMore。"""
     from . import rules
     pol, cfg = policy(), rules.load_cfg()
-    if case["kind"] == "appeal" and case.get("parent_case") and actor in deciders(case["parent_case"]):
+    original_deciders = deciders(case["parent_case"]) if case["kind"] == "appeal" and case.get("parent_case") else set()
+    if actor in original_deciders:
         raise PermissionError("申诉独立性：原定案人员不能处理这个申诉")
     if pol["escalate_high_risk_to"] and _risk(case, cfg) in HIGH and role not in ("admin", pol["escalate_high_risk_to"]):
         raise PermissionError(f"高危案件已升级，意见需要 {pol['escalate_high_risk_to']} 角色给出")
@@ -302,6 +303,13 @@ def vote(case: dict, actor: str, role: str, decision: str, rule: str = "", penal
         raise PermissionError("你已经给出过意见，需要另一位审核员独立复核")
     if len(vs) >= 2 and len({(v["decision"], v["rule"], v["penalty"]) for v in vs[:2]}) == 1:
         raise ValueError("双人意见已一致，案件应已处理，请刷新")
+    admin_only = (decision == "approve" and penalty in cfg.get("heavy_penalties", ())) or (
+        case["kind"] == "appeal" and decision in ("revoke", "partial"))
+    if not vs and admin_only:
+        from . import staff_access
+        peers = {"staff:" + staff["name"] for staff in staff_access.staff_table().values() if staff["role"] == "admin"}
+        if not peers.difference(original_deciders, {actor}):
+            raise ValueError("缺少另一位具备资格的管理员，请先配置独立复核账号。申诉复核人员不能参与原案定案")
     rnd = "first" if not vs else "second" if len(vs) == 1 else "arbitration"
     db.x("""INSERT INTO review_votes(case_id,actor,round,decision,rule,penalty,reason,created_at) VALUES(?,?,?,?,?,?,?,?)""",
          (case["id"], actor, rnd, decision, rule, penalty, reason[:300], db.now()))

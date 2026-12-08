@@ -77,6 +77,15 @@ class DeployFiles(unittest.TestCase):
                 ))
                 self.assertEqual(result.returncode, 0, result.stderr[-1500:])
 
+    def test_independent_vector_and_execution_calls(self):
+        for code in (
+            "from app import vectors; assert vectors.search('sample', trusted_cases=True) == []",
+            "from app import penalty; assert penalty.listing() == []; assert not penalty.verify_result(1)['ok']",
+        ):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as data:
+                result = run_import(data, code=code)
+                self.assertEqual(result.returncode, 0, result.stderr[-1500:])
+
 
 class Upgrade(unittest.TestCase):
     def test_backup_before_upgrade_and_refuse_downgrade(self):
@@ -181,7 +190,8 @@ class Installer(unittest.TestCase):
         d = tempfile.mkdtemp(prefix="launcher-stop-")
         old = os.environ.get("DATA_DIR")
         os.environ["DATA_DIR"] = d
-        other = subprocess.Popen(["ping", "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL)
+        other = subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60"],
+                                 stdout=subprocess.DEVNULL)
         ours = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         try:
             Path(d, "server.pid").write_text(json.dumps({"pid": other.pid}), encoding="utf-8")

@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS cases (
   attachments TEXT DEFAULT '[]',     -- 举报人提供的截图/链接说明（只作参考）
   status TEXT DEFAULT 'received',
   priority INTEGER DEFAULT 1,        -- 0 高危优先 | 1 普通 | 2 低信用举报人，排后
+  data_source TEXT DEFAULT 'real',
   snapshot TEXT DEFAULT '{}',
   prescreen TEXT DEFAULT '{}',
   verdict TEXT DEFAULT '{}',
@@ -68,7 +69,8 @@ with db._lock:
 db.add_columns("cases", {"priority": "INTEGER DEFAULT 1", "content_hash": "TEXT DEFAULT ''", "content_version": "INTEGER DEFAULT 0",
                          "rules_version": "TEXT DEFAULT ''", "risk": "TEXT DEFAULT '{}'"})
 # V2.1：业务平台（租户）。旧案件属于 default；external_id 是业务平台自己的事件/工单编号（幂等与回推对账用）
-db.add_columns("cases", {"platform_id": "TEXT DEFAULT 'default'", "external_id": "TEXT DEFAULT ''"})
+db.add_columns("cases", {"platform_id": "TEXT DEFAULT 'default'", "external_id": "TEXT DEFAULT ''",
+                         "data_source": "TEXT DEFAULT 'real'"})
 db.add_columns("audit", {"platform_id": "TEXT DEFAULT 'default'"})
 db.x("CREATE INDEX IF NOT EXISTS idx_cases_platform ON cases(platform_id, status)")
 
@@ -302,30 +304,34 @@ def create_case(reporter: str, reporter_uid: str | None, target: str, reason: st
         u = cm.find_user(target, platform)
         accused = u["username"] if u else ""
         tid = accused
-    no = dt.datetime.now().strftime("AJ%y%m%d") + f"{db.one('SELECT COUNT(*) n FROM cases')['n'] + 1:04d}"
     pr = _priority(cfg, reporter, scenario_hint, reason)
-    cid = db.x("""INSERT INTO cases(no,kind,ticket_id,reporter,reporter_uid,target_kind,target_id,accused,scenario,reason,
-                  attachments,priority,created_at,updated_at,platform_id,external_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-               (no, "report", ticket_id, reporter, reporter_uid, kind, tid, accused, scenario_hint, (reason or "")[:2000],
-                json.dumps((attachments or [])[:10], ensure_ascii=False), pr, db.now(), db.now(), platform, external_id[:128]))
-    audit(cid, "system", "受理举报", {"reporter": reporter, "target": target, "reason": reason, "priority": pr})
+    with db.transaction():
+        cid = db.x("""INSERT INTO cases(kind,ticket_id,reporter,reporter_uid,target_kind,target_id,accused,scenario,reason,
+                      attachments,priority,created_at,updated_at,platform_id,external_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   ("report", ticket_id, reporter, reporter_uid, kind, tid, accused, scenario_hint, (reason or "")[:2000],
+                    json.dumps((attachments or [])[:10], ensure_ascii=False), pr, db.now(), db.now(), platform, external_id[:128]))
+        db.x("UPDATE cases SET no=? WHERE id=?", (db.record_number("AJ", cid), cid))
+        audit(cid, "system", "受理举报", {"reporter": reporter, "target": target, "reason": reason, "priority": pr})
     return get_case(cid)
 
 
 def create_appeal(original: dict, appellant_uid: str | None, reason: str, ticket_id: int | None) -> dict:
-    if not claim(original["id"], ("executed",), "appealed"):
-        raise ValueError("该处罚不在可申诉状态")
-    no = dt.datetime.now().strftime("SS%y%m%d") + f"{db.one('SELECT COUNT(*) n FROM cases')['n'] + 1:04d}"
-    cid = db.x("""INSERT INTO cases(no,kind,ticket_id,reporter,reporter_uid,target_kind,target_id,accused,scenario,reason,
-                  status,parent_case,route_reason,created_at,updated_at,platform_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-               (no, "appeal", ticket_id, original["accused"], appellant_uid, original["target_kind"], original["target_id"],
-                original["accused"], original["scenario"], reason, "pending_review", original["id"],
-                "被处罚用户申诉，必须人工复核", db.now(), db.now(), original.get("platform_id") or "default"))
-    # V2 No.013：申诉保存原案快照，复核时读原始证据，不受之后的数据变化影响
-    update_case(cid, snapshot={"original": {k: original.get(k) for k in ("id", "no", "final_rule", "final_penalty", "decided_by",
-                                                                         "route_reason", "snapshot", "verdict", "verification", "actions")}})
-    audit(original["id"], "system", "收到申诉", {"appeal": no, "reason": reason})
-    audit(cid, "system", "受理申诉", {"original": original["no"], "reason": reason})
+    with db.transaction():
+        if not claim(original["id"], ("executed",), "appealed"):
+            raise ValueError("该处罚不在可申诉状态")
+        cid = db.x("""INSERT INTO cases(kind,ticket_id,reporter,reporter_uid,target_kind,target_id,accused,scenario,reason,
+                      status,parent_case,route_reason,created_at,updated_at,platform_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   ("appeal", ticket_id, original["accused"], appellant_uid, original["target_kind"], original["target_id"],
+                    original["accused"], original["scenario"], reason, "pending_review", original["id"],
+                    "被处罚用户申诉，必须人工复核", db.now(), db.now(), original.get("platform_id") or "default"))
+        no = db.record_number("SS", cid)
+        db.x("UPDATE cases SET no=? WHERE id=?", (no, cid))
+        # 申诉保留原案快照，避免后续修改影响复核证据。
+        update_case(cid, snapshot={"original": {k: original.get(k) for k in
+                    ("id", "no", "final_rule", "final_penalty", "decided_by", "route_reason",
+                     "snapshot", "verdict", "verification", "actions")}})
+        audit(original["id"], "system", "收到申诉", {"appeal": no, "reason": reason})
+        audit(cid, "system", "受理申诉", {"original": original["no"], "reason": reason})
     return get_case(cid)
 
 

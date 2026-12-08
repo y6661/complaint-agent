@@ -22,6 +22,7 @@ jobs:
       - run: python -m unittest server.tests.test_plan_ab -q
       - run: python -m unittest server.tests.test_platform_operations -q
       - run: python -m unittest research.plan_b.test_engine -q
+      - run: node --test server/tests/miniprogram_chat.test.cjs
       - name: Platform and alert regressions
         working-directory: server
         run: |
