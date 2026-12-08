@@ -104,6 +104,7 @@
       <button data-tab="llmgov">大模型治理</button>
       <div class="grp">治理平台</div>
       <button data-tab="events">风险事件中心</button>
+      <button data-tab="planab">异常调查与补证</button>
       <button data-tab="release">版本与发布</button>
       <button data-tab="caps">接口注册中心</button>
       <button data-tab="grants">临时授权</button>
@@ -151,7 +152,7 @@ const pagePermissions = {
   review: "case.read", cases: "case.read", label: "label.read", data: "label.read", audit: "audit.view",
   kb: "policy.read", registry: "rules.registry", sandbox: "rules.sandbox", features: "features.read",
   rules: "rules.read", exp: "experiment.read", llm: "llm.costs.read", ops: "ops.run",
-  events: "event.read", release: "release.read", caps: "capability.read", grants: "grant.manage", ruleedit: "rules.read",
+  events: "event.read", planab: "event.read", release: "release.read", caps: "capability.read", grants: "grant.manage", ruleedit: "rules.read",
   train: "model.read", kbgov: "kb.read", llmgov: "llm.costs.read",
   wf: "workflow.read", fusion: "fusion.read", penalty: "penalty.read",
   cockpit: "cockpit.read", revops: "review.queue", sexp: "experiment.read", drscope: "dr.read",
@@ -218,7 +219,7 @@ function show(tab) {
     rules: rulesView, registry: registryView, audit: auditView, community: communityView, eval: evalView,
     dash: dashView, label: labelView, sandbox: sandboxView, assets: assetsView, features: featuresView, vectors: vectorsView,
     models: modelsView, exp: expView, llm: llmView, ops: opsView, data: () => dataView(),
-    events: () => eventsView(), release: () => releaseView(), caps: capsView, grants: grantsView, ruleedit: ruleEditView,
+    events: () => eventsView(), planab: planABView, release: () => releaseView(), caps: capsView, grants: grantsView, ruleedit: ruleEditView,
     train: trainView, kbgov: kbGovView, llmgov: llmGovView, wf: wfView, fusion: fusionView, penalty: penaltyView,
     cockpit: cockpitView, revops: revOpsView, sexp: sexpView, drscope: drView, platforms: platformsView})[tab]();
 }
@@ -1568,6 +1569,109 @@ async function eventsView(filter = {}) {
       <td>${e.case_id || ""}</td><td>${esc(e.occurred_at)}</td><td><button class="btn ghost" onclick="evOpen(${e.id})">详情</button></td></tr>`).join("") ||
       "<tr><td colspan=10 class=muted>暂无事件</td></tr>"}</table><div id="ev-detail"></div>`);
 }
+const planABChannels = {comments: "评论", private_messages: "私信", other: "其他"};
+const planABPeriods = {before: "基线窗口", after: "当前窗口"};
+const planABStatuses = {supported: "有证据支持", contradicted: "被反证推翻", UNKNOWN: "证据不足", PARTIAL: "部分线索得到支持"};
+const planABGaps = {
+  reporter_identifiers: "完整的去重标识", channel_reports_and_exposures: "各渠道的举报量与曝光量",
+  reconciled_channel_report_totals: "与平台案件总量口径一致的渠道举报量",
+  comments_exposure_denominator: "评论曝光量", private_messages_exposure_denominator: "私信曝光量",
+  other_exposure_denominator: "其他渠道曝光量"
+};
+
+function planABView() {
+  single(`<h3>异常调查与补证</h3>
+    <form id="planab-search" class="row"><label>业务平台 ID <input name="platform" required maxlength="40"></label>
+      <button class="btn">查询调查</button></form>
+    <div id="planab-list"></div><div id="planab-detail"></div>`);
+  $("#planab-search").onsubmit = async event => {
+    event.preventDefault();
+    const platform = event.currentTarget.elements.platform.value.trim();
+    const list = $("#planab-list");
+    list.replaceChildren();
+    $("#planab-detail").replaceChildren();
+    const {events} = await api("/admin/api/plan-ab/reviews?" + new URLSearchParams({platform}));
+    list.innerHTML = events.map(item => `<button class="btn gray" type="button" data-no="${esc(item.no)}">${esc(item.no)}</button>`)
+      .join(" ") || '<p class="muted">暂无调查事件</p>';
+    list.querySelectorAll("button").forEach(button => {
+      button.onclick = () => planABOpen(platform, button.dataset.no);
+    });
+  };
+}
+
+function planABSummary(result) {
+  const data = result.cross_source;
+  const hypotheses = result.model_hypotheses || [];
+  const facts = data ? [...Object.entries(data.periods).map(([period, row]) => [
+    "平台案件", planABPeriods[period], row.reports, row.exposures, row.reports_per_1000_exposures, row.distinct_reporters, row.reports_beyond_first_per_reporter
+  ]), ...Object.entries(data.channels || {}).flatMap(([channel, periods]) =>
+    Object.entries(periods).map(([period, row]) => [
+      planABChannels[channel], planABPeriods[period], row.reports, row.exposures, row.reports_per_1000_exposures, null, null
+    ]))] : [];
+  const referenceDetails = Object.entries(result.evidence || {}).map(([id, evidence]) =>
+    `<details><summary>${esc(id)} · ${esc(evidence.tool || evidence.query || "观察")}</summary>
+      <pre style="white-space:pre-wrap">${esc(JSON.stringify(evidence, null, 2))}</pre></details>`).join("");
+  return `<p>调查状态 ${esc(planABStatuses[result.investigation_status] || result.investigation_status)} · 根因待复核</p>
+    ${data?.missing?.length ? `<p>待补数据 ${data.missing.map(key => esc(planABGaps[key] || key)).join("、")}</p>` : ""}
+    ${facts.length ? `<table><tr><th>来源</th><th>窗口</th><th>举报数</th><th>曝光数</th><th>每千次曝光举报数</th><th>去重举报人</th><th>同人额外举报</th></tr>
+      ${facts.map(([source, period, reports, exposures, rate, people, repeats]) =>
+        "<tr>" + [source, period, reports, exposures, rate == null ? null : rate.toFixed(2), people, repeats]
+          .map(value => `<td>${esc(value ?? "—")}</td>`).join("") + "</tr>").join("")}</table>` : ""}
+    ${(result.requests_for_evidence || []).map(item => `<p>调查建议补充 ${esc(item.need)}</p>`).join("")}
+    ${(result.problem_revisions || []).map(item => `<p>${esc(item.id)} · ${esc(item.question || item.metric || "")} ${esc(item.reason || "")}</p>`).join("")}
+    ${hypotheses.map(item => `<p>${esc(planABStatuses[item.status] || item.status)} · ${esc(item.mechanism)}</p>`).join("")}
+    ${referenceDetails ? `<details><summary>核对证据</summary>${referenceDetails}</details>` : ""}`;
+}
+
+async function planABOpen(platform, no) {
+  const detail = $("#planab-detail");
+  if (!detail) return;
+  const path = "/admin/api/plan-ab/reviews/" + encodeURIComponent(no);
+  const query = "?" + new URLSearchParams({platform});
+  detail.textContent = "正在读取调查";
+  detail.dataset.no = no;
+  detail.dataset.platform = platform;
+  const event = await api(path + query);
+  if (!detail.isConnected || detail.dataset.no !== no || detail.dataset.platform !== platform) return;
+  const initial = event.evidence;
+  const history = initial.followups || [];
+  const rounds = [initial, ...history.map(item => item.result)];
+  detail.innerHTML = `<h4>${esc(no)}</h4>
+    ${rounds.map((result, index) => `<details ${index === rounds.length - 1 ? "open" : ""}>
+      <summary>${index ? "补证第 " + index + " 轮" : "首次调查"}</summary>${planABSummary(result)}</details>`).join("")}
+    ${event.can_supplement ? `<form id="planab-supplement">
+      <h4>提交窗口级汇总并续查</h4>
+      <p class="muted">${Object.entries(planABPeriods).map(([period, label]) =>
+        esc(label) + " " + (initial.alert[period] || []).map(esc).join(" 至 ")).join(" · ")}</p>
+      <table><tr><th>窗口</th><th>渠道</th><th>公共口径曝光数</th><th>举报数</th></tr>
+      ${Object.entries(planABPeriods).flatMap(([period, label]) => Object.entries(planABChannels).map(([channel, name]) =>
+        `<tr><td>${label}</td><td>${name}</td>${["exposures", "reports"].map((key, index) =>
+          `<td><input type="number" min="0" max="1000000000" required name="${period}.${channel}.${key}"
+            aria-label="${label}${name}${index ? "举报数" : "曝光数"}"></td>`).join("")}</tr>`)).join("")}</table>
+      <button class="btn">提交补证并续查</button></form>` : ""}`;
+  const form = $("#planab-supplement");
+  if (!form) return;
+  form.onsubmit = async submit => {
+    submit.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = true;
+    const data = Object.fromEntries(Object.keys(planABPeriods).map(period => [period,
+      Object.fromEntries(Object.keys(planABChannels).map(channel => [channel,
+        Object.fromEntries(["exposures", "reports"].map(key => [
+          key, form.elements.namedItem([period, channel, key].join(".")).valueAsNumber
+        ]))
+      ]))
+    ]));
+    try {
+      await api(path + "/supplements" + query, {method: "POST",
+        body: JSON.stringify({expected_revision: history.length, observations: data})});
+      if (form.isConnected) await planABOpen(platform, no);
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
 async function evOpen(id) {
   const e = await api("/admin/api/events/" + id);
   const ops = can3("event.manage") && !["merged", "closed"].includes(e.status) ? `<div class="row">
