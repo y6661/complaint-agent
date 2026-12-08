@@ -26,6 +26,7 @@ CREATE INDEX IF NOT EXISTS idx_exec_case ON executions(case_id);
 with db._lock:
     db._db.executescript(SCHEMA)
     db._db.commit()
+db.add_columns("executions", {"plan": "TEXT DEFAULT '{}'", "verified": "TEXT DEFAULT ''"})
 
 
 class Duplicate(Exception):

@@ -7,14 +7,14 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from typing import List
+from typing import Annotated, List
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 from . import assets, config, db, decision, executions, featurereg, labels, llm, metrics, ml, rbac, rules, sandbox, staff_access, vectors
-from .main import actor, perm
+from .auth_deps import actor, perm
 
 router = APIRouter(prefix="/admin/api")
 
@@ -294,7 +294,7 @@ def model_rollback(name: str, staff: dict = Depends(perm("model.manage"))):
 
 
 @router.get("/models-inferences", dependencies=[Depends(perm("model.manage"))])
-def model_inferences(case_id: int = 0, limit: int = 100):
+def model_inferences(case_id: int = 0, limit: Annotated[int, Query(ge=0, le=1000)] = 100):
     sql = "SELECT * FROM ml_inferences" + (" WHERE case_id=?" if case_id else "") + " ORDER BY id DESC LIMIT ?"
     return db.q(sql, (case_id, limit) if case_id else (limit,))
 

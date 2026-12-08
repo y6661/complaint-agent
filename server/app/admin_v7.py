@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from . import alerting, cockpit, dr, experiments, kpi, opsconfig, reviewops, rules, scheduler, staff_access
 from .admin_v3 import can_fn
-from .main import actor, perm
+from .auth_deps import actor, perm
 
 router = APIRouter(prefix="/admin/api")
 

@@ -58,12 +58,24 @@ class DeployFiles(unittest.TestCase):
 
     def test_core_lock_is_ascii_and_pinned(self):
         import importlib.metadata as md
+        self.assertIn("-c requirements-core-lock.txt", (SERVER / "requirements.txt").read_text().splitlines())
         raw = (SERVER / "requirements-core-lock.txt").read_bytes()
         raw.decode("ascii")
         for line in raw.decode().splitlines():
             if line and not line.startswith("#"):
                 name, ver = line.split("==")
                 self.assertEqual(md.version(name), ver, f"{name} 与本机 .venv 不一致")
+
+    def test_admin_routers_import_before_main(self):
+        for version in (1, 2, 3, 4, 5, 6, 7, 21):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as data:
+                result = run_import(data, code=(
+                    f"import sys; from app.admin_v{version} import router; "
+                    "assert 'app.main' not in sys.modules; from app import main; "
+                    "paths = main.app.openapi()['paths']; "
+                    "assert any(getattr(route, 'path', '') in paths for route in router.routes)"
+                ))
+                self.assertEqual(result.returncode, 0, result.stderr[-1500:])
 
 
 class Upgrade(unittest.TestCase):

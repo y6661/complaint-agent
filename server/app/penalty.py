@@ -23,9 +23,6 @@ from . import config, db, lifecycle
 FACTORS_UP = ("severe", "high_harm", "persistent")   # 严重程度 / 实际危害 / 持续性（批量、多版块）
 FACTORS_DOWN = ("minor",)                            # 情节轻微（研判严重度 minor）
 
-db.add_columns("executions", {"plan": "TEXT DEFAULT '{}'", "verified": "TEXT DEFAULT ''"})
-
-
 # ---------------- 处罚矩阵 ----------------
 def validate_matrix(spec: dict, key: str = ""):
     from . import rules

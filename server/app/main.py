@@ -21,6 +21,8 @@ from . import config
 config.validate_http_config()
 
 from . import agent, community, db, rbac, reviewops, rules, ruleset, staff_access  # noqa: E402
+from . import platforms  # noqa: E402
+from .auth_deps import SECRET, actor, admin_only, perm, require_admin  # noqa: E402
 from .kb import INDEX  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -31,12 +33,6 @@ app = FastAPI(title="论坛投诉客服 Agent")
 if config.CORS_ORIGINS:
     app.add_middleware(CORSMiddleware, allow_origins=config.CORS_ORIGINS,
                        allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
-
-# 用户 token 的签名密钥：存在 data/ 下，首次启动自动生成
-from . import platforms  # noqa: E402
-
-SECRET = platforms.server_secret()
-
 
 def sign(uid: str) -> str:
     payload = f"{uid}|{int(time.time()) + 86400}"
@@ -62,21 +58,6 @@ def current_user(authorization: str = Header("")) -> str:
         if not p or p["status"] != "active":
             raise HTTPException(401, "登录已失效")
     return uid
-
-
-def admin_only(request: Request, x_admin_token: str = Header("")) -> dict:
-    """识别员工会话；角色与对象授权由调用方明确声明。"""
-    if request.method not in {"GET", "HEAD", "OPTIONS"}:
-        staff_access.same_origin(request)
-    st = staff_access.session_staff(request.cookies.get(staff_access.COOKIE, ""), SECRET)
-    if not st and config.APP_ENV == "development":
-        st = staff_access.staff_by_password(x_admin_token)
-    if st:
-        staff = {"name": st["name"], "role": st["role"]}
-        route = request.scope.get("route")
-        staff_access.platform_gate(staff, getattr(route, "path", request.url.path))
-        return staff
-    raise HTTPException(401, "后台会话已失效")
 
 
 class StaffLogin(BaseModel):
@@ -105,28 +86,6 @@ def staff_logout(request: Request, response: Response):
     response.delete_cookie(staff_access.COOKIE, path="/admin", secure=config.strict(),
                            httponly=True, samesite="strict")
     return {"ok": True}
-
-
-def perm(p: str):
-    """按权限点授权（V0.9）。"""
-    def dep(staff: dict = Depends(admin_only)) -> dict:
-        if not rbac.can(staff["role"], p) and not staff_access.has_grant(staff["name"], p):
-            raise HTTPException(403, f"当前角色（{rbac.ROLE_CN.get(staff['role'], staff['role'])}）没有权限：{p}")
-        why = staff_access.scope_denies(staff, p)
-        if why:
-            raise HTTPException(403, why)
-        return staff
-    return dep
-
-
-def require_admin(staff: dict = Depends(admin_only)) -> dict:
-    if staff["role"] != "admin":
-        raise HTTPException(403, "需要 admin 角色")
-    return staff
-
-
-def actor(staff: dict) -> str:
-    return f"staff:{staff['name']}"
 
 
 @app.get("/admin/api/me")
@@ -475,6 +434,10 @@ def kb_search(q: str, staff: dict = Depends(perm("policy.read"))):
 # ---------- 举报案件 ----------
 @app.get("/admin/api/cases")
 def cases(status: str = "", kind: str = "", platform: str = "", staff: dict = Depends(perm("case.read"))):
+    if status and status not in rules.STATUS_CN:
+        raise HTTPException(400, "未知案件状态")
+    if kind and kind not in ("report", "appeal"):
+        raise HTTPException(400, "未知案件类型")
     sql, args = "SELECT id,no,kind,reporter,accused,target_id,scenario,status,final_rule,final_penalty,route_reason,decided_by,created_at,updated_at,platform_id FROM cases WHERE 1=1", []
     if platform:
         sql += " AND platform_id=?"
