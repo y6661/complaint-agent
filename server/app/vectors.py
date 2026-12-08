@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import array
 import hashlib
+import heapq
 import json
 import math
+import operator
 import os
 import re
 import threading
-from collections import Counter
+from collections import Counter, defaultdict, OrderedDict
 from pathlib import Path
 
 from . import config, db
@@ -53,6 +55,7 @@ with db._lock:
 # V2.1：platform_id = '' 是公共政策知识（政策文档，各平台共用）；其他值是该平台私有的案例知识，检索时只看本平台 + 公共。
 _had_platform = "platform_id" in {r["name"] for r in db.q("PRAGMA table_info(vec_items)")}
 db.add_columns("vec_items", {"platform_id": "TEXT DEFAULT 'default'"})
+db.x("CREATE INDEX IF NOT EXISTS idx_vec_scope ON vec_items(kb, platform_id, status)")
 if not _had_platform:
     db.x("UPDATE vec_items SET platform_id='' WHERE kb='policy' AND data_source='policy_doc'")
 PUBLIC = ""
@@ -147,7 +150,7 @@ def _unpack(b: bytes) -> list[float]:
 
 
 def cos(a: list[float], b: list[float]) -> float:
-    return sum(x * y for x, y in zip(a, b))
+    return sum(map(operator.mul, a, b))
 
 
 # ---------------- 写入 ----------------
@@ -186,7 +189,7 @@ def add(kb: str, text: str, ref: str = "", label: str = "", scene: str = "", rul
              status=excluded.status, expires_at=excluded.expires_at, vector=excluded.vector, embedder=excluded.embedder, meta=excluded.meta""",
           (kb, ref, t, label, scene, rule_id, data_source, source_case, added_by, status, db.now(), expires_at, e.name, _pack(e.embed(t)),
           json.dumps(meta or {}, ensure_ascii=False), platform))
-    _cache.clear()
+    _clear_cache()
     return db.one("SELECT id FROM vec_items WHERE kb=? AND ref=?", (kb, ref))["id"]
 
 
@@ -202,13 +205,13 @@ def set_status(item_id: int, status: str, actor: str):
     if status == "active" and cur["status"] == "pending" and cur["added_by"] == actor:
         raise ValueError("不能审核自己新增的知识库条目（需要另一人复核）")
     db.x("UPDATE vec_items SET status=?, meta=json_set(meta,'$.status_by',?) WHERE id=?", (status, actor, item_id))
-    _cache.clear()
+    _clear_cache()
 
 
 def invalidate_case(case_id: int, *, keep_kb: str = ""):
     db.x("""UPDATE vec_items SET status='removed', meta=json_set(meta,'$.invalidated',1)
             WHERE source_case=? AND kb IN ('violation','normal') AND kb!=?""", (case_id, keep_kb))
-    _cache.clear()
+    _clear_cache()
 
 
 def ingest_case(case_id: int, actor: str = "system") -> list[str]:
@@ -271,27 +274,53 @@ def ingest_policy(knowledge_dir) -> int:
 
 
 # ---------------- 检索 ----------------
-_cache: dict = {}
+_cache = OrderedDict()
 _lock = threading.Lock()
+_cache_generation = 0
+_MAX_CACHED_ROWS = 24_000
+_MAX_CACHE_ENTRIES = 16
 
 
-def _load(kb: str, now: str) -> dict:
-    key = (kb, db.one("SELECT COUNT(*) n, MAX(id) m FROM vec_items WHERE kb=?", (kb,))["n"], now[:13])
+def _clear_cache():
+    global _cache_generation
     with _lock:
-        if key in _cache:
-            return _cache[key]
-        rows = db.q("""SELECT id, kb, ref, text, label, scene, rule_id, data_source, source_case, created_at, expires_at, vector, embedder,
-                       platform_id FROM vec_items WHERE kb=? AND status='active' AND (expires_at='' OR expires_at>=?)""", (kb, now))
-        docs = [tokens(r["text"]) for r in rows]
-        df = Counter(t for d in docs for t in set(d))
-        avg = sum(map(len, docs)) / len(docs) if docs else 1
-        ename = embedder().name
-        for r in rows:
-            r["vec"] = _unpack(r.pop("vector")) if r["embedder"] == ename else None
-        idx = {"rows": rows, "docs": [Counter(d) for d in docs], "lens": [len(d) for d in docs], "df": df, "avg": avg}
         _cache.clear()
-        _cache[key] = idx
-        return idx
+        _cache_generation += 1
+
+
+def _load(kb: str, now: str, platform: str | None) -> dict:
+    ename = embedder().name
+    key = kb, platform, ename
+    inside_write = getattr(db._transaction, "active", False)
+    with _lock:
+        generation = _cache_generation
+        cached = _cache.get(key) if not inside_write else None
+        if cached and cached["built_at"] <= now and (not cached["expires"] or cached["expires"] >= now):
+            _cache.move_to_end(key)
+            return cached
+    scope, args = ("", ()) if platform is None else (" AND platform_id IN (?,?)", (PUBLIC, platform))
+    rows = db.q("""SELECT id, kb, ref, text, label, scene, rule_id, data_source, source_case, created_at,
+                   expires_at, vector, embedder, platform_id FROM vec_items
+                   WHERE kb=? AND status='active' AND (expires_at='' OR expires_at>=?)""" + scope + " ORDER BY id",
+                (kb, now, *args))
+    postings = defaultdict(list)
+    lens = []
+    for index, row in enumerate(rows):
+        terms = Counter(tokens(row["text"]))
+        lens.append(sum(terms.values()))
+        for term, count in terms.items():
+            postings[term].append((index, count))
+        row["vec"] = _unpack(row.pop("vector")) if row["embedder"] == ename else None
+    expires = min((row["expires_at"] for row in rows if row["expires_at"]), default="")
+    idx = {"rows": rows, "postings": postings, "lens": lens, "avg": (sum(lens) / len(lens) or 1) if lens else 1,
+           "built_at": now, "expires": expires}
+    with _lock:
+        if not inside_write and generation == _cache_generation and len(rows) <= _MAX_CACHED_ROWS:
+            _cache[key] = idx
+            _cache.move_to_end(key)
+            while len(_cache) > _MAX_CACHE_ENTRIES or sum(len(x["rows"]) for x in _cache.values()) > _MAX_CACHED_ROWS:
+                _cache.popitem(last=False)
+    return idx
 
 
 def reindex(kb: str | None = None) -> dict:
@@ -302,21 +331,22 @@ def reindex(kb: str | None = None) -> dict:
     vecs = many([r["text"] for r in rows]) if many and rows else [e.embed(r["text"]) for r in rows]
     for r, v in zip(rows, vecs):
         db.x("UPDATE vec_items SET vector=?, embedder=? WHERE id=?", (_pack(v), e.name, r["id"]))
-    _cache.clear()
+    _clear_cache()
     return {"embedder": e.name, "reindexed": len(rows)}
 
 
 def _bm25(idx: dict, q: list[str], k1: float = 1.5, b: float = 0.75) -> list[float]:
-    N = len(idx["rows"])
-    out = []
-    for tf, ln in zip(idx["docs"], idx["lens"]):
-        s = 0.0
-        for t in set(q):
-            if t in tf:
-                idf = math.log(1 + (N - idx["df"][t] + 0.5) / (idx["df"][t] + 0.5))
-                s += idf * tf[t] * (k1 + 1) / (tf[t] + k1 * (1 - b + b * ln / idx["avg"]))
-        out.append(s)
-    return out
+    size = len(idx["rows"])
+    scores = [0.0] * size
+    for term in set(q):
+        postings = idx["postings"].get(term, ())
+        if not postings:
+            continue
+        idf = math.log(1 + (size - len(postings) + 0.5) / (len(postings) + 0.5))
+        for index, count in postings:
+            norm = k1 * (1 - b + b * idx["lens"][index] / idx["avg"])
+            scores[index] += idf * count * (k1 + 1) / (count + norm)
+    return scores
 
 
 def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "", label: str = "",
@@ -325,20 +355,23 @@ def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "
     """mode: bm25 | vector | hybrid。返回 [{kb, id, ref, text, label, scene, score, bm25, cosine, source_case, data_source}]
     V2.1：platform 指定时只返回公共知识（platform_id=''）和该平台自己的条目；None 只给管理员的全局检索用。"""
     now = now or db.now()
-    qv = embedder().embed(mask_pii(query))
-    qt = tokens(mask_pii(query))
+    text = mask_pii(query)
+    qv = embedder().embed(text) if mode != "bm25" else None
+    qt = tokens(text) if mode != "vector" else []
     cands = []
     trusted = {}
     if trusted_cases:
+        scope, args = ("", ()) if platform is None else (" AND v.platform_id IN (?,?)", (PUBLIC, platform))
         for row in db.q("""SELECT v.id,v.kb,v.source_case,v.data_source,c.status
                            FROM vec_items v JOIN cases c ON c.id=v.source_case
                            WHERE v.status='active' AND (v.expires_at='' OR v.expires_at>=?) AND c.platform_id=v.platform_id
                              AND v.data_source IN ('staff_decided','human_labeled')
                              AND c.kind='report' AND c.decided_by LIKE 'staff:%'
-                             AND c.data_source='real' AND c.status IN ('executed','upheld','dismissed')""", (now,)):
+                             AND c.data_source='real' AND c.status IN ('executed','upheld','dismissed')""" + scope,
+                        (now, *args)):
             trusted[row["id"]] = row
     for kb in kbs:
-        idx = _load(kb, now)
+        idx = _load(kb, now, platform)
         bm = _bm25(idx, qt) if mode in ("bm25", "hybrid") else [0.0] * len(idx["rows"])
         for r, s in zip(idx["rows"], bm):
             if scene and r["scene"] and r["scene"] != scene:
@@ -346,8 +379,6 @@ def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "
             if label and r["label"] != label:
                 continue
             if exclude_case and r["source_case"] == exclude_case:
-                continue
-            if platform is not None and r["platform_id"] not in (PUBLIC, platform):
                 continue
             if sources is not None and r["data_source"] not in sources:
                 continue
@@ -365,12 +396,11 @@ def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "
     if not cands:
         return []
     if mode == "bm25":
-        cands = [c for c in cands if c["bm25"] > 0]
-        cands.sort(key=lambda c: -c["bm25"])
+        cands = heapq.nlargest(k, (c for c in cands if c["bm25"] > 0), key=lambda c: c["bm25"])
         for c in cands:
             c["score"] = c["bm25"]
     elif mode == "vector":
-        cands.sort(key=lambda c: -c["cosine"])
+        cands = heapq.nlargest(k, cands, key=lambda c: c["cosine"])
         for c in cands:
             c["score"] = c["cosine"]
     else:

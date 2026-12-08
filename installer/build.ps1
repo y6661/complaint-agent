@@ -61,6 +61,13 @@ foreach ($d in @('app', 'admin', 'knowledge', 'mockdata')) {
     robocopy (Join-Path $Server $d) (Join-Path $dst $d) /E /XD __pycache__ /XF *.pyc .env /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy $d failed" }
 }
+# The combined edition also needs the shared runtime investigation package.
+$planB = Join-Path $Root 'research\plan_b'
+if (Test-Path $planB) {
+    $planBDst = Join-Path $dst 'research\plan_b'
+    robocopy $planB $planBDst *.py /E /XD __pycache__ /XF test_*.py /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy Plan B failed" }
+}
 foreach ($f in @('rules.default.json', 'requirements.txt', 'requirements-core-lock.txt')) { Copy-Item (Join-Path $Server $f) $dst }
 Copy-Item (Join-Path $PSScriptRoot 'launcher.py') $App
 Copy-Item (Join-Path $Root 'LICENSE') $App

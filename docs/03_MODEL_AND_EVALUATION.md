@@ -1,5 +1,7 @@
 # 03 模型、数据与评测
 
+> 本文记录早期版本的交接和基线。当前 A+B 联合版实现与实测边界见 [质量验收](QUALITY_ACCEPTANCE.md)。
+
 > **结论先说：没有任何模型达到上线标准。** 所有模型都只影子运行；内容模型两个登记版本都标记 `synthetic_only`，系统拒绝把它们切成 active；行为模型和恶意举报模型**没有真实训练数据，注册表里没有登记任何版本**。
 > 本文所有数字都来自本地训练和评估或免费的规则层回放，只含汇总数字，不含样本原文。没有真实数据支持的结果，一律不得当作生产效果引用。
 > 详细原始表格：[MODEL_EVAL.md](MODEL_EVAL.md)（V1.1 对照）、[EVALUATION.md](EVALUATION.md)（V1.0 回放）。
@@ -42,10 +44,10 @@
 | 内容模型 | `ml.group_split(text)` + `group_split(text, "v06-calib")` | 按标准化文本哈希：holdout 30%；剩余里再分 30% 作 Platt 校准集 | 训练 400 / 校准 152 / 验证 248 |
 | 检索评测 | `tests.eval_retrieval.group_split` | `"v05-group|"` 盐，按文本分组 | 入库 573 / 查询 227 |
 | 行为/举报模型 | `tools.train_tabular` | 按账号分组（behavior 按被举报人，report 按举报人），同一账号不跨集 | 训练 692 / 校准 162 / 验证 346（synthetic-demo） |
-| 真实数据集（V2 Batch 2，未合并） | `datasets.assign_splits` | 先按举报时间取最后 20% 作 oot（时间外推）；其余按文本分组哈希（盐 `v2-batch2-split`）分 holdout 20% / train；组内晚于切点的条目 excluded | 视数据而定 |
+| 真实数据集（V2 Batch 2 已合入） | `datasets.assign_splits` | 先按举报时间取最后 20% 作 oot（时间外推）；其余按文本分组哈希（盐 `v2-batch2-split`）分 holdout 20% / train；组内晚于切点的条目 excluded | 视数据而定 |
 
 - **文本分组**：同一文本及其变体写法（`squash` 后相同）永远在同一边。改成按文本分组后，跨集重复从 127 组降到 0。按 ID 划分的旧 holdout 数字偏乐观，V1.1 起不再使用。
-- **时间外验证（out-of-time）：`main` 上没有实现；V2 Batch 2 分支已实现工具（`datasets.py` + `evaluation.py`，oot 出最终数字），但还没有真实数据可评。** 合成样本没有可信的时间分布，做时间切分没有意义。`train_tabular --source db` 只做了「特征快照时间不晚于标签时间」的检查（防时间穿越），这不等于时间外验证。接入真实数据后必须加：按定案时间切，最近 20–30% 作测试集（见 05 文档 P0-3）。
+- **时间外验证（out-of-time）：V2 Batch 2 的时间外评测工具已合入（`datasets.py` + `evaluation.py`，oot 出最终数字），但还没有真实数据可评。** 合成样本没有可信的时间分布，做时间切分没有意义。`train_tabular --source db` 只做了「特征快照时间不晚于标签时间」的检查（防时间穿越），这不等于时间外验证。接入真实数据后必须加：按定案时间切，最近 20–30% 作测试集（见 05 文档 P0-3）。
 - 规则只能看 dev 调，holdout 只出最终数字。
 
 ## 4. 数据泄漏检查
@@ -166,7 +168,7 @@ LLM 侧指标（研判准确率、时延、单次成本）**没有测**：Aris �
 5. 经 Aris 同意：模型中心切 active（合成数据版本会被拒绝）；再经同意才可能 `fusion.shadow_signals=false`。
 6. 回滚：模型中心把 active 改回 shadow/retired，或 `POST /admin/api/models/<name>/rollback`（回到上一个曾经 active 的版本）。纯 Python 版本永远保留在注册表里作基线。
 
-**V2 Batch 1/2 之后的流程（分支上，未合并）**：真实数据走 Batch 2 链路（只读导入 → 双人标注 → 生成并冻结数据集 → `tools.data_batch2 evaluate` 先跑 `content_lr` 基线、再带 `--baseline` 跑候选 → 门槛检查）。候选模型的 `meta.json` 写入 `evaluation.manifest_block()` 的 dataset / evaluation 段；生产切 active 还要求该清单的 SHA-256 在 `MODEL_APPROVED_MANIFESTS` 里（Batch 1 的 `ml._eligible`），这一步由 Aris 批准。合成数据集的评测永远不通过。详见 [BATCH2_DATA.md](BATCH2_DATA.md)。
+**V2 Batch 1/2 之后的流程（相关代码已合入）**：真实数据走 Batch 2 链路（只读导入 → 双人标注 → 生成并冻结数据集 → `tools.data_batch2 evaluate` 先跑 `content_lr` 基线、再带 `--baseline` 跑候选 → 门槛检查）。候选模型的 `meta.json` 写入 `evaluation.manifest_block()` 的 dataset / evaluation 段；生产切 active 还要求该清单的 SHA-256 在 `MODEL_APPROVED_MANIFESTS` 里（Batch 1 的 `ml._eligible`），这一步由 Aris 批准。合成数据集的评测永远不通过。详见 [BATCH2_DATA.md](BATCH2_DATA.md)。
 
 ## 10. 已知缺陷与适用边界
 

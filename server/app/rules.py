@@ -500,6 +500,8 @@ def prescreen(case: dict) -> dict:
     res["features"] = {k: v for k, v in feats.public(f).items() if not k.startswith("lex_") or v}
     if inj:
         res["injection_suspect"] = inj
+    from . import fraud_context
+    res["fraud_context_cues"] = fraud_context.cues(texts)
     res["context"] = f["_context"]
     risk["evidence_ids"] = [case["target_id"]] if f["target_exists"] and case["target_kind"] != "user" else []
 
@@ -1283,12 +1285,15 @@ def _resolve_appeal(appeal_id: int, actor: str, accept: bool, reason: str, outco
 def process(cid: int):
     from . import investigator  # 避免循环引用
 
-    if not claim(cid, ("received",), "screening"):
-        return  # 已在处理或已处理
-    case = get_case(cid)
-    cfg = load_cfg()
     try:
-        pre = prescreen(case)
+        # Keep case admission and deduplication serial. Only the subsequent
+        # investigation can overlap when the deployment opts into extra workers.
+        with _screen_lock:
+            if not claim(cid, ("received",), "screening"):
+                return
+            case = get_case(cid)
+            cfg = load_cfg()
+            pre = prescreen(case)
         # V1.1：融合决策接入主流程。decide() 给出唯一的执行路径 enforced_path：
         # fusion.shadow_signals=true（默认）时它等于规则层路径，模型/检索只记影子；关闭影子后 M09–M11 才可能改变路径。
         rec = _route_signals(cid, pre)
@@ -1392,7 +1397,8 @@ def process(cid: int):
         _notify_reporter(case, f"你的举报已受理（案件 {case['no']}），正在核查证据。", "processing")
         m = disp.get("model")
         # 没有登记过该层模型（内置默认）时按原方式调用；登记了才传入该层的模型名与步数上限
-        raw = investigator.investigate(get_case(cid), m) if m and m.get("version") else investigator.investigate(get_case(cid))
+        with _case_model_lock:
+            raw = investigator.investigate(get_case(cid), m) if m and m.get("version") else investigator.investigate(get_case(cid))
         verdict, errs = validate_verdict(raw, cfg)
         update_case(cid, verdict=verdict, scenario=verdict.get("scenario") or case["scenario"])
         audit(cid, "agent", "研判意见", {**verdict, "format_errors": errs})
@@ -1489,13 +1495,18 @@ def _learn(cid: int, actor: str):
 
 # ---------------- 定时清理：补证到期、临时保护到期/超时 ----------------
 def sweep(now: str | None = None) -> dict:
-    """补证逾期 → 证据不足结案；临时保护超过复核时限 → 提到最高优先级；保护到期仍未定案 → 高危场景延长一次并提醒，其他解除隐藏。"""
-    now = now or db.now()
+    """补证与临时保护到期清理，和人工处置串行。"""
+    with _screen_lock, _auto_lock:
+        return _sweep(now or db.now())
+
+
+def _sweep(now: str) -> dict:
     cfg = load_cfg()
     out = {"closed_insufficient": [], "escalated": [], "released": [], "extended": [], "assets_expired": assets.expire(now)}
     from . import executions
     out["recovered"] = executions.recover()
-    for c in db.q("SELECT id FROM cases WHERE status='needs_evidence'"):
+    for c in db.q("""SELECT id FROM cases WHERE status='needs_evidence'
+                     AND CASE WHEN json_valid(actions) THEN json_extract(actions,'$.evidence_deadline') END < ?""", (now,)):
         case = get_case(c["id"])
         dl = (case["actions"] or {}).get("evidence_deadline", "")
         if dl and dl < now and (case["actions"] or {}).get("protect_hidden") and _is_high_risk(case, cfg):
@@ -1511,7 +1522,8 @@ def sweep(now: str | None = None) -> dict:
             _notify_reporter(case, f"你的举报（案件 {case['no']}）在补证期限内没有收到补充材料，已按证据不足结案。"
                                    "这不代表对方没有违规；有新的证据可以重新举报。", "rejected", "证据不足结案")
             out["closed_insufficient"].append(case["no"])
-    for c in db.q("SELECT id FROM cases WHERE status IN ('pending_review','investigating','received','needs_evidence')"):
+    for c in db.q("""SELECT id FROM cases WHERE status IN ('pending_review','investigating','received','needs_evidence')
+                     AND CASE WHEN json_valid(actions) THEN json_array_length(actions,'$.protect_hidden') END > 0"""):
         case = get_case(c["id"])
         acts = dict(case["actions"] or {})
         p = acts.get("protect")
@@ -1545,47 +1557,48 @@ def sweep(now: str | None = None) -> dict:
 # ---------------- 处理队列：高危优先，低信用排后 ----------------
 _queue: queue.PriorityQueue = queue.PriorityQueue()
 _seq = itertools.count()
-_worker_started = False
+_workers_started = 0
 _worker_lock = threading.Lock()
+_screen_lock = threading.Lock()
+# The provider budget records actual usage after each request. Keep ordinary
+# case model calls serial even when admission and final review use more workers.
+_case_model_lock = threading.Lock()
 
 
 def _worker():
-    last = 0.0
     while True:
-        try:
-            _, _, cid = _queue.get(timeout=60)
-        except queue.Empty:
-            cid = None
-        if time.time() - last > 60:
-            last = time.time()
-            try:
-                sweep()
-            except Exception:
-                log.exception("sweep")
-        if cid is None:
-            continue
+        _, _, cid = _queue.get()
         try:
             process(cid)
         except Exception:
             log.exception("worker")
+        finally:
+            _queue.task_done()
+
+
+def _worker_count():
+    try:
+        return max(1, min(4, int(config.env("CASE_WORKERS", "1"))))
+    except ValueError:
+        return 1
 
 
 def process_async(cid: int):
-    global _worker_started
+    global _workers_started
     c = db.one("SELECT priority FROM cases WHERE id=?", (cid,))
     _queue.put(((c or {}).get("priority", 1), next(_seq), cid))
     with _worker_lock:
-        if not _worker_started:
-            threading.Thread(target=_worker, daemon=True).start()
-            _worker_started = True
+        while _workers_started < _worker_count():
+            threading.Thread(target=_worker, name=f"case-worker-{_workers_started + 1}", daemon=True).start()
+            _workers_started += 1
 
 
 def requeue_pending():
     """服务重启后，把还没处理的案件重新排队。"""
-    for r in db.q("SELECT id FROM cases WHERE status='received'"):
-        process_async(r["id"])
     from . import executions
     executions.recover()
     for r in db.q("SELECT id FROM cases WHERE status IN ('screening','investigating')"):
         update_case(r["id"], status="pending_review", route_reason="服务重启时处理中断，转人工")
         audit(r["id"], "system", "处理中断转人工")
+    for r in db.q("SELECT id FROM cases WHERE status='received'"):
+        process_async(r["id"])
