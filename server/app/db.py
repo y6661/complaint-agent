@@ -238,13 +238,18 @@ def messages(sid: int, after: int = 0, limit: int = 200) -> list[dict]:
 
 
 # ---------- 工单 ----------
+def record_number(prefix: str, row_id: int, width: int = 4) -> str:
+    return dt.datetime.now().strftime(f"{prefix}%y%m%d") + f"{row_id:0{width}d}"
+
+
 def create_ticket(uid: str, sid: int, category: str, title: str, detail: str,
                   target: str = "", priority: str = "normal") -> dict:
-    no = dt.datetime.now().strftime("TS%y%m%d") + f"{(one('SELECT COUNT(*) n FROM tickets')['n'] + 1):04d}"
-    tid = x("""INSERT INTO tickets(no,user_id,session_id,category,title,detail,target,priority,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?)""",
-            (no, uid, sid, category, title, detail, target, priority, now(), now()))
-    log_ticket(tid, "ai", "创建工单", f"{category}｜{title}")
+    with transaction():
+        tid = x("""INSERT INTO tickets(user_id,session_id,category,title,detail,target,priority,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (uid, sid, category, title, detail, target, priority, now(), now()))
+        x("UPDATE tickets SET no=? WHERE id=?", (record_number("TS", tid), tid))
+        log_ticket(tid, "ai", "创建工单", f"{category}｜{title}")
     return get_ticket(tid)
 
 
