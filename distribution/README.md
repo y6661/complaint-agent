@@ -78,3 +78,40 @@ python distribution/build.py --combined-ref origin/research/plan-ab-distribution
 ## 验收范围
 
 在合成数据和测试租户上回归了签名事件、假设反馈、独立观察、反证、重构、UNKNOWN、预算、撤权、幂等与人工复核详情。16 项联合版集成测试、45 项方案 B 专项测试及 16 套原项目回归通过。集成测试保留实际模型适配器并使用模拟传输层。真实付费模型和真实业务同案对照待授权后验证。
+
+## 异常预警补证与跨来源调查
+
+在联合版的 `DATA_DIR/plan-ab.json` 中，用 `aggregate_platforms` 为已经启用
+Plan B 的平台注册聚合数据权限。没有此权限的平台继续按原方式处理举报和预警。
+
+```json
+{"enabled_platforms":["sample-platform"],"aggregate_platforms":["sample-platform"]}
+```
+
+已授权平台可以在签名 `risk.anomaly` 事件的 `data` 内提供可选的 `observations`。也可以先提交原始预警，再由具有
+`event.read` 和 `event.manage` 权限的审核员在后台「异常调查与补证」按平台 ID 查询、补填数据并续查。
+
+```json
+{
+  "before": {
+    "comments": {"exposures": 9000, "reports": 144},
+    "private_messages": {"exposures": 3000, "reports": 48},
+    "other": {"exposures": 0, "reports": 0}
+  },
+  "after": {
+    "comments": {"exposures": 9000, "reports": 48},
+    "private_messages": {"exposures": 3000, "reports": 144},
+    "other": {"exposures": 0, "reports": 0}
+  }
+}
+```
+
+- 数据契约仅接受固定渠道和聚合计数。两窗口继承原始预警的起止时间、服务端时间口径和边界。提供方须使用可相加的曝光定义、互斥的渠道和一致的举报覆盖范围。无曝光且无举报的渠道填零。
+- 系统并列展示案件数、去重举报人、同一人首条以外的举报数、曝光及每千次曝光举报数。后两类举报计数用于发现线索，不能证明举报重复或有恶意。
+- 两窗口的渠道举报合计必须和平台案件统计一致才计算渠道率；缺分母的窗口或渠道保留未知。合计一致仅检查总量，证据不能证明跨渠道个体迁移、违规率或因果关系。取证工具只读并保留根因 `UNKNOWN`。
+- 可通过 `POST /admin/api/plan-ab/reviews/{no}/supplements?platform=sample-platform` 提交
+  `{"expected_revision":0,"observations":{...}}`。首次调查为版本 0，最多追加 3 轮。同版本同内容重试复用结果，旧版修改返回 409，忙时返回 503。
+- 续查在同一风险事件下保存原始调查、补证内容、提交人、关联版本和本轮结果。引擎根据更新后的数据重新核查；启用模型时会提供上一轮的假设、问题和补证请求以供复核。历史证据仍可在上一轮中查看；每轮的引用在该轮内有效。
+- 无模型时也提供可复核的汇总对照和缺失项。模型权限和 token 预算配置沿用原联合版规则。实际接入业务方的数据采集与独立验证仍需在对应平台验收。
+
+回归测试（离线）：`python -m unittest server.tests.test_plan_ab -q`。包含租户授权、聚合口径冲突、同事件续查、历史保留、过期提交和重复提交。

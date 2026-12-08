@@ -54,7 +54,9 @@ def main():
 
         pid = "sample-platform"
         platforms.create(pid, "Synthetic demonstration", "demo")
-        Path(directory, "plan-ab.json").write_text(json.dumps({"enabled_platforms": [pid], "model_platforms": [pid]}))
+        Path(directory, "plan-ab.json").write_text(json.dumps({
+            "enabled_platforms": [pid], "model_platforms": [pid], "aggregate_platforms": [pid],
+        }))
         for day, scenario in (("01", "spam"), ("02", "fraud")):
             with db.transaction():
                 for index in range(240):
@@ -92,7 +94,29 @@ def main():
                         if (packet["engine"] != "cognitive_investigation" or history != ["contradicted", "supported"]
                                 or len(review["problem_revisions"]) != 2):
                             raise RuntimeError("Cognitive demo did not complete revision and handoff")
-                        packet.update(problem_revisions=[row["id"] for row in review["problem_revisions"]],
+                        if "channel_reports_and_exposures" not in review["cross_source"]["missing"]:
+                            raise RuntimeError("Initial investigation did not report missing exposure data")
+                        supplemental = {
+                            "before": {"comments": {"exposures": 10_000, "reports": 180},
+                                       "private_messages": {"exposures": 4_000, "reports": 60},
+                                       "other": {"exposures": 0, "reports": 0}},
+                            "after": {"comments": {"exposures": 10_000, "reports": 60},
+                                      "private_messages": {"exposures": 4_000, "reports": 180},
+                                      "other": {"exposures": 0, "reports": 0}},
+                        }
+                        review_path = f"/admin/api/plan-ab/reviews/{packet['risk_event_no']}"
+                        update = client.post(review_path + "/supplements", params={"platform": pid},
+                                             json={"expected_revision": 0, "observations": supplemental})
+                        update.raise_for_status()
+                        result = client.get(review_path, params={"platform": pid})
+                        result.raise_for_status()
+                        followup = result.json()["evidence"]["followups"][0]
+                        comparison = followup["result"]["cross_source"]
+                        if (not comparison["report_totals_match"]
+                                or comparison["channels"]["private_messages"]["after"]["reports_per_1000_exposures"] != 45):
+                            raise RuntimeError("Supplemental investigation did not reconcile channel evidence")
+                        packet.update(followup_revision=followup["revision"], cross_source=comparison,
+                                      problem_revisions=[row["id"] for row in review["problem_revisions"]],
                                       hypothesis_statuses=history, planner_source="offline_feedback_simulator")
                     print(json.dumps({"type": kind, **packet}, ensure_ascii=False))
         finally:

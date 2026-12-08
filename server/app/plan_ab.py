@@ -11,7 +11,7 @@ from threading import BoundedSemaphore, Lock
 
 from fastapi import HTTPException
 
-from . import config, db, events, llm, platforms
+from . import config, db, events, llm, plan_ab_observations as observations, platforms
 from .investigator import SCENARIOS
 
 EVENT_TYPE = "risk.anomaly"
@@ -26,6 +26,7 @@ CATEGORIES = {"scenario": set(SCENARIOS), "target_kind": {"message", "content", 
 LOG = logging.getLogger(__name__)
 _SLOTS = BoundedSemaphore(2)
 _ENTRY_LOCKS = tuple(Lock() for _ in range(128))
+MAX_FOLLOWUPS = 3
 
 
 # The default edition remains operable when the research package is absent or disabled.
@@ -37,18 +38,19 @@ def _configuration():
         if len(raw) > 32_768:
             raise ValueError
         document = json.loads(raw)
-        if not isinstance(document, dict) or not set(document) <= {"enabled_platforms", "model_platforms"}:
+        if not isinstance(document, dict) or not set(document) <= {"enabled_platforms", "model_platforms", "aggregate_platforms"}:
             raise ValueError
         enabled = _platform_list(document["enabled_platforms"])
         models = _platform_list(document.get("model_platforms", []))
-        if not models <= enabled:
+        aggregates = _platform_list(document.get("aggregate_platforms", []))
+        if not (models | aggregates) <= enabled:
             raise ValueError
-        return enabled, models, "platform_not_enabled"
+        return enabled, models, aggregates, "platform_not_enabled"
     except FileNotFoundError:
-        return set(), set(), "plan_b_disabled"
+        return set(), set(), set(), "plan_b_disabled"
     except (OSError, ValueError, TypeError, KeyError):
         LOG.warning("Plan AB config invalid; alert will be routed to human review")
-        return set(), set(), "invalid_plan_ab_policy"
+        return set(), set(), set(), "invalid_plan_ab_policy"
 
 
 def _platform_list(values):
@@ -59,7 +61,7 @@ def _platform_list(values):
 
 
 def _policy(pid):
-    enabled, _, reason = _configuration()
+    enabled, _, _, reason = _configuration()
     return pid in enabled, reason
 
 
@@ -68,8 +70,13 @@ def entry_lock(pid, eid):
 
 
 def _model_enabled(pid):
-    _, models, _ = _configuration()
+    _, models, _, _ = _configuration()
     return pid in models
+
+
+def aggregates_enabled(pid):
+    _, _, aggregates, _ = _configuration()
+    return observations.authorize(pid, aggregates)
 
 
 def _model_planner(pid, eid):
@@ -104,7 +111,7 @@ def _period(value):
 
 
 def _alert(data):
-    if not isinstance(data, dict) or set(data) != {"metric", "baseline", "current", "before", "after"}:
+    if not isinstance(data, dict) or set(data) - {"observations"} != {"metric", "baseline", "current", "before", "after"}:
         raise ValueError("risk.anomaly requires metric, baseline, current, before and after")
     if data["metric"] not in ("record_count", "unique_entity_count"):
         raise ValueError("The built-in source supports record_count and unique_entity_count")
@@ -115,6 +122,8 @@ def _alert(data):
     before, after = _period(data["before"]), _period(data["after"])
     if before[1] > after[0] or before[1] - before[0] != after[1] - after[0]:
         raise ValueError("The two periods must be ordered, disjoint and equally long")
+    if "observations" in data:
+        observations.validate(data["observations"])
     return before, after
 
 
@@ -262,19 +271,36 @@ def _case_tools(scope, facts):
     )
 
 
-def _run_model(payload, scope, planner, facts=None):
+def _run_model(payload, scope, planner, facts=None, *, extra_tools=()):
     from research.plan_b.adaptive import Limits
     from research.plan_b.cognition import CognitivePolicy, investigate_cognitively
     from research.plan_b.cognitive_tools import ToolGrant
 
-    tools = _case_tools(scope, facts) if facts is not None else ()
+    tools = _case_tools(scope, facts) if facts is not None else extra_tools
     grant = ToolGrant(scope, frozenset((tool.source, tool.name) for tool in tools))
     return investigate_cognitively(payload, grant, planner, tools=tools,
                                   limits=Limits(operations=28, seconds=24, replay_rounds=5),
                                   policy=CognitivePolicy(credits=24, open_probes=2))
 
 
-def prepare(pid, eid, data, typ=EVENT_TYPE):
+def _followup_planner(planner, previous):
+    history = {
+        "question": previous.get("problem_revisions", [])[-1:],
+        "hypotheses": [{key: row[key] for key in ("id", "mechanism", "status") if key in row}
+                       for row in previous.get("model_hypotheses", [])[-8:]],
+        "stop_reason": previous.get("route_reason"),
+        "open_requests": previous.get("requests_for_evidence", [])[-4:],
+        "instruction": ("Reassess relevant earlier hypotheses using currently authorized evidence. "
+                        "Previous hypothesis and evidence IDs belong to the earlier round."),
+    }
+
+    def continue_investigation(context):
+        return planner({**context, "previous_review": history})
+
+    return continue_investigation
+
+
+def prepare(pid, eid, data, typ=EVENT_TYPE, *, previous=None):
     """Compute a bounded read-only result outside the event write transaction."""
     is_report = typ == REPORT_EVENT
     if is_report:
@@ -284,11 +310,15 @@ def prepare(pid, eid, data, typ=EVENT_TYPE):
     enabled, reason = _policy(pid)
     if not enabled:
         return _manual(reason)
+    use_aggregates = not is_report and aggregates_enabled(pid)
+    if "observations" in data and not use_aggregates:
+        raise HTTPException(403, "平台未获授权提交跨来源聚合数据")
     use_model = _model_enabled(pid)
     if is_report and not use_model:
         return _manual("model_not_enabled")
     if not _SLOTS.acquire(blocking=False):
         raise HTTPException(503, "Investigator busy; retry the same event", headers={"Retry-After": "2"})
+    comparison = None
     try:
         from research.plan_b.adaptive import Limits, investigate_event
 
@@ -306,8 +336,16 @@ def prepare(pid, eid, data, typ=EVENT_TYPE):
                     not row["reporter"] for rows in groups for row in rows):
                 return _manual("missing_reporter_identifiers")
             payload, scope = _scope_snapshot(pid, eid, data, windows, groups)
-            result = (_run_model(payload, scope, _model_planner(pid, eid)) if use_model else
-                      investigate_event(payload, scope, limits=Limits(operations=36, seconds=2)))
+            if use_aggregates:
+                comparison = observations.compare(groups, data.get("observations"))
+            if use_model:
+                planner = _model_planner(pid, eid)
+                if previous is not None:
+                    planner = _followup_planner(planner, previous)
+                extra = observations.tools(scope, comparison) if comparison else ()
+                result = _run_model(payload, scope, planner, extra_tools=extra)
+            else:
+                result = investigate_event(payload, scope, limits=Limits(operations=36, seconds=2))
     except LookupError:
         raise
     except Exception:
@@ -319,7 +357,10 @@ def prepare(pid, eid, data, typ=EVENT_TYPE):
     summary.update(plan="human" if result["stop_reason"] == "planner_unavailable" else "B",
                    engine=result.get("engine", "statistical_fallback"), investigation_status=result["status"],
                    alert_verification=result.get("alert_status", result.get("alert_verification", "unverified")))
-    return {"summary": summary, "review": summarize(result)}
+    review = summarize(result)
+    if comparison is not None:
+        review["cross_source"] = comparison
+    return {"summary": summary, "review": review}
 
 
 def summarize(report):
@@ -366,8 +407,13 @@ def record(pid, eid, data, prepared):
             prepared = summary = _manual(reason)
         elif summary.get("engine") == "cognitive_investigation" and not _model_enabled(pid):
             prepared = summary = _manual("model_not_enabled")
-    safe_input = {key: value for key, value in data.items() if key != "claim_summary"}
-    review = {**summary, "alert": safe_input, **prepared.get("review", {})}
+    if "observations" in data and not aggregates_enabled(pid):
+        raise HTTPException(403, "平台未获授权提交跨来源聚合数据")
+    safe_input = {key: value for key, value in data.items() if key not in {"claim_summary", "observations"}}
+    details = prepared.get("review", {})
+    if "cross_source" in details and not aggregates_enabled(pid):
+        raise HTTPException(403, "平台的跨来源调查权限已撤销")
+    review = {**summary, "alert": safe_input, **details}
     fingerprint = "plan-ab:" + sha256(f"{pid}:{eid}".encode()).hexdigest()
     event = events.add("active", SOURCE, "other", eid, review, "system:plan-ab",
                        labels=["human_review"], fingerprint=fingerprint, platform=pid)
@@ -378,3 +424,57 @@ def record(pid, eid, data, prepared):
             raise RuntimeError("Risk handoff unavailable")
         event = existing
     return {**summary, "risk_event_no": event["no"]}
+
+
+def review_row(pid, no):
+    row = db.one("SELECT * FROM risk_events WHERE platform_id=? AND source=? AND no=?", (pid, SOURCE, no))
+    if not row:
+        raise HTTPException(404, "异常预警不存在")
+    return events._row(row)
+
+
+def supplement(pid, no, expected_revision, data, actor):
+    observations.validate(data)
+    packet_hash = sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    lock = entry_lock(pid, no)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(503, "调查正在运行，请重试", headers={"Retry-After": "2"})
+    try:
+        current = review_row(pid, no)
+        if not aggregates_enabled(pid):
+            raise HTTPException(403, "平台未启用补证调查")
+        evidence = current["evidence"]
+        alert = evidence.get("alert", {})
+        if "metric" not in alert:
+            raise HTTPException(409, "只有异常预警支持补证续查")
+        history = evidence.get("followups", [])
+        if 0 <= expected_revision < len(history) and history[expected_revision]["submission_hash"] == packet_hash:
+            return {"revision": expected_revision + 1, "idempotent": True}
+        if (current["status"] not in ("open", "linked") or expected_revision != len(history)
+                or len(history) >= MAX_FOLLOWUPS):
+            raise HTTPException(409, "事件已结束、调查轮次已用完，或版本已变化")
+        previous = history[-1]["result"] if history else evidence
+        # Existing risk events store a shortened external event ID. Use the risk event
+        # number for model accounting and scoped references in supplemental rounds.
+        prepared = prepare(pid, no, {**alert, "observations": data}, previous=previous)
+        result = {**prepared.get("summary", prepared), **prepared.get("review", {})}
+        with db.transaction():
+            latest = review_row(pid, no)
+            if latest["status"] not in ("open", "linked") or latest["evidence"] != evidence:
+                raise HTTPException(409, "调查版本已变化，请刷新")
+            if not aggregates_enabled(pid):
+                raise HTTPException(403, "平台的补证权限已撤销")
+            if result.get("engine") == "cognitive_investigation" and not _model_enabled(pid):
+                raise HTTPException(403, "平台的模型权限已撤销")
+            revision = expected_revision + 1
+            evidence["followups"] = [*history, {
+                "revision": revision, "parent_revision": expected_revision,
+                "submission_hash": packet_hash, "actor": actor, "created_at": db.now(),
+                "observations": data, "result": result,
+            }]
+            db.x("UPDATE risk_events SET evidence=?,updated_at=? WHERE id=? AND platform_id=? AND source=?",
+                 (json.dumps(evidence, ensure_ascii=False), db.now(), current["id"], pid, SOURCE))
+            events._log(current["id"], actor, "补证续查", {"revision": revision, "parent_revision": expected_revision})
+        return {"revision": revision, "idempotent": False}
+    finally:
+        lock.release()

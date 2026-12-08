@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import capabilities, db, events, lifecycle, plan_ab, platforms, rbac, rules, staff_access
 from .main import actor, perm
@@ -214,11 +214,27 @@ def plan_ab_reviews(platform: str, limit: int = Query(50, ge=1, le=200),
 @router.get("/plan-ab/reviews/{no}")
 def plan_ab_review(no: str, platform: str, staff: dict = Depends(perm("event.read"))):
     _review_platform(platform, staff)
-    row = db.one("SELECT * FROM risk_events WHERE platform_id=? AND source=? AND no=?",
-                 (platform, plan_ab.SOURCE, no))
-    if not row:
-        raise HTTPException(404, "异常预警不存在")
-    return {**events._row(row), "logs": events.logs(row["id"])}
+    row = plan_ab.review_row(platform, no)
+    row["can_supplement"] = (can_fn(staff)("event.manage") and plan_ab.aggregates_enabled(platform)
+                             and row["status"] in ("open", "linked")
+                             and "metric" in row["evidence"].get("alert", {})
+                             and len(row["evidence"].get("followups", [])) < plan_ab.MAX_FOLLOWUPS)
+    return {**row, "logs": events.logs(row["id"])}
+
+
+class PlanABSupplementIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(strict=True, ge=0, le=plan_ab.MAX_FOLLOWUPS)
+    observations: dict
+
+
+@router.post("/plan-ab/reviews/{no}/supplements")
+def plan_ab_supplement(no: str, platform: str, body: PlanABSupplementIn,
+                       staff: dict = Depends(perm("event.manage"))):
+    _review_platform(platform, staff)
+    if not can_fn(staff)("event.read"):
+        raise HTTPException(403, "补证需要风险事件读取权限")
+    return _call(plan_ab.supplement, platform, no, body.expected_revision, body.observations, actor(staff))
 
 
 @router.get("/events/{eid}")

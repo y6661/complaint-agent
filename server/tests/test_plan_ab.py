@@ -56,6 +56,111 @@ class PlanABTests(unittest.TestCase):
         return self.client.post(path, content=encoded, headers={
             "X-CA-Platform": pid, "X-CA-Timestamp": timestamp, "X-CA-Signature": signature})
 
+    def aggregate_policy(self, *, model=False):
+        Path(_DATA.name, "plan-ab.json").write_text(json.dumps({
+            "enabled_platforms": ["alpha"], "aggregate_platforms": ["alpha"],
+            "model_platforms": ["alpha"] if model else [],
+        }))
+
+    def review_client(self):
+        admin, operator = TestClient(app), TestClient(app)
+        self.assertEqual(admin.post("/admin/api/login", json={"password": "plan-ab-test-admin"}).status_code, 200)
+        self.assertEqual(operator.post("/admin/api/login", json={"password": "plan-ab-test-operator"}).status_code, 200)
+        self.assertEqual(admin.put("/admin/api/scopes/op", json={"spec": {"platforms": ["alpha"]}}).status_code, 200)
+        return operator
+
+    def observations(self):
+        return {
+            "before": {"comments": {"exposures": 9000, "reports": 144},
+                       "private_messages": {"exposures": 3000, "reports": 48},
+                       "other": {"exposures": 0, "reports": 0}},
+            "after": {"comments": {"exposures": 9000, "reports": 48},
+                      "private_messages": {"exposures": 3000, "reports": 144},
+                      "other": {"exposures": 0, "reports": 0}},
+        }
+
+    def test_signed_aggregate_opt_in_and_inconsistent_source(self):
+        packet = {**NOW, "observations": self.observations()}
+        self.assertEqual(self.send("disabled-aggregates", data=packet).status_code, 403)
+        self.aggregate_policy()
+        self.assertEqual(self.send("extra-data", data={**NOW, "observations": {"private_text": "refused"}}).status_code, 400)
+        packet["observations"]["after"]["comments"]["reports"] += 1
+        receipt = self.send("inconsistent-aggregates", data=packet)
+        self.assertEqual(receipt.status_code, 200, receipt.text)
+        no = receipt.json()["risk_event_no"]
+        result = self.review_client().get(f"/admin/api/plan-ab/reviews/{no}?platform=alpha").json()["evidence"]
+        comparison = result["cross_source"]
+        self.assertFalse(comparison["report_totals_match"])
+        self.assertIsNone(comparison["channels"]["comments"]["after"]["reports_per_1000_exposures"])
+        self.assertIn("reconciled_channel_report_totals", comparison["missing"])
+
+    def test_cross_source_followup_updates_same_risk_event_and_retains_history(self):
+        self.aggregate_policy(model=True)
+        contexts = []
+
+        def planner(context):
+            contexts.append(context)
+            if "previous_review" not in context:
+                return {"actions": [{"action": "request", "need": "Compare exposure across channels", "cites": []}]}
+            return {"actions": [{"action": "stop"}]}
+
+        with patch.object(plan_ab, "_model_planner", return_value=planner):
+            receipt = self.send("supplement-original", data={**NOW, "current": 576})
+            self.assertEqual(receipt.status_code, 200, receipt.text)
+            no = receipt.json()["risk_event_no"]
+            operator = self.review_client()
+            url = f"/admin/api/plan-ab/reviews/{no}"
+            initial = operator.get(url + "?platform=alpha").json()
+            self.assertTrue(initial["can_supplement"])
+            self.assertIn("channel_reports_and_exposures", initial["evidence"]["cross_source"]["missing"])
+            endpoint = url + "/supplements?platform=alpha"
+            body = {"expected_revision": 0, "observations": self.observations()}
+            result = operator.post(endpoint, json=body)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json(), {"revision": 1, "idempotent": False})
+            context_count = len(contexts)
+            self.assertTrue(operator.post(endpoint, json=body).json()["idempotent"])
+            self.assertEqual(len(contexts), context_count)
+            body["observations"]["after"]["other"]["exposures"] = 1
+            self.assertEqual(operator.post(endpoint, json=body).status_code, 409)
+            wrong_tenant = operator.post(url + "/supplements?platform=bravo", json=body)
+            self.assertEqual(wrong_tenant.status_code, 404)
+            latest = operator.get(url + "?platform=alpha").json()
+        self.assertEqual(latest["id"], initial["id"])
+        result = latest["evidence"]["followups"][0]["result"]
+        self.assertEqual(result["root_cause_status"], "UNKNOWN")
+        self.assertFalse(result["external_write"])
+        self.assertFalse(result["auto_punish"])
+        cross_source = result["cross_source"]
+        self.assertTrue(cross_source["report_totals_match"])
+        self.assertEqual(cross_source["channels"]["private_messages"]["after"]["reports_per_1000_exposures"], 48)
+        self.assertEqual(cross_source["channels"]["comments"]["before"]["reports_per_1000_exposures"], 16)
+        self.assertEqual(cross_source["periods"]["after"]["distinct_reporters"], 192)
+        self.assertEqual(latest["evidence"]["requests_for_evidence"], initial["evidence"]["requests_for_evidence"])
+        self.assertTrue(any(item.get("tool") == "channel_observations" for item in result["evidence"].values()))
+        self.assertTrue(any(context.get("previous_review", {}).get("open_requests") for context in contexts))
+        self.assertEqual(len([row for row in latest["logs"] if row["action"] == "补证续查"]), 1)
+        self.setUp()
+        self.assertEqual(operator.post(endpoint, json=body).status_code, 403)
+
+    def test_followup_supports_older_events_and_multiple_reviews(self):
+        receipt = self.send("legacy-alert")
+        no = receipt.json()["risk_event_no"]
+        self.aggregate_policy()
+        operator = self.review_client()
+        url = f"/admin/api/plan-ab/reviews/{no}"
+        body = {"expected_revision": 0, "observations": self.observations()}
+        endpoint = url + "/supplements?platform=alpha"
+        self.assertEqual(operator.post(endpoint, json=body).status_code, 200)
+        body["expected_revision"] = 1
+        body["observations"]["after"]["private_messages"]["exposures"] = 0
+        second = operator.post(endpoint, json=body)
+        self.assertEqual(second.status_code, 200, second.text)
+        rounds = operator.get(url + "?platform=alpha").json()["evidence"]["followups"]
+        self.assertEqual([item["parent_revision"] for item in rounds], [0, 1])
+        self.assertEqual(rounds[0]["observations"]["after"]["private_messages"]["exposures"], 3000)
+        self.assertIn("private_messages_exposure_denominator", rounds[1]["result"]["cross_source"]["missing"])
+
     def test_switch_a_b_a_through_same_signed_endpoint(self):
         initially = self.send("post-known", kind="content.upsert", data={
             "id":"known", "author":"p1", "kind":"post", "content":"Synthetic test"})
