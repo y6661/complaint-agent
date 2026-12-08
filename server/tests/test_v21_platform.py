@@ -378,6 +378,34 @@ class P3Events(Base):
         self.assertEqual(self.client.post(f"/admin/api/platforms/outbox/{oid2}/retry", headers=H()).json()["status"], "pending")
         self.client.post("/admin/api/platforms/beta", headers=H(), json={"callback_url": ""}).raise_for_status()
 
+    def test_acknowledged_callback_is_not_requeued(self):
+        pid = "callback-ack-race"
+        platforms.create(pid, "ACK regression", "test", callback_url="http://127.0.0.1:9/cb")
+        for response, attempts in ((503, 0), (503, outbox.MAX_ATTEMPTS - 1), (200, 0)):
+            with self.subTest(response=response, attempts=attempts):
+                oid = outbox.enqueue(pid, "case.status", {"case_no": "X1"})
+                db.x("UPDATE platform_outbox SET attempts=? WHERE id=?", (attempts, oid))
+                receipt = {}
+
+                def callback(_url, body, _headers):
+                    if json.loads(body)["id"] == oid:
+                        self.assertEqual(outbox.ack(pid, [oid]), 1)
+                        receipt.update(db.one("SELECT * FROM platform_outbox WHERE id=?", (oid,)))
+                    return response
+
+                outbox.deliver_due(post=callback)
+                self.assertEqual(receipt["status"], "sent")
+                self.assertEqual(db.one("SELECT * FROM platform_outbox WHERE id=?", (oid,)), receipt)
+                self.assertEqual(outbox.pull(pid), [])
+                with self.assertRaises(ValueError):
+                    outbox.retry(oid, "test")
+
+        oid = outbox.enqueue(pid, "case.status", {"case_no": "X2"})
+        outbox.deliver_due(post=lambda *_: 503)
+        self.assertEqual(outbox.ack(pid, [oid]), 1)
+        self.assertEqual(db.one("SELECT status,last_error FROM platform_outbox WHERE id=?", (oid,)),
+                         {"status": "sent", "last_error": ""})
+
 
 class P4Adapters(Base):
     def test_sdk_interoperates(self):
@@ -453,6 +481,48 @@ class P4Adapters(Base):
         self.assertEqual(adapters.due(), [], "默认不定时拉取")
         self.assertEqual(self.client.post("/admin/api/platforms/acme/sync", headers=H()).status_code, 400)
         os.environ.pop("RO_PLATFORM_TOKEN", None)
+
+    def test_overlapping_pulls_keep_newest_cursor(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from urllib.parse import parse_qs, urlsplit
+
+        from app import adapters
+
+        for suffix, final_cursor in (("advanced", "after-two"), ("reset", "")):
+            with self.subTest(final_cursor=final_cursor):
+                pid = f"cursor-{suffix}"
+                platforms.create(pid, "Cursor regression", "test")
+                platforms.update(pid, "test", adapter="http_readonly", config_={"base_url": "https://ro.example.invalid"})
+                pages = {
+                    "": {"items": [{"event_id": "first", "type": "user.upsert", "data": {"id": "u1"}}],
+                         "next_cursor": "after-one"},
+                    "after-one": {"items": [{"event_id": "second", "type": "user.upsert", "data": {"id": "u2"}}],
+                                  "next_cursor": final_cursor},
+                }
+                started, resume = Event(), Event()
+
+                def transport(url, _headers):
+                    cursor = parse_qs(urlsplit(url).query).get("cursor", [""])[0]
+                    return pages[cursor]
+
+                def slow_transport(url, headers):
+                    started.set()
+                    if not resume.wait(10):
+                        raise TimeoutError("slow poll fixture")
+                    return transport(url, headers)
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    slow = pool.submit(adapters.sync, pid, transport=slow_transport, max_pages=1)
+                    try:
+                        self.assertTrue(started.wait(10))
+                        self.assertEqual(adapters.sync(pid, transport=transport, max_pages=2)["pulled"], 2)
+                    finally:
+                        resume.set()
+                    self.assertEqual(slow.result(timeout=10)["duplicates"], 1)
+                self.assertEqual(adapters.state(pid)["cursor"], final_cursor)
+                self.assertEqual(adapters.state(pid)["pulled"], 2)
+                self.assertEqual(db.one("SELECT COUNT(*) n FROM platform_events WHERE platform_id=?", (pid,))["n"], 2)
 
 
 class AdminPage(unittest.TestCase):

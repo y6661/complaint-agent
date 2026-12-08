@@ -496,6 +496,30 @@ class D7Alerting(unittest.TestCase):
             opsconfig.put("alert_channels", {"wecom": {"enabled": False}}, "staff:admin")
             opsconfig.put("alert_policy", {"max_per_hour": 20}, "staff:admin")
 
+    def test_recovery_retries_until_sent_and_stays_deduped(self):
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"ALERT_WECOM_WEBHOOK": "https://example.invalid/webhook"}):
+            opsconfig.put("alert_channels", {"wecom": {"enabled": True}}, "staff:admin")
+            opsconfig.put("alert_policy", {"max_per_hour": 1, "recovery_notice": True}, "staff:admin")
+            try:
+                alerting.dispatch([self.A], sender=self.sender)
+                limited = alerting.dispatch([], sender=self.sender)
+                self.assertEqual([d["status"] for d in limited["deliveries"]], ["rate_limited"])
+                self.assertEqual(len(self.sent), 1)
+                opsconfig.put("alert_policy", {"max_per_hour": 20, "recovery_notice": True}, "staff:admin")
+                failed = alerting.dispatch([], sender=lambda *_: ("failed", "fixture"))
+                self.assertEqual([d["status"] for d in failed["deliveries"]], ["failed"])
+                self.assertEqual(db.one("SELECT active,recovery_pending FROM alert_state WHERE key=?", (self.A["key"],)),
+                                 {"active": 0, "recovery_pending": 1})
+                recovered = alerting.dispatch([], sender=self.sender)
+                self.assertEqual([d["status"] for d in recovered["deliveries"]], ["sent"])
+                self.assertIn("已恢复", self.sent[-1][1])
+                self.assertEqual(alerting.dispatch([], sender=self.sender)["deliveries"], [])
+            finally:
+                opsconfig.put("alert_channels", {"wecom": {"enabled": False}}, "staff:admin")
+                opsconfig.put("alert_policy", {"max_per_hour": 20}, "staff:admin")
+
     def test_api_permissions_and_no_secret_echo(self):
         self.assertEqual(self.client.get("/admin/api/alerts/channels", headers=headers("reviewer")).status_code, 403)
         os.environ["ALERT_WECOM_WEBHOOK"] = "https://example.invalid/webhook?key=fake-secret"
