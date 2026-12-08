@@ -1,4 +1,158 @@
-# Complaint Agent：通用型 AI 内容安全与平台治理引擎
+# Complaint Agent
+## 通用型 AI 内容安全与平台治理引擎
+
+**Complaint Agent** 面向社区、电商评价、游戏聊天、工单系统等业务场景，提供规则治理、证据研判、自适应风险调查和人工审核协作能力。微信小程序论坛是第一个接入案例，核心服务通过标准事件接口与业务平台解耦。
+
+> **一句话理解：Plan A 处理已知规则下的治理事件；Plan B 调查规则尚未描述清楚的异常；A+B 在同一事件入口中按授权和事件类型协同。**
+
+[版本下载中心](distribution/README.md) · [Windows 安装包 v2.1.0](https://github.com/y6661/complaint-agent/releases/tag/v2.1.0) · [安装与部署](docs/INSTALL.md) · [业务平台接入](docs/INTEGRATION.md) · [V2.1 实现与验证边界](docs/V21_PLATFORM.md) · [更新日志](CHANGELOG.md)
+
+## 先选版本
+
+| 版本 | 解决的问题 | 获取方式 | 适合谁 |
+|---|---|---|---|
+| **Plan A｜治理引擎** | 投诉、举报、申诉、规则初筛、证据研判、复核与后台管理 | [Windows 安装包](https://github.com/y6661/complaint-agent/releases/tag/v2.1.0) · [A 源码 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/6a85f36d23cc7e755892aabdc8762b756ced4157) | 想部署完整治理服务的团队 |
+| **Plan B｜自适应调查引擎** | 对授权、脱敏数据做开放观察、动态假设、反证、问题重构和证据回放 | [B 独立版 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/refs/heads/distribution/plan-b) | 想单独研究或运行风险调查能力的开发者 |
+| **Plan A+B｜联合版** | 在统一事件入口中分流 A 与 B，并复用租户权限、模型治理和人工审核交接 | [A+B 联合版 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/refs/heads/research/plan-ab-distribution) | 想体验或集成完整联合链路的团队 |
+
+下载包、启动脚本、环境要求及版本对应关系见 [独立下载说明](distribution/README.md)。当前只有 Plan A 发布了 Windows 安装包；Plan B 和 A+B 提供源码 ZIP，不应将它们误认为已有独立安装程序。
+
+## 产品架构
+
+### Plan A｜确定性治理与受限研判
+
+Plan A 面向已有明确业务规则和处置规范的场景。规则引擎负责确定性筛查、去重、分流和安全兜底；Agent 在授权范围内读取证据并给出结构化研判意见；规则复核与人工审核负责把关。
+
+\`\`\`mermaid
+flowchart TD
+    U["投诉 / 举报 / 申诉 / 平台事件"] --> AUTH["平台身份校验、HMAC 验签与租户隔离"]
+    AUTH --> CASE["受理、案件创建与证据快照"]
+    CASE --> RULE["规则初筛、去重、风险保护"]
+    RULE --> JUDGE["受限只读取证与 LLM 研判"]
+    JUDGE --> VERIFY["结论校验、证据核验与复核清单"]
+    VERIFY --> GATE{"统一安全闸门"}
+    GATE -->|"确定性非处罚路径"| RULEOUT["规则处理 / 历史复用 / 补证"]
+    GATE -->|"处罚候选、高危或不确定"| HUMAN["人工审核与确认"]
+    RULEOUT --> AUDIT["审计、状态记录"]
+    HUMAN --> AUDIT
+    AUDIT --> OUTBOX["回推建议 external_write=false"]
+\`\`\`
+
+**核心边界**
+- 规则与模型分工：规则处理确定性条件，LLM 处理需要语境理解的研判。
+- 研判工具受案件范围和权限约束，模型意见不是处罚指令。
+- 真实自动处罚默认关闭；处罚需要人工确认。
+- V2.1 的标准事件接口、租户隔离和回推 Outbox 见 [V2.1 平台说明](docs/V21_PLATFORM.md)。
+
+### Plan B｜开放观察与自适应调查
+
+Plan B 面向“已经发现异常，但还不知道异常由什么机制造成”的调查任务。它不把输入的举报理由或初始假设直接当成事实，而是从已授权、已脱敏的快照和字段目录出发，独立寻找线索，持续提出可检验假设，调用获准的观察工具，并根据反证或未解释现象修订调查问题。
+
+\`\`\`mermaid
+flowchart TD
+    INPUT["已授权、脱敏快照 + Scope"] --> CHECK["核对来源、分母、时间窗与字段权限"]
+    CHECK --> OBS["独立观察：分布、实体分组与交互线索"]
+    OBS --> HYP["动态假设与候选预测"]
+    HYP --> PLAN["调查调度：区分假设、覆盖缺口与预算"]
+    PLAN --> TOOLS["调用白名单观察工具（只读）"]
+    TOOLS --> EVIDENCE["证据账本：支持、反证、冲突或不足"]
+    EVIDENCE --> NEXT{"是否仍有值得验证的现象？"}
+    NEXT -->|"继续"| PLAN
+    NEXT -->|"证据要求改变问题"| REFRAME["问题重构，保留父子版本与历史证据"]
+    REFRAME --> OBS
+    NEXT -->|"预算耗尽 / 搜索空间耗尽"| REPORT["证据报告 + UNKNOWN / PARTIAL"]
+    REPORT --> HUMAN["人工复核；不自动处罚"]
+\`\`\`
+
+**核心边界**
+- 独立观察不依赖用户预先给出的假设；模型提出的调查动作仍须经过程序校验和授权目录约束。
+- 反证、证据冲突、样本不足和未解释现象会被分别记录；证据不足时允许输出 \`UNKNOWN\`，不强行归因。
+- 独立分发版是本地研究 / 离线调查工具，不等同于完整生产治理服务。当前演示使用模拟回调；真实模型、真实业务数据和盲评效果仍需单独验证。
+- 入口、输入契约和专项验收见 [Plan B 开发与验收文档](https://github.com/y6661/complaint-agent/blob/distribution/plan-b/research/plan_b/DEVELOPMENT.md)。
+
+### Plan A+B｜统一事件入口与双引擎协同
+
+联合版保留 Plan A 的既有治理链路，并将最新版 Plan B 认知调查能力接入实际事件链路。常规举报继续由 A 处理；被授权平台的异常预警和指定调查事件可路由到 B；当 B 未启用、数据不完整或调查失败时，事件转入人工风险队列。
+
+\`\`\`mermaid
+flowchart TD
+    EVENT["POST /v1/events：签名业务事件"] --> TENANT["HMAC 验签、租户识别、幂等校验"]
+    TENANT --> ROUTER{"事件类型 + 平台授权配置"}
+    ROUTER -->|"常规举报 / report.created"| A["Plan A：规则治理与案件研判"]
+    ROUTER -->|"risk.anomaly / risk.report_review 且已授权"| B["Plan B：认知调查与证据生成"]
+    ROUTER -->|"未启用 / 缺少数据 / 调查失败"| HUMANQ["人工风险事件队列"]
+    B --> FALLBACK{"调查引擎结果"}
+    FALLBACK -->|"认知调查成功"| REVIEW["风险事件中心 / 人工复核"]
+    FALLBACK -->|"允许的统计回退"| REVIEW
+    FALLBACK -->|"无法继续"| HUMANQ
+    A --> REVIEW
+    HUMANQ --> REVIEW
+    REVIEW --> AUDIT["审核记录与审计"]
+    AUDIT --> PUSH["签名回推建议 external_write=false"]
+\`\`\`
+
+**协同规则**
+- 统一入口是已有签名接口 \`POST /v1/events\`，不是把两个独立程序简单放在同一目录。
+- 路由结果区分 \`A\`、\`B\` 和 \`human\`；异常调查受平台级授权控制。
+- B 停用、数据缺失或调查失败时保留人工兜底；拥堵时按接口响应的 \`Retry-After\` 重投。
+- 联合版复用原模型客户端、日预算计量、租户权限和风险事件中心；具体配置见 [联合版下载与运行说明](distribution/README.md)。
+
+## 三个版本的能力与成熟度
+
+| 维度 | Plan A | Plan B 独立版 | Plan A+B 联合版 |
+|---|---|---|---|
+| 主要任务 | 已知规则下的内容治理 | 未知风险线索调查 | 治理与调查协同 |
+| 主要输入 | 业务事件、案件及授权平台数据 | 已授权、脱敏快照与 Scope | 签名事件及平台授权数据 |
+| 核心机制 | 规则、受限 LLM 研判、复核闸门 | 独立观察、动态假设、反证、重构、弃权 | 事件分流、A/B 引擎、统一人工交接 |
+| 运行形态 | Windows 安装包、源码、Docker 配置 | 独立源码 ZIP；Python 标准库 | 联合源码 ZIP；沿用服务端依赖 |
+| 当前验证 | V2.1 自动化测试；Windows 安装包沙箱端到端验证 | 合成场景专项测试与离线演示 | 集成测试、B 专项测试和原项目回归 |
+| 尚待验证 | 全新 Windows 虚拟机、真实 Docker、真实第三方平台 | 真实模型盲评、生产数据、因果识别与外部工具 | 真实付费模型、真实生产数据、真实第三方端到端联调 |
+
+### 已实现、已测试、待真实环境验证
+
+- **Plan A**
+  - 已实现：V2.1 平台身份、租户逻辑隔离、标准事件接口、只读拉取适配器、建议回推、演示模式、首次配置向导和 Windows 安装包。
+  - 已测试：自动化测试；Windows 安装包在开发机隔离沙箱中完成 44 项端到端检查。
+  - 待验证：全新 Windows 虚拟机、SmartScreen / 杀毒软件行为、真实 Docker 构建运行、真实第三方平台互通和公网部署。安装包没有代码签名。
+
+- **Plan B**
+  - 已实现：自适应调查闭环、独立观察、动态调查、反证、问题重构、预算限制、证据回放和 UNKNOWN / PARTIAL。
+  - 已测试：45 项方案 B 专项测试；评测基于冻结合成场景和模拟回调。
+  - 待验证：真实模型在陌生业务域的能力、真实生产数据效果、独立盲评、因果识别和真实外部数据源适配。合成数据结果不能代表生产效果。
+
+- **Plan A+B**
+  - 已实现：联合事件分流、真实模型客户端适配、模型预算、租户权限和人工审核交接；Plan B 的 \`cognition.investigate_cognitively()\` 已进入联合调查链路。
+  - 已测试：16 项联合版集成测试、45 项 Plan B 专项测试及 16 套原项目回归；集成测试使用模拟模型传输和测试租户。
+  - 待验证：真实付费模型调用、真实生产数据同案对照、真实第三方平台联调和生产环境运行。
+
+> **重要：**“已实现”表示代码已在对应分支；“已测试”表示所述测试范围通过，不代表真实业务效果已得到证明。真实模型和生产数据测试没有被本地模拟测试替代。
+
+## 安全与使用边界
+
+1. 真实自动处罚保持关闭；A+B 回推给业务平台的是建议，\`external_write=false\`，不调用业务平台处罚接口。
+2. Plan B 的输入必须是经过授权和脱敏的数据；离线 Scope 校验不能替代生产身份认证与 RBAC。
+3. 模型输出是调查建议，不是事实认定。根因不确定时保留 \`UNKNOWN\`，交由人工复核。
+4. 不要把真实个人信息、密钥、生产举报原文或未脱敏数据提交到公开仓库。
+5. A 的 Windows 安装包没有代码签名；下载后请先核对 SHA-256。
+
+## 文档导航
+
+| 文档 | 内容 |
+|---|---|
+| [独立下载与启动说明](distribution/README.md) | 三个版本的下载、环境要求、启动命令和联合版配置 |
+| [安装、升级与卸载](docs/INSTALL.md) | A 的 Windows 安装包、Docker、源码部署和数据升级 |
+| [业务平台接入指南](docs/INTEGRATION.md) | 标准事件接口、平台创建和 SDK 接入 |
+| [V2.1 平台实现与验证边界](docs/V21_PLATFORM.md) | 已实现、已测试、待真实环境验证的逐项清单 |
+| [Agent 开发交接入口](docs/AGENT_ENTRYPOINT.md) | 不可变更约束、阅读顺序、代码入口和已否决方案 |
+| [更新日志](CHANGELOG.md) | 版本变更记录 |
+| [Plan B 独立版开发与验收](https://github.com/y6661/complaint-agent/blob/distribution/plan-b/research/plan_b/DEVELOPMENT.md) | B 的认知调查闭环、输入契约、评测和限制 |
+
+---
+
+## 方案 A：论坛 + 微信小程序首个接入案例（详细说明）
+
+下面保留原有论坛治理案例的模块说明、运营流程、规则和评测方法。通用业务系统的接入方式以 [V2.1 业务平台接入指南](docs/INTEGRATION.md) 为准。
+
 
 > V2.1 起，任何业务系统（社区、电商评价、游戏聊天、工单系统等）都可以通过标准事件接口 `/v1/events` 接入，各平台的数据按平台隔离。微信小程序论坛是第一个接入案例，核心服务不再依赖微信。
 > 安装：[Windows 安装包 / Docker / 源码](docs/INSTALL.md) · 接入：[业务平台接入指南](docs/INTEGRATION.md) · 交接：[V2.1 说明（已实现 / 已测试 / 需真实环境验证）](docs/V21_PLATFORM.md)
@@ -14,7 +168,7 @@
 
 ![审核队列](docs/screenshots/admin-review.png)
 
-## 交接文档（接手开发请从这里开始）
+### 交接文档（接手开发请从这里开始）
 
 当前版本 V2.1.0（见 [CHANGELOG.md](CHANGELOG.md)）。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
 
@@ -28,23 +182,19 @@
 
 **真实自动处罚默认关闭；没有任何模型达到上线标准（没有真实标注数据）。**
 
-## 快速体验（不需要模型 Key）
+### 快速体验（方案 A）
 
-Windows：下载后双击根目录的 **`demo.bat`**（V2.1 起是正式的演示模式 `DEMO_MODE=1`：数据放在单独目录，不调用任何模型，打开 http://127.0.0.1:8791/demo ）。Docker：`docker compose --profile demo up -d demo`。下面是旧的写法，仍然可用：，会自动装依赖、启动演示并打开浏览器。
+- **Windows 安装包**：普通 Windows 用户优先使用 [v2.1.0 Release](https://github.com/y6661/complaint-agent/releases/tag/v2.1.0)，无需另装 Python。安装与首次配置见 [安装说明](docs/INSTALL.md)。
+- **源码免 Key 演示**：Windows 在仓库根目录双击 `demo.bat`。首次运行需要本机 Python 和联网安装依赖；脚本使用独立演示数据目录，不调用模型。后台地址与演示账号会在控制台显示。
+- **源码正式服务**：按 [安装说明](docs/INSTALL.md) 配置后运行 `start.bat`。需要模型研判时再配置模型凭据；不要把密钥提交到仓库。
 
-手动运行（注意要先进到 `server` 目录，`tests.demo_server` 是相对这个目录的模块名）：
+此处演示的是方案 A 的论坛治理案例。方案 B 与 A+B 的独立下载和运行入口见 [版本下载中心](distribution/README.md)。
 
-```
-git clone https://github.com/y6661/complaint-agent.git
-cd complaint-agent/server
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt        # macOS / Linux：.venv/bin/pip
-.venv\Scripts\python -m tests.demo_server
-```
+### 微信小程序首个接入案例：本地开发
 
-打开 http://127.0.0.1:8791/admin ，口令 `demo-admin`（管理员）或 `demo-reviewer`（审核员）。这个演示用写死的研判结果跑了 4 条举报（黑名单广告直接删除、骚扰待人工确认、正常反驳被驳回、语气难判断转人工），数据放在临时目录，关掉就没了。
+> 本节只适用于需要开发微信小程序前端的接入方。Complaint Agent 核心服务不依赖微信；其他业务系统请使用 [通用平台接入指南](docs/INTEGRATION.md)。
 
-## 完整安装
+
 
 需要 Python 3.10+、[微信开发者工具](https://developers.weixin.qq.com/miniprogram/dev/devtools/download.html)、一个 DeepSeek（或其他 OpenAI 兼容接口）的 API Key。
 
@@ -87,7 +237,7 @@ set PYTHONIOENCODING=utf-8
 
 或在仓库根目录运行 `test.bat` 一次跑完。Batch 1 起服务默认 `APP_ENV=production`，本机开发请在 `.env` 里设 `APP_ENV=development`。
 
-## 结构
+### 结构
 
 ```
 server/
@@ -107,7 +257,7 @@ miniprogram/           微信小程序（原生）：对话、我的工单、工
 docs/demo.html         图文介绍页
 ```
 
-## 客服对话
+### 客服对话
 
 每条用户消息：
 
@@ -125,7 +275,7 @@ docs/demo.html         图文介绍页
    转人工时自动生成交接摘要，之后 AI 不再插话，直到客服在后台点「交还 AI」。
 3. **AI 答复**：只依据知识库回答，不能承诺解封、删帖、处罚等结果，这些都走工单或举报流水线。
 
-## 举报流水线
+### 举报流水线
 
 ```
 受理 → ① 规则初筛 → ② Agent 研判 → ③ 规则复核 → ④ 分流：自动执行 / 自动驳回 / 人工审核
@@ -149,7 +299,7 @@ docs/demo.html         图文介绍页
 
 举报人信用分**只影响排队顺序**，不影响是否受理；开盒、威胁、诈骗这类高危举报永远优先。
 
-### 规则引擎 V0.2：分层规则注册表
+#### 规则引擎 V0.2：分层规则注册表
 
 初筛按 L0 受理校验 → L1 去重与历史复用 → L2 确定性组合规则 → L3 风险识别分层，规则写在 `rules.default.json` 的 `registry` 里：每条规则是对特征（`app/features.py`）的 AND / OR / NOT 组合，带版本、优先级、排除条件、生效/失效时间，执行模式分**生效 / 影子 / 关闭**。新规则默认影子运行（只记录命中、不改变结果），经抽检后在后台「规则中心」切生效，随时可回滚。复核阶段有十项清单，「不违规」判定也受约束。设计、对比数据、已知风险和回滚方案见 [docs/rules-v0.2.md](docs/rules-v0.2.md)。
 
@@ -167,7 +317,7 @@ docs/demo.html         图文介绍页
 
 **执行与撤回**：状态切换是原子的（`claim`），同一案件不会被执行两次。撤回某个案件时不是直接解禁，而是按这个用户**剩下仍有效的案件重新计算**应有的处罚；被其他案件隐藏的内容保持隐藏。每一步都写审计日志，人工操作记录到具体账号（`staff:名字`）。
 
-## 后台角色
+### 后台角色
 
 | 操作 | 审核员 `reviewer` | 管理员 `admin` |
 |---|---|---|
@@ -176,11 +326,11 @@ docs/demo.html         图文介绍页
 | 撤销处罚、接受申诉 | | ✓ |
 | 修改规则配置、知识库 | | ✓ |
 
-## 论坛账号绑定
+### 论坛账号绑定
 
 用户在对话里说自己的论坛用户名后，系统往这个论坛账号的**站内信**发 6 位验证码（10 分钟有效，60 秒内不能重发，最多试 5 次），用户把验证码告诉客服才算绑定。验证码不经过 AI 能看到的任何内容。没绑定不能举报、申诉、查处罚。
 
-## 用标注样本定阈值
+### 用标注样本定阈值
 
 自动执行前，先用标注数据测出每个场景的真实准确率：
 
@@ -220,7 +370,7 @@ cd server
 
 每一轮的结果在 `server/data/eval/runs/<名字>/`，也可以在管理后台的 **「评估」** 页查看、选两轮对比、点开判错的样本看原文。`report.md` 给出每个场景的准确率、精确率、召回率、**误罚率**、转人工率、陷阱样本准确率和阈值扫描；`suggest.json` 是达到目标精确率且样本数够的场景及建议阈值，可以照着填进后台「规则配置」的 `auto_enabled_scenes`。没测过的场景保持人工确认。
 
-## V1.0：规则 + 检索 + 模型 + 人工的分层体系
+### V1.0：规则 + 检索 + 模型 + 人工的分层体系
 
 在 V0.2 规则引擎之上，V1.0 加了文本标准化与风险资产库、五个向量知识库（BM25+向量混合检索）、零依赖内容/行为模型与模型注册表、透明决策矩阵（9 条路径）、LLM 预算与成本治理、统一复核闸门与幂等执行、双人标注与回放实验、7 种角色权限，后台改为侧边栏 + 新增 9 个中心。**模型、检索、融合信号默认只影子运行，所有处罚默认人工确认。**
 
@@ -231,7 +381,7 @@ cd server
 - 上线清单：[docs/PROD_CHECKLIST.md](docs/PROD_CHECKLIST.md)　路线图：[docs/ROADMAP.md](docs/ROADMAP.md)　更新日志：[CHANGELOG.md](CHANGELOG.md)
 - 一键运行（Windows）：`start.bat` 正式后台、`demo.bat` 无 Key 演示、`eval.bat` 评测、`test.bat` 全部测试。
 
-## 管理后台
+### 管理后台
 
 ![规则配置](docs/screenshots/admin-rules.png)
 
@@ -242,7 +392,7 @@ cd server
 - **审计日志**、**社区数据**（用户状态、信用分、帖子、违规记录、站内通知）。
 - **待人工对话**、**工单**、**知识库**（在线编辑）、**纠错记录**（纠正后的答案加权优先检索）、**概览**。
 
-## 正式上线还需要
+### 正式上线还需要
 
 - **小程序 AppID**：在 mp.weixin.qq.com 注册，`.env` 填 `WX_APPID` / `WX_SECRET` 后登录改为微信 `code2session`，开发模式的设备 ID 登录自动停用。
 - **已备案域名 + HTTPS**：小程序正式版只能请求后台配置过的 https 域名，域名需 ICP 备案；还要完成小程序备案、填写《用户隐私保护指引》。
@@ -251,6 +401,6 @@ cd server
 - 把 `knowledge/` 和 `rules.default.json` 换成你论坛的真实规则，把演示联系方式改掉。
 - 用你自己的标注样本跑评测，再决定哪些场景开放自动执行。
 
-## License
+### License
 
 [MIT](LICENSE)
