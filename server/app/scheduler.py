@@ -4,6 +4,7 @@
   dr_offsite 已配置好时接着写异地加密副本。默认关闭（模型目录较大，开不开由管理员决定）。
 - sla_sweep：每 5 分钟扫一次待审队列，超时的案件写「SLA 超时升级」审计。只告警和升级，不处罚、不改状态。
 - alerts：每 5 分钟比较一次告警状态，按通道配置外发（默认不启用，不发任何请求）。
+- case_sweep：独立线程每分钟清理补证与临时保护，服务空闲也会启动。
 每次执行记录在 scheduler_runs。环境变量 SCHEDULER_ENABLED=0 可整体关闭（测试环境用）。
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS scheduler_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT, ok INTEGER, detail TEXT, started_at TEXT, seconds REAL
 );
+CREATE INDEX IF NOT EXISTS idx_scheduler_task ON scheduler_runs(task, id);
 """
 with db._lock:
     db._db.executescript(SCHEMA)
@@ -27,6 +29,7 @@ with db._lock:
 
 log = logging.getLogger("scheduler")
 _started = threading.Event()
+_start_lock = threading.Lock()
 EVERY = {"sla_sweep": 5, "alerts": 5, "outbox": 1}
 
 
@@ -94,12 +97,31 @@ def _loop():
         time.sleep(60)
 
 
+def case_tick():
+    from . import rules
+
+    if _due("case_sweep", 1):
+        return _run("case_sweep", rules.sweep)
+    return None
+
+
+def _case_loop():
+    while True:
+        try:
+            case_tick()
+        except Exception:  # noqa: BLE001
+            log.exception("case sweep tick failed")
+        time.sleep(60)
+
+
 def start() -> bool:
-    if config.env("SCHEDULER_ENABLED", "1") == "0" or _started.is_set():
-        return False
-    _started.set()
-    threading.Thread(target=_loop, name="ops-scheduler", daemon=True).start()
-    return True
+    with _start_lock:
+        if config.env("SCHEDULER_ENABLED", "1") == "0" or _started.is_set():
+            return False
+        _started.set()
+        threading.Thread(target=_case_loop, name="case-scheduler", daemon=True).start()
+        threading.Thread(target=_loop, name="ops-scheduler", daemon=True).start()
+        return True
 
 
 def runs(limit: int = 50) -> list[dict]:

@@ -1626,28 +1626,87 @@ function planABView() {
   };
 }
 
+const planABTools = {metric: "复算预警指标", open_distribution: "独立观察分布",
+  validate_distribution: "复核分组差异", channel_observations: "核对渠道汇总",
+  case_target: "核对案件对象", case_history: "核对同对象历史举报"};
+const planABSignalNames = {baseline: "基线", current: "当前值", changed: "指标是否变化",
+  report_totals_match: "与案件总数一致", replicated_direction: "独立复核方向",
+  before_exposures: "基线曝光数", after_exposures: "当前曝光数",
+  before_reports: "基线举报数", after_reports: "当前举报数"};
+
+function planABEvidenceLinks(refs, registry) {
+  return [...new Set((refs || []).filter(ref => Object.hasOwn(registry, ref)))].map(ref =>
+    `<button type="button" class="btn ghost" data-ref="${esc(ref)}" onclick="planABShowEvidence(this)">${esc(ref.slice(0, 8))}</button>`
+  ).join(" ");
+}
+
+function planABShowEvidence(button) {
+  const evidence = [...button.closest(".planab-round").querySelectorAll("[data-evidence]")]
+    .find(node => node.dataset.evidence === button.dataset.ref);
+  if (!evidence) return;
+  evidence.parentElement.open = true;
+  evidence.open = true;
+  evidence.querySelector("summary").focus();
+  evidence.scrollIntoView({block: "nearest"});
+}
+
+function planABEvidenceCard(id, entry) {
+  const signals = entry.signals || entry.phenomena || {};
+  return `<details data-evidence="${esc(id)}"><summary>${esc(id.slice(0, 8))} · ${esc(planABTools[entry.tool] || entry.tool || "统计观察")}</summary>
+    <dl><dt>来源</dt><dd>${esc(entry.source || entry.scope || "调查快照")}${entry.version ? " · " + esc(entry.version) : ""}</dd>
+    ${Object.entries(signals).map(([name, value]) => `<dt>${esc(planABSignalNames[name] || name)}</dt><dd>${esc(value ?? "未知")}</dd>`).join("")}</dl>
+    <details><summary>原始记录与复核参数</summary><pre style="white-space:pre-wrap">${esc(JSON.stringify(entry, null, 2))}</pre></details></details>`;
+}
+
+function planABReportRounds(initial) {
+  const history = initial.followups || [];
+  const rounds = [initial, ...history.map(item => item.result)];
+  return rounds.map((result, index) => `<details ${index === rounds.length - 1 ? "open" : ""}>
+    <summary>${index ? "补证第 " + index + " 轮" : "首次调查"}</summary>
+    ${index ? `<p class="muted">${esc(history[index - 1].actor)} · ${esc(history[index - 1].created_at)}</p>` : ""}
+    ${planABSummary(result)}</details>`).join("");
+}
+
 function planABSummary(result) {
   const data = result.cross_source;
   const hypotheses = result.model_hypotheses || [];
+  const evidence = result.evidence || {};
+  const revisions = result.problem_revisions || [];
+  const lastRevision = revisions.at(-1)?.id;
+  const first = hypotheses.filter(item => item.revision === revisions[0]?.id);
+  const changed = hypotheses.filter(item => ["contradicted", "conflicted"].includes(item.status));
+  const supported = hypotheses.filter(item => item.revision === lastRevision && item.status === "supported");
+  const refLinks = refs => planABEvidenceLinks(refs, evidence);
+  const showHypothesis = (items, refs) => items.map(item =>
+    `<li>${esc(item.mechanism)} ${refLinks(item[refs])}</li>`).join("");
+  const gaps = [...(data?.missing || []).map(key => ({need: planABGaps[key] || key})),
+    ...(result.requests_for_evidence || []), ...(result.missing_data || []).map(need => ({need}))];
   const facts = data ? [...Object.entries(data.periods).map(([period, row]) => [
     "平台案件", planABPeriods[period], row.reports, row.exposures, row.reports_per_1000_exposures, row.distinct_reporters, row.reports_beyond_first_per_reporter
   ]), ...Object.entries(data.channels || {}).flatMap(([channel, periods]) =>
     Object.entries(periods).map(([period, row]) => [
       planABChannels[channel], planABPeriods[period], row.reports, row.exposures, row.reports_per_1000_exposures, null, null
     ]))] : [];
-  const referenceDetails = Object.entries(result.evidence || {}).map(([id, evidence]) =>
-    `<details><summary>${esc(id)} · ${esc(evidence.tool || evidence.query || "观察")}</summary>
-      <pre style="white-space:pre-wrap">${esc(JSON.stringify(evidence, null, 2))}</pre></details>`).join("");
-  return `<p>调查状态 ${esc(planABStatuses[result.investigation_status] || result.investigation_status)} · 根因待复核</p>
-    ${data?.missing?.length ? `<p>待补数据 ${data.missing.map(key => esc(planABGaps[key] || key)).join("、")}</p>` : ""}
+  const referenceDetails = Object.entries(evidence).map(([id, entry]) => planABEvidenceCard(id, entry)).join("");
+  return `<section class="planab-round"><p>调查状态 ${esc(planABStatuses[result.investigation_status] || result.investigation_status || "待调查")} · 根因待复核</p>
+    <h4>最初怀疑什么</h4>
+    <p>${esc(revisions[0]?.question || "核对原始预警")} ${refLinks(revisions[0]?.evidence)}</p>
+    ${first.length ? "<ul>" + showHypothesis(first, "cites") + "</ul>" : ""}
+    <h4>哪些证据改变了判断</h4>
+    ${changed.length ? "<ul>" + showHypothesis(changed, "counter_evidence") + "</ul>" : "<p>本轮没有记录反证或证据冲突。</p>"}
+    ${revisions.slice(1).map(item => `<p>${esc(item.id)} · ${esc(item.question || item.metric || "")} ${esc(item.reason || "")} ${refLinks(item.evidence)}</p>`).join("")}
+    <h4>目前查明什么</h4>
+    ${supported.length ? "<ul>" + showHypothesis(supported, "support") + "</ul>" : "<p>暂未确认解释机制。</p>"}
+    ${(result.signals || []).map(item => `<p>${esc(item.label)} · ${esc(item.prediction)} ${refLinks([item.discovery_ref, item.holdout_ref])}</p>`).join("")}
     ${facts.length ? `<table><tr><th>来源</th><th>窗口</th><th>举报数</th><th>曝光数</th><th>每千次曝光举报数</th><th>去重举报人</th><th>同人额外举报</th></tr>
       ${facts.map(([source, period, reports, exposures, rate, people, repeats]) =>
         "<tr>" + [source, period, reports, exposures, rate == null ? null : rate.toFixed(2), people, repeats]
           .map(value => `<td>${esc(value ?? "—")}</td>`).join("") + "</tr>").join("")}</table>` : ""}
-    ${(result.requests_for_evidence || []).map(item => `<p>调查建议补充 ${esc(item.need)}</p>`).join("")}
-    ${(result.problem_revisions || []).map(item => `<p>${esc(item.id)} · ${esc(item.question || item.metric || "")} ${esc(item.reason || "")}</p>`).join("")}
-    ${hypotheses.map(item => `<p>${esc(planABStatuses[item.status] || item.status)} · ${esc(item.mechanism)}</p>`).join("")}
-    ${referenceDetails ? `<details><summary>核对证据</summary>${referenceDetails}</details>` : ""}`;
+    <h4>还缺什么</h4>
+    ${gaps.length ? "<ul>" + gaps.map(item => `<li>${esc(item.need)} ${refLinks(item.cites)}</li>`).join("") + "</ul>"
+      : "<p>本轮没有登记补证项。已记录的线索仍需人工复核。</p>"}
+    ${(result.unexplained || []).length ? `<p>未解释观察 ${result.unexplained.map(esc).join("、")}</p>` : ""}
+    ${referenceDetails ? `<details><summary>全部证据</summary>${referenceDetails}</details>` : ""}</section>`;
 }
 
 async function planABOpen(platform, no) {
@@ -1662,10 +1721,8 @@ async function planABOpen(platform, no) {
   if (!detail.isConnected || detail.dataset.no !== no || detail.dataset.platform !== platform) return;
   const initial = event.evidence;
   const history = initial.followups || [];
-  const rounds = [initial, ...history.map(item => item.result)];
   detail.innerHTML = `<h4>${esc(no)}</h4>
-    ${rounds.map((result, index) => `<details ${index === rounds.length - 1 ? "open" : ""}>
-      <summary>${index ? "补证第 " + index + " 轮" : "首次调查"}</summary>${planABSummary(result)}</details>`).join("")}
+    ${planABReportRounds(initial)}
     ${event.can_supplement ? `<form id="planab-supplement">
       <h4>提交窗口级汇总并续查</h4>
       <p class="muted">${Object.entries(planABPeriods).map(([period, label]) =>
@@ -1704,7 +1761,9 @@ async function evOpen(id) {
   const ops = can3("event.manage") && !["merged", "closed"].includes(e.status) ? `<div class="row">
     <button class="btn gray" onclick="evOp(${id},'link')">关联案件</button><button class="btn gray" onclick="evOp(${id},'merge')">合并到…</button>
     <button class="btn gray" onclick="evOp(${id},'close')">关闭</button></div>` : "";
-  $("#ev-detail").innerHTML = `<h4>${esc(e.no)}</h4><div class="summary">${esc(JSON.stringify(e.evidence, null, 2))}</div>${ops}
+  const evidence = e.source === "plan_b_alert" ? planABReportRounds(e.evidence) :
+    `<div class="summary">${esc(JSON.stringify(e.evidence, null, 2))}</div>`;
+  $("#ev-detail").innerHTML = `<h4>${esc(e.no)}</h4>${evidence}${ops}
     <table><tr><th>时间</th><th>操作人</th><th>动作</th><th>内容</th></tr>${e.logs.map(l => `<tr><td>${esc(l.created_at)}</td><td>${esc(l.actor)}</td>
     <td>${esc(l.action)}</td><td class="muted">${esc(l.detail)}</td></tr>`).join("")}</table>`;
 }

@@ -45,7 +45,9 @@ WizardStyle=modern
 LicenseFile=..\LICENSE
 UninstallDisplayName=Complaint Agent
 UninstallDisplayIcon={app}\python\python.exe
-CloseApplications=yes
+; Upgrade shutdown is handled explicitly below. Do not ask Restart Manager
+; to close unrelated applications or processes sharing a console.
+CloseApplications=no
 RestartApplications=no
 SetupLogging=yes
 
@@ -88,13 +90,27 @@ Name: "{autodesktop}\Complaint Agent"; Filename: "{app}\python\python.exe"; Para
 Filename: "{app}\python\python.exe"; Parameters: """{app}\launcher.py"""; WorkingDir: "{app}"; Description: "{cm:LaunchNow}"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
-Filename: "{app}\python\python.exe"; Parameters: """{app}\launcher.py"" --stop"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; RunOnceId: "StopServer"
+Filename: "{app}\python\python.exe"; Parameters: """{app}\launcher.py"" --stop --data-dir ""{code:StopDataDir}"""; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; RunOnceId: "StopServer"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\python"
 Type: filesandordirs; Name: "{app}\server"
 
 [Code]
+function StopDataDir(Param: String): String;
+begin
+  Result := ExpandConstant('{param:CADataDir|}');
+  if Result = '' then
+    Result := GetEnv('DATA_DIR');
+  if Result = '' then
+  begin
+    Result := GetEnv('LOCALAPPDATA');
+    if Result = '' then
+      Result := ExpandConstant('{localappdata}');
+    Result := AddBackslash(Result) + 'ComplaintAgent\data';
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Rc: Integer;
@@ -105,7 +121,14 @@ begin
   Exe := ExpandConstant('{app}\python\python.exe');
   Launcher := ExpandConstant('{app}\launcher.py');
   if FileExists(Exe) and FileExists(Launcher) then
-    Exec(Exe, '"' + Launcher + '" --stop', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Rc);
+  begin
+    Log('Stopping Complaint Agent in data directory ' + StopDataDir(''));
+    if not Exec(Exe, '"' + Launcher + '" --stop --data-dir "' + StopDataDir('') + '"',
+        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Rc) then
+      Result := 'Could not start the Complaint Agent shutdown command.'
+    else if Rc <> 0 then
+      Result := 'Complaint Agent is still running. Stop it before upgrading.';
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
