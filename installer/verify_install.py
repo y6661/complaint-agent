@@ -124,7 +124,7 @@ def launcher(sb: Sandbox, *args, data_dir: Path | None = None):
 def install(sb: Sandbox, exe: Path, tag: str):
     log = sb.root / f"install-{tag}.log"
     r = sb.run([str(exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", f"/DIR={sb.app}",
-                f"/LOG={log}"], creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+                f"/CADataDir={sb.data}", f"/LOG={log}"], creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     if r.returncode and log.exists():
         print(log.read_text(encoding="utf-8-sig", errors="replace")[-3000:])
     return r.returncode

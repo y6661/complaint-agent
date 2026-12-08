@@ -117,7 +117,15 @@ def _terminate(pid: int) -> bool:
 
 
 def same_exe(a: str | None, b: Path) -> bool:
-    return bool(a) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(str(b))
+    if not a:
+        return False
+    if os.path.normcase(os.path.abspath(a)) == os.path.normcase(str(b)):
+        return True
+    # Setup may use a DOS short path for the same file on a hosted Windows runner.
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def stop() -> int:
@@ -198,6 +206,12 @@ def run(open_browser: bool = True) -> int:
 
 def main(argv: list[str]) -> int:
     if "--stop" in argv:
+        if "--data-dir" in argv:
+            index = argv.index("--data-dir") + 1
+            if index >= len(argv) or not Path(argv[index]).is_absolute():
+                print("--data-dir requires an absolute directory path")
+                return 2
+            os.environ["DATA_DIR"] = argv[index]
         return stop()
     if "--status" in argv:
         h = health()
