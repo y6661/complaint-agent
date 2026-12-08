@@ -1,5 +1,8 @@
+-c requirements-core-lock.txt
 fastapi
 uvicorn[standard]
 openai
 python-dotenv
 httpx
+pydantic
+PyYAML

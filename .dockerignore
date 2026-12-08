@@ -3,6 +3,7 @@
 **/.env.*
 !server/.env.example
 server/.venv/
+server/.venv-test/
 server/data/
 server/data-demo/
 server/data.local/
