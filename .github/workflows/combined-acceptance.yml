@@ -20,6 +20,13 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: python -m unittest server.tests.test_quality_acceptance -q
       - run: python -m unittest server.tests.test_plan_ab -q
+      - run: python -m unittest server.tests.test_platform_operations -q
+      - name: Platform and alert regressions
+        working-directory: server
+        run: |
+          python -m tests.test_v21_platform -q
+          python -m tests.test_batch8_decisions -q
+          python -m tests.bench
       - run: python -m server.tests.browser_plan_ab
 
   compose:

@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS adapter_state (
   last_error TEXT DEFAULT '', pulled INTEGER DEFAULT 0, rejected INTEGER DEFAULT 0
 );""")
     db._db.commit()
+db.add_columns("adapter_state", {"cursor_version": "INTEGER NOT NULL DEFAULT 0"})
 
 
 def _check_url(url: str):
@@ -105,7 +106,8 @@ class ReadOnlyEventSource:
 
 
 def state(pid: str) -> dict:
-    return db.one("SELECT * FROM adapter_state WHERE platform_id=?", (pid,)) or {"platform_id": pid, "cursor": "", "pulled": 0}
+    return db.one("""SELECT platform_id, cursor, last_run, last_ok, last_error, pulled, rejected
+                     FROM adapter_state WHERE platform_id=?""", (pid,)) or {"platform_id": pid, "cursor": "", "pulled": 0}
 
 
 def sync(pid: str, actor: str = "system:adapter", transport=None, max_pages: int = 20) -> dict:
@@ -119,8 +121,10 @@ def sync(pid: str, actor: str = "system:adapter", transport=None, max_pages: int
     if p["status"] != "active":
         raise ValueError("平台已停用")
     src = ReadOnlyEventSource(p["config"], transport)
-    cursor, out = state(pid).get("cursor") or "", {"pulled": 0, "duplicates": 0, "rejected": 0, "errors": []}
     db.x("INSERT INTO adapter_state(platform_id) VALUES(?) ON CONFLICT(platform_id) DO NOTHING", (pid,))
+    saved = db.one("SELECT cursor, cursor_version FROM adapter_state WHERE platform_id=?", (pid,))
+    cursor, version = saved["cursor"] or "", saved["cursor_version"]
+    out = {"pulled": 0, "duplicates": 0, "rejected": 0, "errors": []}
     try:
         for _ in range(max_pages):
             page = src.get("/events", {"cursor": cursor, "limit": src.limit})
@@ -145,16 +149,23 @@ def sync(pid: str, actor: str = "system:adapter", transport=None, max_pages: int
                     if len(out["errors"]) < 20:
                         out["errors"].append({"event_id": str(ev.get("event_id", ""))[:64] if isinstance(ev, dict) else "",
                                               "error": str(e.detail)[:200]})
-            cursor = nxt
-            db.x("UPDATE adapter_state SET cursor=? WHERE platform_id=?", (cursor, pid))
+            # Cursors are opaque and may even return to "". Compare a version
+            # so an overlapping run cannot replace newer progress.
+            if not db.xc("""UPDATE adapter_state SET cursor=?, cursor_version=cursor_version+1
+                            WHERE platform_id=? AND cursor_version=?""", (nxt, pid, version)):
+                break
+            cursor, version = nxt, version + 1
             if not cursor:
                 break
-        db.x("""UPDATE adapter_state SET last_run=?, last_ok=?, last_error='', pulled=pulled+?, rejected=rejected+?
-                WHERE platform_id=?""", (db.now(), db.now(), out["pulled"], out["rejected"], pid))
+        now = db.now()
+        db.x("""UPDATE adapter_state SET last_run=?, last_ok=?, last_error=''
+                WHERE platform_id=? AND cursor_version=?""", (now, now, pid, version))
     except Exception as e:  # noqa: BLE001 - 网络 / 格式错误：记录后返回，下次从同一游标继续
-        db.x("""UPDATE adapter_state SET last_run=?,last_error=?,pulled=pulled+?,rejected=rejected+?
-                WHERE platform_id=?""", (db.now(), type(e).__name__, out["pulled"], out["rejected"], pid))
+        db.x("""UPDATE adapter_state SET last_run=?, last_error=?
+                WHERE platform_id=? AND cursor_version=?""", (db.now(), type(e).__name__, pid, version))
         out["errors"].append({"error": type(e).__name__})
+    db.x("UPDATE adapter_state SET pulled=pulled+?, rejected=rejected+? WHERE platform_id=?",
+         (out["pulled"], out["rejected"], pid))
     rules.audit(0, actor, "只读适配器拉取", {k: v for k, v in out.items() if k != "errors"}, platform=pid)
     return out
 

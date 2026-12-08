@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS platform_outbox (
   created_at TEXT, sent_at TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON platform_outbox(platform_id, status, next_at);
+-- Repair rows from older versions: only a successful delivery or ACK sets sent_at.
+UPDATE platform_outbox SET status='sent', last_error=''
+ WHERE status IN ('pending','failed','dead') AND sent_at<>'';
 """
 with db._lock:
     db._db.executescript(SCHEMA)
@@ -67,8 +70,8 @@ def pull(pid: str, limit: int = 50) -> list[dict]:
 def ack(pid: str, ids: list[int]) -> int:
     n = 0
     for i in ids[:500]:
-        n += db.xc("UPDATE platform_outbox SET status='sent', sent_at=? WHERE id=? AND platform_id=? AND status!='sent'",
-                   (db.now(), int(i), pid))
+        n += db.xc("""UPDATE platform_outbox SET status='sent', sent_at=?, last_error=''
+                      WHERE id=? AND platform_id=? AND status!='sent'""", (db.now(), int(i), pid))
     return n
 
 
@@ -101,18 +104,20 @@ def deliver_due(limit: int = 50, post=None) -> dict:
             ok, err = 200 <= int(code) < 300, f"HTTP {code}"
         except Exception as e:  # noqa: BLE001 - 网络错误一律记为失败重试
             ok, err = False, type(e).__name__
-        if ok:
-            db.x("UPDATE platform_outbox SET status='sent', sent_at=?, attempts=attempts+1, last_error='' WHERE id=?", (db.now(), r["id"]))
-            out["sent"] += 1
-            continue
+        # A late response may only update the attempt it started. ACK and manual retry
+        # can change the row while the callback is in flight.
         n = r["attempts"] + 1
-        if n >= MAX_ATTEMPTS:
-            db.x("UPDATE platform_outbox SET status='dead', attempts=?, last_error=? WHERE id=?", (n, err, r["id"]))
-            out["dead"] += 1
+        sent_at, next_at = r["sent_at"], r["next_at"]
+        if ok:
+            status, sent_at, err = "sent", db.now(), ""
+        elif n >= MAX_ATTEMPTS:
+            status = "dead"
         else:
-            db.x("UPDATE platform_outbox SET status='failed', attempts=?, last_error=?, next_at=? WHERE id=?",
-                 (n, err, _later(BACKOFF_MIN[min(n - 1, len(BACKOFF_MIN) - 1)]), r["id"]))
-            out["failed"] += 1
+            status = "failed"
+            next_at = _later(BACKOFF_MIN[n - 1])
+        out[status] += db.xc("""UPDATE platform_outbox SET status=?, attempts=?, last_error=?, sent_at=?, next_at=?
+                                WHERE id=? AND status=? AND attempts=?""",
+                             (status, n, err, sent_at, next_at, r["id"], r["status"], r["attempts"]))
     return out
 
 
@@ -123,13 +128,13 @@ def _post(url: str, body: bytes, headers: dict) -> int:
 
 
 def retry(oid: int, actor: str) -> dict:
-    r = db.one("SELECT * FROM platform_outbox WHERE id=?", (oid,))
-    if not r or r["status"] not in ("dead", "failed"):
+    if not db.xc("""UPDATE platform_outbox SET status='pending', attempts=0, next_at=?, last_error=''
+                    WHERE id=? AND status IN ('dead','failed')""", (db.now(), oid)):
         raise ValueError("只能重投失败或已放弃的消息")
-    db.x("UPDATE platform_outbox SET status='pending', attempts=0, next_at=?, last_error='' WHERE id=?", (db.now(), oid))
     from . import rules
+    r = db.one("SELECT * FROM platform_outbox WHERE id=?", (oid,))
     rules.audit(0, actor, "重投回推消息", {"id": oid}, platform=r["platform_id"])
-    return _row(db.one("SELECT * FROM platform_outbox WHERE id=?", (oid,)))
+    return _row(r)
 
 
 def stats() -> list[dict]:

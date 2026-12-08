@@ -16,6 +16,7 @@ import datetime as dt
 import json
 import re
 import urllib.request
+from threading import Lock
 
 from . import alert_email, config, db, opsconfig
 
@@ -32,6 +33,10 @@ CREATE TABLE IF NOT EXISTS alert_outbox (
 with db._lock:
     db._db.executescript(SCHEMA)
     db._db.commit()
+db.add_columns("alert_state", {"recovery_pending": "INTEGER NOT NULL DEFAULT 0",
+                               "first_outbox_id": "INTEGER NOT NULL DEFAULT 0"})
+
+_dispatch_lock = Lock()
 
 RANK = {"info": 0, "warning": 1, "critical": 2}
 LEVEL_CN = {"info": "提示", "warning": "警告", "critical": "严重"}
@@ -100,17 +105,20 @@ def channel_status() -> dict:
     return out
 
 
-def _deliver(alert_key: str, kind: str, level: str, text: str, sender, first_seen: str) -> list[dict]:
+def _deliver(alert_key: str, kind: str, level: str, text: str, sender, first_seen: str, first_outbox_id: int) -> list[dict]:
     pol = opsconfig.get("alert_policy")
     res = []
     for name, c in channel_status().items():
         if name == "sms" or (name == "email" and not c["enabled"]):
             continue
-        last = db.one("""SELECT level, created_at FROM alert_outbox WHERE channel=? AND alert_key=?
-                         AND kind='alert' AND status='sent' AND created_at>=? ORDER BY id DESC LIMIT 1""",
-                      (name, alert_key, first_seen))
-        if kind == "recovery" and not last:
-            continue
+        last = db.one("""SELECT id, level, created_at FROM alert_outbox WHERE channel=? AND alert_key=?
+                         AND kind='alert' AND status='sent' AND id>? AND created_at>=? ORDER BY id DESC LIMIT 1""",
+                      (name, alert_key, first_outbox_id, first_seen))
+        if kind == "recovery":
+            if not last or db.one("""SELECT 1 FROM alert_outbox WHERE channel=? AND alert_key=? AND id>?
+                                     AND kind='recovery' AND status IN ('sent','disabled') LIMIT 1""",
+                                  (name, alert_key, last["id"])):
+                continue
         if kind == "alert" and last and last["created_at"] >= _ago(pol["dedupe_minutes"]) and RANK[level] <= RANK[last["level"]]:
             continue
         if kind == "alert" and RANK.get(level, 0) < RANK[c["min_level"]]:
@@ -133,19 +141,27 @@ def _deliver(alert_key: str, kind: str, level: str, text: str, sender, first_see
 
 
 def dispatch(alerts: list[dict] | None = None, sender=None) -> dict:
-    """比较当前告警和上次状态：新出现或升级的发告警，消失的发恢复通知，其余按去重窗口跳过。"""
+    """处理告警并重试恢复通知，串行化定时与手动发送。"""
+    with _dispatch_lock:
+        return _dispatch(alerts, sender)
+
+
+def _dispatch(alerts, sender) -> dict:
     pol = opsconfig.get("alert_policy")
     cur = {a["key"]: a for a in (collect() if alerts is None else alerts)}
     now = db.now()
     sent, skipped = [], []
     for key, a in cur.items():
-        st = db.one("SELECT * FROM alert_state WHERE key=?", (key,))
-        db.x("""INSERT INTO alert_state(key,name,level,active,first_seen,last_seen) VALUES(?,?,?,1,?,?)
+        db.x("""INSERT INTO alert_state(key,name,level,active,first_seen,last_seen,first_outbox_id)
+                VALUES(?,?,?,1,?,?,(SELECT COALESCE(MAX(id),0) FROM alert_outbox))
                 ON CONFLICT(key) DO UPDATE SET name=excluded.name, level=excluded.level, active=1, last_seen=excluded.last_seen,
-                first_seen=CASE WHEN alert_state.active=1 THEN alert_state.first_seen ELSE excluded.first_seen END""",
+                recovery_pending=0,
+                first_seen=CASE WHEN alert_state.active=1 THEN alert_state.first_seen ELSE excluded.first_seen END,
+                first_outbox_id=CASE WHEN alert_state.active=1 THEN alert_state.first_outbox_id ELSE excluded.first_outbox_id END""",
              (key, a["name"], a["level"], now, now))
-        first_seen = st["first_seen"] if st and st["active"] else now
-        r = _deliver(key, "alert", a["level"], render(a), sender, first_seen)
+
+        episode = db.one("SELECT first_seen, first_outbox_id FROM alert_state WHERE key=?", (key,))
+        r = _deliver(key, "alert", a["level"], render(a), sender, **episode)
         if not r:
             skipped.append(key)
         if any(item["status"] == "sent" for item in r):
@@ -154,9 +170,16 @@ def dispatch(alerts: list[dict] | None = None, sender=None) -> dict:
     for st in db.q("SELECT * FROM alert_state WHERE active=1"):
         if st["key"] in cur:
             continue
-        db.x("UPDATE alert_state SET active=0, last_seen=? WHERE key=?", (now, st["key"]))
-        if pol["recovery_notice"] and st["last_sent"]:
-            sent += _deliver(st["key"], "recovery", st["level"], render({"name": st["name"]}, "recovery"), sender, st["first_seen"])
+        db.x("UPDATE alert_state SET active=0, last_seen=?, recovery_pending=? WHERE key=?",
+             (now, int(pol["recovery_notice"]), st["key"]))
+    for st in db.q("SELECT * FROM alert_state WHERE recovery_pending=1"):
+        attempts = []
+        if pol["recovery_notice"]:
+            attempts = _deliver(st["key"], "recovery", st["level"], render(st, "recovery"), sender,
+                                st["first_seen"], st["first_outbox_id"])
+        if not any(item["status"] in ("failed", "rate_limited", "not_configured") for item in attempts):
+            db.x("UPDATE alert_state SET recovery_pending=0 WHERE key=?", (st["key"],))
+        sent += attempts
     return {"active": len(cur), "deliveries": sent, "deduped": skipped, "channels": channel_status()}
 
 

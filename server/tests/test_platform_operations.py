@@ -168,20 +168,28 @@ class PlatformOperations(unittest.TestCase):
     def test_smtp_alert_retries_and_uses_tls_with_masked_content(self):
         smtp = MagicMock()
         smtp.__enter__.return_value = smtp
-        smtp.send_message.side_effect = [alert_email.smtplib.SMTPException("fixture"), {}, {}]
+        smtp.send_message.side_effect = [alert_email.smtplib.SMTPException("fixture"), {},
+                                         alert_email.smtplib.SMTPException("recovery fixture"), {}]
         alert = {"key": "smtp-fixture", "level": "warning", "name": "Test alert",
                  "message": "masked@example.invalid 13812345678"}
         smtp_settings = {"ALERT_SMTP_HOST": "smtp.example.invalid", "ALERT_SMTP_FROM": "from@example.invalid",
                          "ALERT_SMTP_TO": "to@example.invalid", "ALERT_SMTP_TLS": "starttls"}
+        smtp_settings["ALERT_WECOM_WEBHOOK"] = "https://wecom.example.invalid/fixture"
+        wecom = MagicMock(return_value=("sent", ""))
         with patch.dict(os.environ, smtp_settings), patch.object(alert_email.smtplib, "SMTP", return_value=smtp):
-            opsconfig.put("alert_channels", {"email": {"enabled": True}}, "test")
+            opsconfig.put("alert_channels", {"email": {"enabled": True}, "wecom": {"enabled": True}}, "test")
             try:
-                self.assertIn("failed", {item["status"] for item in alerting.dispatch([alert])["deliveries"]})
-                self.assertIn("sent", {item["status"] for item in alerting.dispatch([alert])["deliveries"]})
-                alerting.dispatch([alert])
-                alerting.dispatch([])
-                self.assertEqual(smtp.send_message.call_count, 3)
-                self.assertEqual(smtp.starttls.call_count, 3)
+                self.assertIn("failed", {item["status"] for item in alerting.dispatch([alert], sender=wecom)["deliveries"]})
+                self.assertIn("sent", {item["status"] for item in alerting.dispatch([alert], sender=wecom)["deliveries"]})
+                self.assertEqual(alerting.dispatch([alert], sender=wecom)["deliveries"], [])
+                recovered = alerting.dispatch([], sender=wecom)
+                self.assertEqual({d["channel"]: d["status"] for d in recovered["deliveries"]}, {"wecom": "sent", "email": "failed"})
+                self.assertEqual(alerting.dispatch([], sender=wecom)["deliveries"],
+                                 [{"channel": "email", "alert": alert["key"], "kind": "recovery", "status": "sent"}])
+                self.assertEqual(alerting.dispatch([], sender=wecom)["deliveries"], [])
+                self.assertEqual(smtp.send_message.call_count, 4)
+                self.assertEqual(smtp.starttls.call_count, 4)
+                self.assertEqual(wecom.call_count, 2)
                 message = smtp.send_message.call_args_list[1].args[0].get_content()
                 self.assertNotIn("masked@example.invalid", message)
                 self.assertNotIn("13812345678", message)
