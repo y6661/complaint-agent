@@ -35,7 +35,7 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-`requirements.txt`：fastapi、uvicorn[standard]、openai、python-dotenv、httpx（未锁版本）。
+`requirements.txt` 会读取 `requirements-core-lock.txt`，普通源码安装和部署使用同一组核心版本。
 
 ### 3.2 可选 ML 依赖（sklearn / LightGBM / 句向量）
 
@@ -153,6 +153,8 @@ set EMBEDDER=st:models/embedder/bge-small-zh-v1.5
 ```
 test.bat
 ```
+
+`test.bat` 使用独立的 `server/.venv-test` 并按核心锁安装依赖。需要验证可选后端时，可把对应依赖装进该测试环境，或在已按锁配置的环境运行下列命令。
 
 等价于（server 目录，Windows 必须设 `PYTHONIOENCODING=utf-8`，否则 GBK 控制台打印 ✓ 会报错）：
 

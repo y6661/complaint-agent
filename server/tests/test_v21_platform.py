@@ -74,6 +74,25 @@ class Base(unittest.TestCase):
 
 
 class P1Identity(Base):
+    def test_model_inference_limit_is_bounded(self):
+        case_id = 123456
+        db.x("INSERT INTO ml_inferences(case_id,model) VALUES(?,?)", (case_id, "fixture"))
+        path = "/admin/api/models-inferences"
+        for limit, expected in ((0, []), (1, [case_id]), (1000, [case_id])):
+            with self.subTest(limit=limit):
+                result = self.client.get(path, headers=H(), params={"case_id": case_id, "limit": limit})
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual([row["case_id"] for row in result.json()], expected)
+        for limit in (-1, 1001):
+            self.assertEqual(self.client.get(path, headers=H(), params={"limit": limit}).status_code, 422)
+
+    def test_case_filters_reject_unknown_values(self):
+        path = "/admin/api/cases"
+        for name in ("kind", "status"):
+            self.assertEqual(self.client.get(path, headers=H(), params={name: "unknown"}).status_code, 400)
+        result = self.client.get(path, headers=H(), params={"kind": "report", "status": "received"})
+        self.assertEqual(result.status_code, 200, result.text)
+
     def test_keys_shown_once_and_admin_only(self):
         lst = self.client.get("/admin/api/platforms", headers=H("ops")).json()
         self.assertNotIn("keys", json.dumps(lst))

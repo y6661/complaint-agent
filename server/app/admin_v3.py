@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from . import capabilities, events, lifecycle, rbac, rules, staff_access
-from .main import actor, perm
+from .auth_deps import actor, perm
 
 router = APIRouter(prefix="/admin/api")
 
