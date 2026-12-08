@@ -1,4 +1,9 @@
 import copy
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 from research.plan_b.engine import investigate
 
@@ -92,6 +97,73 @@ class EngineTests(unittest.TestCase):
         for i, row in enumerate(s["after"]): row["fields"]["bait"] = f"v{i}"
         r = investigate(s)
         self.assertTrue(any(x["fields"] == ["bait"] for x in r["skipped"]))
+
+
+class CliTests(unittest.TestCase):
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, "-X", "utf8", "-S", "-m", "research.plan_b", *map(str, args)],
+                              cwd=Path(__file__).resolve().parents[2], capture_output=True, encoding="utf-8",
+                              timeout=20)
+
+    def test_bad_input_exits_without_traceback(self):
+        with tempfile.TemporaryDirectory() as data:
+            root = Path(data)
+            broken = root / "broken.json"
+            broken.write_text("{\n", encoding="utf-8")
+            binary = root / "binary.json"
+            binary.write_bytes(b"\xff")
+            snapshot = root / "snapshot.json"
+            snapshot.write_text("{}", encoding="utf-8")
+            event = root / "event.json"
+            event.write_text('{"event": {}}', encoding="utf-8")
+            scope = root / "scope.json"
+            scope.write_text('{"platform_id":"demo","event_id":"test","source_id":"test","fields":["x"]}',
+                             encoding="utf-8")
+            proposals = root / "proposals.json"
+            proposals.write_text("{}", encoding="utf-8")
+            fixtures = [
+                (("--demo", "--max-ops", "0"), "max_ops must be 4..200"),
+                (("--snapshot", root / "missing.json"), "missing.json"),
+                (("--snapshot", broken), "invalid JSON at line 2"),
+                (("--snapshot", binary), "expected UTF-8 text"),
+                (("--snapshot", snapshot), "missing required field: 'platform_id'"),
+                (("--event", event, "--scope", scope), "missing required field: 'platform_id'"),
+                (("--event", event, "--scope", scope, "--proposals", proposals), "must contain an array"),
+            ]
+            for args, message in fixtures:
+                with self.subTest(args=args):
+                    result = self.run_cli(*args)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+
+    def test_valid_snapshot_keeps_json_output(self):
+        with tempfile.TemporaryDirectory() as data:
+            snapshot = Path(data) / "snapshot.json"
+            snapshot.write_text(json.dumps(fixture()), encoding="utf-8")
+            result = self.run_cli("--snapshot", snapshot)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["root_cause_status"], "UNKNOWN")
+
+    def test_event_cli_reports_journal_write_error(self):
+        from research.plan_b.evaluate import synthetic_case
+
+        fixture_case = synthetic_case("mixture", 17, count=30)
+        with tempfile.TemporaryDirectory() as data:
+            root = Path(data)
+            event, scope, journal = root / "event.json", root / "scope.json", root / "journal.sqlite"
+            event.write_text(json.dumps(fixture_case.payload), encoding="utf-8")
+            scope.write_text(json.dumps({**vars(fixture_case.scope), "fields": sorted(fixture_case.scope.fields)}),
+                             encoding="utf-8")
+            args = ("--event", event, "--scope", scope, "--journal")
+            success = self.run_cli(*args, journal)
+            self.assertEqual(success.returncode, 0, success.stderr)
+            self.assertEqual(json.loads(success.stdout)["journal"]["revision"], 1)
+            result = self.run_cli(*args, root / "missing" / "journal.sqlite")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("cannot save review journal", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

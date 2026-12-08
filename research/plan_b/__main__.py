@@ -1,6 +1,7 @@
-"""Offline CLI. No network, credentials, database or production imports."""
+"""Offline investigator for local snapshots and optional review journals."""
 import argparse
 import json
+import sqlite3
 from pathlib import Path
 from .adaptive import Limits, investigate_event
 from .contracts import Scope, Snapshot
@@ -8,13 +9,20 @@ from .engine import investigate
 
 
 def read_json(path):
-    if path.stat().st_size > 16 * 1024 * 1024:
-        raise ValueError("input exceeds 16 MiB")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        if path.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError(f"{path}: input exceeds 16 MiB")
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path}: invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}") from exc
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path}: expected UTF-8 text") from exc
+    except OSError as exc:
+        raise ValueError(f"{path}: {exc.strerror or exc}") from exc
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(prog="python -m research.plan_b", description=__doc__)
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--demo", action="store_true")
     mode.add_argument("--all-fail", action="store_true")
@@ -37,6 +45,22 @@ def main():
         p.error("--event requires a separate --scope file")
     if (args.journal or args.proposals) and not args.event:
         p.error("--journal and --proposals require --event")
+    try:
+        result = run(args)
+    except ValueError as exc:
+        p.error(str(exc))
+    except KeyError as exc:
+        if args.snapshot or args.event:
+            p.error(f"missing required field: {exc}")
+        raise
+    except (TypeError, AttributeError, IndexError, PermissionError) as exc:
+        if args.snapshot or args.event:
+            p.error(f"invalid investigation input: {exc}")
+        raise
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def run(args):
     if args.evaluate_cognition or args.cognitive_demo:
         from .cognition import investigate_cognitively
         from .cognitive_evaluate import LIMITS, evaluate, observation_planner
@@ -48,12 +72,10 @@ def main():
             result = investigate_cognitively(case.payload, case.grant, observation_planner,
                                              tools=case.tools, limits=LIMITS)
             result["planner_source"] = "offline_feedback_simulator"
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return
+        return result
     if args.reasoning_demo:
         from .model_demo import demo
-        print(json.dumps(demo(), ensure_ascii=False, indent=2))
-        return
+        return demo()
     if args.evaluate or args.adaptive_demo or args.event:
         from .evaluate import evaluate, synthetic_case
         default_ops = 85 if args.evaluate else 40
@@ -69,13 +91,16 @@ def main():
             payload, scope = read_json(args.event), Scope(**read_json(args.scope))
             replay = read_json(args.proposals) if args.proposals else ()
             if not isinstance(replay, (list, tuple)):
-                p.error("the proposals file must contain an array")
+                raise ValueError(f"{args.proposals}: the proposals file must contain an array")
             result = investigate_event(payload, scope, limits=limits, replay=replay)
             if args.journal:
                 from .journal import record_report
-                result["journal"] = record_report(args.journal, Snapshot.load(payload, scope), result)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return
+                snapshot = Snapshot.load(payload, scope)
+                try:
+                    result["journal"] = record_report(args.journal, snapshot, result)
+                except sqlite3.Error as exc:
+                    raise ValueError(f"cannot save review journal {args.journal}: {exc}") from exc
+        return result
     hints = []
     if args.snapshot:
         snapshot = read_json(args.snapshot)
@@ -83,9 +108,9 @@ def main():
         from .test_engine import fixture
         snapshot = fixture(replicate=not args.all_fail)
         hints = [{"fields": ["bait"], "values": ["hot"]}]
-    print(json.dumps(investigate(snapshot, max_ops=40 if args.max_ops is None else args.max_ops,
-                                 min_rows=args.min_rows, min_group=args.min_group,
-                                 min_effect=args.min_effect, hints=hints), ensure_ascii=False, indent=2))
+    return investigate(snapshot, max_ops=40 if args.max_ops is None else args.max_ops,
+                       min_rows=args.min_rows, min_group=args.min_group,
+                       min_effect=args.min_effect, hints=hints)
 
 
 if __name__ == "__main__":
