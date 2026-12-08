@@ -7,8 +7,8 @@
 | 版本 | 下载 | 当前交付快照 | 适用场景 |
 |---|---|---|---|
 | **Plan A｜治理引擎** | [Windows 安装包 v2.1.0](https://github.com/y6661/complaint-agent/releases/tag/v2.1.0) · [A 源码 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/6a85f36d23cc7e755892aabdc8762b756ced4157) | 源码 main `6a85f36`；安装包 Release `v2.1.0` | 投诉、举报、申诉、规则治理、案件研判与管理后台 |
-| **Plan B｜独立调查引擎** | [B 独立版源码 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/refs/heads/distribution/plan-b) | `distribution/plan-b` · `68ed9a7` | 对授权、脱敏快照开展开放观察、动态假设、反证和证据回放 |
-| **Plan A+B｜联合版** | [A+B 联合版源码 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/refs/heads/research/plan-ab-distribution) | `research/plan-ab-distribution` · `caf601d` | 同一业务事件入口中分流 A 与 B，复用权限、模型治理和人工审核 |
+| **Plan B｜独立调查引擎** | [B 独立版源码 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/68ed9a73b64d7a93e324c599e09d62f4574e3392) | `distribution/plan-b` · `68ed9a7` | 对授权、脱敏快照开展开放观察、动态假设、反证和证据回放 |
+| **Plan A+B｜联合版** | [A+B 联合版源码 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/caf601d45cc06a146e7fb3ed610b2aa412af4b1b) | `research/plan-ab-distribution` · `caf601d` | 同一业务事件入口中分流 A 与 B，复用权限、模型治理和人工审核 |
 
 所有源码 ZIP 均包含 MIT License。B 独立分发分支、B 研究分支与 A+B 联合分支的 `research/plan_b` 目录树已核对一致（tree `f226e990`），避免独立版与联合版使用不同的 Plan B 核心代码。
 
