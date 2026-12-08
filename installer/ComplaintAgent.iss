@@ -45,7 +45,9 @@ WizardStyle=modern
 LicenseFile=..\LICENSE
 UninstallDisplayName=Complaint Agent
 UninstallDisplayIcon={app}\python\python.exe
-CloseApplications=yes
+; Upgrade shutdown is handled explicitly below. Do not ask Restart Manager
+; to close unrelated applications or processes sharing a console.
+CloseApplications=no
 RestartApplications=no
 SetupLogging=yes
 
@@ -105,7 +107,12 @@ begin
   Exe := ExpandConstant('{app}\python\python.exe');
   Launcher := ExpandConstant('{app}\launcher.py');
   if FileExists(Exe) and FileExists(Launcher) then
-    Exec(Exe, '"' + Launcher + '" --stop', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Rc);
+  begin
+    if not Exec(Exe, '"' + Launcher + '" --stop', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Rc) then
+      Result := 'Could not start the Complaint Agent shutdown command.'
+    else if Rc <> 0 then
+      Result := 'Complaint Agent is still running. Stop it before upgrading.';
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

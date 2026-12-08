@@ -109,7 +109,9 @@ def start(sb: Sandbox, data_dir: Path | None = None) -> subprocess.Popen:
         env["DATA_DIR"] = str(data_dir)
     return subprocess.Popen([str(sb.app / "python" / "python.exe"), str(sb.app / "launcher.py"), "--no-browser", "--no-pause"],
                             env=env, cwd=str(sb.app), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+                            # A separate console prevents upgrade shutdown from interrupting
+                            # the runner or this harness through a shared console.
+                            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
 
 
 def launcher(sb: Sandbox, *args, data_dir: Path | None = None):
@@ -120,8 +122,11 @@ def launcher(sb: Sandbox, *args, data_dir: Path | None = None):
 
 
 def install(sb: Sandbox, exe: Path, tag: str):
+    log = sb.root / f"install-{tag}.log"
     r = sb.run([str(exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", f"/DIR={sb.app}",
-                f"/LOG={sb.root / ('install-' + tag + '.log')}"])
+                f"/LOG={log}"], creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+    if r.returncode and log.exists():
+        print(log.read_text(encoding="utf-8-sig", errors="replace")[-3000:])
     return r.returncode
 
 

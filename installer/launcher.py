@@ -81,7 +81,10 @@ def _image_path(pid: int) -> str | None:
     import ctypes
     from ctypes import wintypes
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
     k32.OpenProcess.restype = wintypes.HANDLE
+    k32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
     h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
         return None
@@ -99,14 +102,16 @@ def _terminate(pid: int) -> bool:
     import ctypes
     from ctypes import wintypes
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
     k32.OpenProcess.restype = wintypes.HANDLE
+    k32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
     h = k32.OpenProcess(0x0001 | 0x00100000, False, pid)  # PROCESS_TERMINATE | SYNCHRONIZE
     if not h:
         return False
     try:
-        ok = bool(k32.TerminateProcess(h, 0))
-        k32.WaitForSingleObject(h, 10000)
-        return ok
+        return bool(k32.TerminateProcess(h, 0)) and k32.WaitForSingleObject(h, 10000) == 0
     finally:
         k32.CloseHandle(h)
 
@@ -132,10 +137,12 @@ def stop() -> int:
         f.unlink(missing_ok=True)
         print(f"pid {pid} is not this install's server ({img or 'not running'}); pid file removed, nothing killed")
         return 0
-    ok = _terminate(pid)
-    f.unlink(missing_ok=True)
-    print("stopped" if ok else f"could not stop pid {pid}")
-    return 0 if ok else 1
+    if _terminate(pid):
+        f.unlink(missing_ok=True)
+        print("stopped")
+        return 0
+    print(f"could not stop pid {pid}")
+    return 1
 
 
 def _open_when_ready(open_browser: bool) -> None:
