@@ -109,7 +109,7 @@ def state(pid: str) -> dict:
 
 
 def sync(pid: str, actor: str = "system:adapter", transport=None, max_pages: int = 20) -> dict:
-    """拉取一个 http_readonly 平台的新事件。每条事件独立处理：单条出错只记录、不影响其他事件，游标照常前进。"""
+    """永久拒收的事件留痕；临时失败保留原页游标，让幂等处理接管重试。"""
     from fastapi import HTTPException
 
     from . import events_api, platforms, rules
@@ -125,20 +125,26 @@ def sync(pid: str, actor: str = "system:adapter", transport=None, max_pages: int
         for _ in range(max_pages):
             page = src.get("/events", {"cursor": cursor, "limit": src.limit})
             items = page.get("items") if isinstance(page, dict) else None
-            if not isinstance(items, list) or not items:
+            if not isinstance(items, list) or len(items) > src.limit:
+                raise ValueError("items 格式或页大小不合法")
+            nxt = page.get("next_cursor")
+            if nxt is None:
+                nxt = ""
+            if not isinstance(nxt, str) or len(nxt) > 500 or (nxt and nxt == cursor):
+                raise ValueError("next_cursor 不合法或未前进")
+            if not items and not nxt:
                 break
-            for ev in items[: src.limit]:
+            for ev in items:
                 try:
                     r = events_api.process(pid, ev)
                     out["duplicates" if r.get("idempotent") else "pulled"] += 1
                 except HTTPException as e:
+                    if e.status_code in (408, 429) or e.status_code >= 500:
+                        raise
                     out["rejected"] += 1
                     if len(out["errors"]) < 20:
                         out["errors"].append({"event_id": str(ev.get("event_id", ""))[:64] if isinstance(ev, dict) else "",
                                               "error": str(e.detail)[:200]})
-            nxt = page.get("next_cursor") or ""
-            if not isinstance(nxt, str) or len(nxt) > 500:
-                raise ValueError("next_cursor 不合法")
             cursor = nxt
             db.x("UPDATE adapter_state SET cursor=? WHERE platform_id=?", (cursor, pid))
             if not cursor:
@@ -146,8 +152,8 @@ def sync(pid: str, actor: str = "system:adapter", transport=None, max_pages: int
         db.x("""UPDATE adapter_state SET last_run=?, last_ok=?, last_error='', pulled=pulled+?, rejected=rejected+?
                 WHERE platform_id=?""", (db.now(), db.now(), out["pulled"], out["rejected"], pid))
     except Exception as e:  # noqa: BLE001 - 网络 / 格式错误：记录后返回，下次从同一游标继续
-        db.x("UPDATE adapter_state SET last_run=?, last_error=? WHERE platform_id=?",
-             (db.now(), type(e).__name__ + ": " + str(e)[:200], pid))
+        db.x("""UPDATE adapter_state SET last_run=?,last_error=?,pulled=pulled+?,rejected=rejected+?
+                WHERE platform_id=?""", (db.now(), type(e).__name__, out["pulled"], out["rejected"], pid))
         out["errors"].append({"error": type(e).__name__})
     rules.audit(0, actor, "只读适配器拉取", {k: v for k, v in out.items() if k != "errors"}, platform=pid)
     return out

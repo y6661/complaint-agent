@@ -13,14 +13,14 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 
 from . import config
 
 config.validate_http_config()
 
-from . import agent, community, db, rbac, reviewops, rules, ruleset, staff_access  # noqa: E402
+from . import agent, community, db, image_ocr, rbac, reviewops, rules, ruleset, staff_access, staff_sso  # noqa: E402
 from .kb import INDEX  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -83,6 +83,35 @@ class StaffLogin(BaseModel):
     password: str
 
 
+def _staff_cookie(response, token):
+    response.set_cookie(staff_access.COOKIE, token, max_age=staff_access.STAFF_TTL, httponly=True,
+                        secure=config.strict(), samesite="strict", path="/admin")
+    response.headers["Cache-Control"] = "no-store"
+
+
+@app.get("/admin/sso/status")
+def staff_sso_status():
+    return {"enabled": staff_sso.settings() is not None}
+
+
+@app.get("/admin/sso/start")
+def staff_sso_start(request: Request):
+    return staff_sso.start(request)
+
+
+@app.get("/admin/sso/callback")
+def staff_sso_callback(request: Request, code: str = "", state: str = ""):
+    staff, peer, identity = staff_sso.complete(request, code, state)
+    token = staff_access.open_session(staff, peer, SECRET, request.cookies.get(staff_access.COOKIE, ""), identity)
+    response = RedirectResponse("/admin", 303)
+    _staff_cookie(response, token)
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.delete_cookie(staff_sso.COOKIE, path=staff_sso.CALLBACK, secure=config.strict(),
+                           httponly=True, samesite="lax")
+    rules.audit(0, actor(staff), "企业单点登录", {})
+    return response
+
+
 @app.post("/admin/api/login")
 def staff_login(body: StaffLogin, request: Request, response: Response):
     staff_access.same_origin(request)
@@ -91,9 +120,7 @@ def staff_login(body: StaffLogin, request: Request, response: Response):
     if not staff:
         raise HTTPException(401, "管理口令不对")
     token = staff_access.open_session(staff, peer, SECRET, request.cookies.get(staff_access.COOKIE, ""))
-    response.set_cookie(staff_access.COOKIE, token, max_age=staff_access.STAFF_TTL, httponly=True,
-                        secure=config.strict(), samesite="strict", path="/admin")
-    response.headers["Cache-Control"] = "no-store"
+    _staff_cookie(response, token)
     rules.audit(0, actor(staff), "后台登录", {})
     return {"ok": True}
 
@@ -494,6 +521,26 @@ def cases(status: str = "", kind: str = "", platform: str = "", staff: dict = De
             "penalties": {k: v["name"] for k, v in cfg["penalties"].items()}, "mode": cfg["mode"]}
 
 
+@app.post("/admin/api/cases/{cid}/ocr")
+async def case_ocr(cid: int, request: Request, staff: dict = Depends(perm("case.read"))):
+    staff_access.check_object(staff, "case", cid)
+    if not rules.get_case(cid):
+        raise HTTPException(404)
+    if not image_ocr.settings():
+        raise HTTPException(404, "图片识别未配置")
+    mime = request.headers.get("content-type", "").lower().split(";", 1)[0]
+    if mime not in image_ocr.FORMATS:
+        raise HTTPException(415, "只支持 PNG 或 JPEG")
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > image_ocr.MAX_BYTES:
+            raise HTTPException(413, "图片大小需在 5 MB 以内")
+        raw.extend(chunk)
+    result = await run_in_threadpool(image_ocr.recognize, raw, mime)
+    rules.audit(cid, actor(staff), "本地图片识别", {"status": result["status"]})
+    return result
+
+
 @app.get("/admin/api/cases/{cid}")
 def case_detail(cid: int, staff: dict = Depends(perm("case.read"))):
     staff_access.check_object(staff, "case", cid)
@@ -523,7 +570,7 @@ def case_detail(cid: int, staff: dict = Depends(perm("case.read"))):
             extra["original"] = {k: original[k] for k in ("id", "no", "status", "final_rule", "final_penalty")}
     merged = db.q("SELECT no, reporter, reason FROM cases WHERE parent_case=? AND status='merged'", (cid,))
     audit_rows = db.q("SELECT * FROM audit WHERE case_id=? ORDER BY id", (cid,))
-    return {"case": c, "audit": audit_rows, "platform": platform, "merged": merged,
+    return {"ocr_available": image_ocr.settings() is not None, "case": c, "audit": audit_rows, "platform": platform, "merged": merged,
             "reporter": community.get_user(c["reporter"]) if c["reporter"] else None,
             "accused": community.get_user(c["accused"]) if c["accused"] else None,
             "accused_violations": community.violations(c["accused"], include_revoked=True) if c["accused"] else [], **extra}

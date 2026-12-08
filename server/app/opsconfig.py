@@ -38,7 +38,7 @@ DEFAULTS = {
     "alert_channels": {
         "wecom": {"enabled": False, "webhook_env": "ALERT_WECOM_WEBHOOK", "min_level": "warning"},
         "sms": {"enabled": False, "reserved": True},
-        "email": {"enabled": False, "reserved": True},
+        "email": {"enabled": False, "min_level": "warning"},
     },
     "alert_policy": {"dedupe_minutes": 60, "max_per_hour": 20, "recovery_notice": True},
 }
@@ -120,11 +120,16 @@ def validate(key: str, v: dict):
                 raise ValueError("webhook_env 填环境变量的名字，不要填 Webhook 地址本身")
             if w["min_level"] not in LEVELS:
                 raise ValueError("min_level 只能是 " + "/".join(LEVELS))
-        for ch in ("sms", "email"):
-            if ch in v:
-                _keys(v[ch], ("enabled", "reserved"), ch)
-                if v[ch].get("enabled"):
-                    raise ValueError(f"{ch} 通道只做了预留，还没有接入，不能开启")
+        if "sms" in v:
+            _keys(v["sms"], ("enabled", "reserved"), "短信")
+            if v["sms"].get("enabled"):
+                raise ValueError("短信未接入，请使用邮件或企业微信")
+        if "email" in v:
+            # Older settings include the reserved field.
+            _keys(v["email"], ("enabled", "min_level", "reserved"), "邮件")
+            email = {**DEFAULTS[key]["email"], **v["email"]}
+            if not isinstance(email["enabled"], bool) or email["min_level"] not in LEVELS:
+                raise ValueError("邮件配置需要布尔开关和有效告警级别")
     elif key == "alert_policy":
         _int(v.get("dedupe_minutes", 60), 1, 1440, "去重窗口（分钟）")
         _int(v.get("max_per_hour", 20), 1, 1000, "每小时最多发送条数")
