@@ -67,6 +67,7 @@
   <h3>管理后台</h3>
   <p class="muted">输入你的口令（ADMIN_TOKEN，或 STAFF_TOKENS 里分配给你的）</p>
   <div class="row"><input id="tok" type="password" style="flex:1"><button class="btn" onclick="saveTok()">进入</button></div>
+  <p id="staff-sso-link" hidden><a href="/admin/sso/start">使用企业账号登录</a></p>
 </div>
 <div id="app" hidden>
   <aside class="side">
@@ -164,6 +165,9 @@ function showLogin() {
   $("#main").replaceChildren();
   $("#me").textContent = "";
   $("#login").hidden = false;
+  fetch("/admin/sso/status").then(response => response.json())
+    .then(status => { $("#staff-sso-link").hidden = !status.enabled; })
+    .catch(() => { $("#staff-sso-link").hidden = true; });
   $("#app").hidden = true;
 }
 async function saveTok() {
@@ -420,6 +424,24 @@ function evBlock(id, p) {
   return `<div class="ev"><b>${id}</b> <span class="muted">${esc(p.author||p.sender)}${p.receiver?" → "+esc(p.receiver):""} · ${p.created_at}${p.hidden?" · 已隐藏":""}</span>
     <div>${esc(p.content)}</div>${hist}</div>`;
 }
+async function recognizeCaseImage(id, button) {
+  const file = $("#case-ocr-file").files[0];
+  const result = $("#case-ocr-text");
+  if (!file) { result.textContent = "请先选择图片"; return; }
+  button.disabled = true;
+  result.textContent = "正在识别";
+  try {
+    const response = await api("/admin/api/cases/" + id + "/ocr", {
+      method: "POST", headers: {"Content-Type": file.type}, body: file
+    });
+    result.textContent = (response.text || "未识别到文字") + (response.truncated ? "\n识别结果已截断" : "");
+  } catch (error) {
+    result.textContent = "识别失败";
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function openCase(id) {
   SEL = id;
   const d = await api("/admin/api/cases/" + id);
@@ -453,6 +475,11 @@ async function openCase(id) {
     ${d.merged.length?`<div class="muted">合并的重复举报：${d.merged.map(m=>m.no+"("+esc(m.reporter)+")").join("、")}</div>`:""}
     <div class="row"><b>分流：</b>${esc(c.route_reason||"-")}</div>
     ${assignmentButton("case", c.id)}
+    ${d.ocr_available ? `<details><summary>识别案件图片</summary>
+      <p class="muted">识别文字供人工核对。图片和识别结果不会自动存入案件。</p>
+      <label>选择 PNG 或 JPEG <input id="case-ocr-file" type="file" accept="image/png,image/jpeg"></label>
+      <button type="button" class="btn gray" onclick="recognizeCaseImage(${c.id}, this)">识别文字</button>
+      <pre id="case-ocr-text" aria-live="polite" style="white-space:pre-wrap"></pre></details>` : ""}
     ${actions}
     <h4>① 规则初筛</h4>
     <div>${(pre.checks||[]).map(x=>`<span class="tag">✓ ${esc(x)}</span>`).join("")}

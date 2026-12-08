@@ -39,7 +39,7 @@ def verify_callback(events_secret: str, headers: dict, body: bytes, max_skew: in
     """校验我们推到你们回调地址的消息：签名 = HMAC(事件密钥, "<时间戳>.<原始正文>")。"""
     h = {k.lower(): v for k, v in headers.items()}
     ts = h.get("x-ca-timestamp", "")
-    if not ts.isdigit() or abs(int(ts) - int(time.time())) > max_skew:
+    if not 1 <= len(ts) <= 12 or not ts.isascii() or not ts.isdigit() or abs(int(ts) - int(time.time())) > max_skew:
         return False
     good = hmac.new(events_secret.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(good, h.get("x-ca-signature", ""))

@@ -67,9 +67,8 @@ def pull(pid: str, limit: int = 50) -> list[dict]:
 def ack(pid: str, ids: list[int]) -> int:
     n = 0
     for i in ids[:500]:
-        if db.one("SELECT 1 FROM platform_outbox WHERE id=? AND platform_id=? AND status!='sent'", (int(i), pid)):
-            db.x("UPDATE platform_outbox SET status='sent', sent_at=? WHERE id=?", (db.now(), int(i)))
-            n += 1
+        n += db.xc("UPDATE platform_outbox SET status='sent', sent_at=? WHERE id=? AND platform_id=? AND status!='sent'",
+                   (db.now(), int(i), pid))
     return n
 
 

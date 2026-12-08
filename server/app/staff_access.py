@@ -30,6 +30,9 @@ with db._lock:
     """)
 
 
+db.add_columns("staff_sessions", {"oidc_identity": "TEXT NOT NULL DEFAULT ''"})
+
+
 def staff_table() -> dict[str, dict]:
     staff = {}
     if config.ADMIN_TOKEN:
@@ -76,14 +79,15 @@ def login_attempt(request: Request) -> str:
     return peer
 
 
-def open_session(staff: dict, peer: str, secret: bytes, old_token: str = "") -> str:
+def open_session(staff: dict, peer: str, secret: bytes, old_token: str = "", oidc_identity: str = "") -> str:
     now = int(time.time())
     new_token = secrets.token_urlsafe(32)
     with _LOCK:
         _ATTEMPTS.pop(peer, None)
     close_session(old_token)
     db.x("DELETE FROM staff_sessions WHERE expires_at<=?", (now,))
-    db.x("INSERT INTO staff_sessions VALUES(?,?,?,?)", (digest(new_token), staff["name"], _tag(staff, secret), now + STAFF_TTL))
+    db.x("INSERT INTO staff_sessions(token_hash,name,credential_tag,expires_at,oidc_identity) VALUES(?,?,?,?,?)",
+         (digest(new_token), staff["name"], _tag(staff, secret), now + STAFF_TTL, oidc_identity))
     return new_token
 
 
@@ -95,10 +99,16 @@ def close_session(token: str):
 def session_staff(token: str, secret: bytes) -> dict | None:
     if not token:
         return None
-    row = db.one("SELECT name,credential_tag FROM staff_sessions WHERE token_hash=? AND expires_at>?",
+    row = db.one("SELECT name,credential_tag,oidc_identity FROM staff_sessions WHERE token_hash=? AND expires_at>?",
                  (digest(token), int(time.time())))
     staff = staff_table().get(row["name"]) if row else None
-    return staff if staff and hmac.compare_digest(row["credential_tag"], _tag(staff, secret)) else None
+    if not staff or not hmac.compare_digest(row["credential_tag"], _tag(staff, secret)):
+        return None
+    if row["oidc_identity"]:
+        from . import staff_sso
+        if not staff_sso.session_allowed(row["oidc_identity"], staff["name"]):
+            return None
+    return staff
 
 
 def same_origin(request: Request):
@@ -147,7 +157,7 @@ def assigned_filter(staff: dict, kind: str, id_column: str) -> tuple[str, tuple]
 PLATFORM_AWARE_ROUTES = {
     "/admin/api/me", "/admin/api/logout",
     "/admin/api/cases", "/admin/api/cases/{cid}", "/admin/api/cases/{cid}/approve", "/admin/api/cases/{cid}/dismiss",
-    "/admin/api/cases/{cid}/rerun", "/admin/api/cases/{cid}/appeal", "/admin/api/cases/{cid}/decisions",
+    "/admin/api/cases/{cid}/ocr", "/admin/api/cases/{cid}/rerun", "/admin/api/cases/{cid}/appeal", "/admin/api/cases/{cid}/decisions",
     "/admin/api/routing/{cid}", "/admin/api/review/queue", "/admin/api/review/cases/{cid}/votes",
     "/admin/api/appeals/{cid}/context",
     "/admin/api/sessions", "/admin/api/sessions/{sid}", "/admin/api/sessions/{sid}/reply", "/admin/api/sessions/{sid}/release",

@@ -6,7 +6,7 @@
 - 频率限制：每小时所有通道合计最多 max_per_hour 条，超出的记为 rate_limited。
 - 恢复通知：之前发过的告警消失后发一条「已恢复」（recovery_notice）。
 - 脱敏：外发文本只带告警名称、级别、数量和方法说明，不带案件编号、用户、原文；再对 6 位以上数字、邮箱、手机号、URL 参数打码。
-- 通道：企业微信群机器人 Webhook（已实现，默认关闭）；短信、邮件只做预留，不能开启。
+- 通道：企业微信群机器人 Webhook（已实现，默认关闭）；邮件通过 SMTP 发送并默认关闭，短信仍预留。
   Webhook 地址只从环境变量读（opsconfig 里只存变量名）。没开启或没配地址时只在 alert_outbox 里记 disabled / not_configured，
   不发任何外部请求，不产生费用。
 """
@@ -17,7 +17,7 @@ import json
 import re
 import urllib.request
 
-from . import config, db, opsconfig
+from . import alert_email, config, db, opsconfig
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS alert_state (
@@ -35,7 +35,7 @@ with db._lock:
 
 RANK = {"info": 0, "warning": 1, "critical": 2}
 LEVEL_CN = {"info": "提示", "warning": "警告", "critical": "严重"}
-CHANNELS = {"wecom": "企业微信群机器人", "sms": "短信（预留）", "email": "邮件（预留）"}
+CHANNELS = {"wecom": "企业微信群机器人", "sms": "短信（预留）", "email": "邮件（SMTP）"}
 _MASKS = [(re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+"), "***@***"),
           (re.compile(r"(https?://[^\s?]+)\?\S*"), r"\1?***"),
           (re.compile(r"\d{6,}"), lambda m: m.group()[:2] + "*" * (len(m.group()) - 4) + m.group()[-2:])]
@@ -90,16 +90,28 @@ def channel_status() -> dict:
             st = ("已启用" if configured else "已启用但未配置 Webhook（环境变量 " + c["webhook_env"] + " 为空）") if c["enabled"] else "未启用"
             out[name] = {"name": CHANNELS[name], "enabled": c["enabled"], "configured": configured, "min_level": c["min_level"],
                          "webhook_env": c["webhook_env"], "status": st, "will_send": c["enabled"] and configured}
+        elif name == "email":
+            configured = alert_email.settings() is not None
+            out[name] = {"name": CHANNELS[name], "enabled": c["enabled"], "configured": configured,
+                         "min_level": c["min_level"], "will_send": c["enabled"] and configured,
+                         "status": ("已启用" if configured else "已启用但缺少 SMTP 配置") if c["enabled"] else "未启用"}
         else:
             out[name] = {"name": CHANNELS[name], "enabled": False, "configured": False, "status": "预留，未接入", "will_send": False}
     return out
 
 
-def _deliver(alert_key: str, kind: str, level: str, text: str, sender) -> list[dict]:
+def _deliver(alert_key: str, kind: str, level: str, text: str, sender, first_seen: str) -> list[dict]:
     pol = opsconfig.get("alert_policy")
     res = []
     for name, c in channel_status().items():
-        if name != "wecom":
+        if name == "sms" or (name == "email" and not c["enabled"]):
+            continue
+        last = db.one("""SELECT level, created_at FROM alert_outbox WHERE channel=? AND alert_key=?
+                         AND kind='alert' AND status='sent' AND created_at>=? ORDER BY id DESC LIMIT 1""",
+                      (name, alert_key, first_seen))
+        if kind == "recovery" and not last:
+            continue
+        if kind == "alert" and last and last["created_at"] >= _ago(pol["dedupe_minutes"]) and RANK[level] <= RANK[last["level"]]:
             continue
         if kind == "alert" and RANK.get(level, 0) < RANK[c["min_level"]]:
             continue
@@ -109,9 +121,11 @@ def _deliver(alert_key: str, kind: str, level: str, text: str, sender) -> list[d
             status, detail = "not_configured", ""
         elif db.one("SELECT COUNT(*) n FROM alert_outbox WHERE status='sent' AND created_at>=?", (_ago(60),))["n"] >= pol["max_per_hour"]:
             status, detail = "rate_limited", f"每小时最多 {pol['max_per_hour']} 条"
-        else:
-            url = config.env(opsconfig.get("alert_channels")["wecom"]["webhook_env"], "")
+        elif name == "wecom":
+            url = config.env(c["webhook_env"], "")
             status, detail = (sender or _wecom_send)(url, text)
+        else:
+            status, detail = alert_email.send(text)
         db.x("INSERT INTO alert_outbox(channel,alert_key,kind,level,text,status,detail,created_at) VALUES(?,?,?,?,?,?,?,?)",
              (name, alert_key, kind, level, text, status, detail, db.now()))
         res.append({"channel": name, "alert": alert_key, "kind": kind, "status": status})
@@ -126,17 +140,15 @@ def dispatch(alerts: list[dict] | None = None, sender=None) -> dict:
     sent, skipped = [], []
     for key, a in cur.items():
         st = db.one("SELECT * FROM alert_state WHERE key=?", (key,))
-        upgraded = bool(st and RANK.get(a["level"], 0) > RANK.get(st["last_sent_level"] or "info", 0))
-        due = not st or not st["active"] or not st["last_sent"] or st["last_sent"] < _ago(pol["dedupe_minutes"]) or upgraded
         db.x("""INSERT INTO alert_state(key,name,level,active,first_seen,last_seen) VALUES(?,?,?,1,?,?)
                 ON CONFLICT(key) DO UPDATE SET name=excluded.name, level=excluded.level, active=1, last_seen=excluded.last_seen,
                 first_seen=CASE WHEN alert_state.active=1 THEN alert_state.first_seen ELSE excluded.first_seen END""",
              (key, a["name"], a["level"], now, now))
-        if not due:
+        first_seen = st["first_seen"] if st and st["active"] else now
+        r = _deliver(key, "alert", a["level"], render(a), sender, first_seen)
+        if not r:
             skipped.append(key)
-            continue
-        r = _deliver(key, "alert", a["level"], render(a), sender)
-        if r:
+        if any(item["status"] == "sent" for item in r):
             db.x("UPDATE alert_state SET last_sent=?, last_sent_level=? WHERE key=?", (now, a["level"], key))
         sent += r
     for st in db.q("SELECT * FROM alert_state WHERE active=1"):
@@ -144,7 +156,7 @@ def dispatch(alerts: list[dict] | None = None, sender=None) -> dict:
             continue
         db.x("UPDATE alert_state SET active=0, last_seen=? WHERE key=?", (now, st["key"]))
         if pol["recovery_notice"] and st["last_sent"]:
-            sent += _deliver(st["key"], "recovery", st["level"], render({"name": st["name"]}, "recovery"), sender)
+            sent += _deliver(st["key"], "recovery", st["level"], render({"name": st["name"]}, "recovery"), sender, st["first_seen"])
     return {"active": len(cur), "deliveries": sent, "deduped": skipped, "channels": channel_status()}
 
 

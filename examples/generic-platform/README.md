@@ -64,3 +64,7 @@ GET {base_url}/events?cursor=&limit=  →  {"items": [{"event_id": ..., "type": 
 ```
 
 事件格式与推送完全相同。后台把平台的适配器改成 `http_readonly`，配置 `base_url`（必须 https）和 `token_env`（存放访问令牌的**环境变量名**，令牌本身不进数据库）。默认不定时拉取，需要时把 `poll_minutes` 设为大于 0，或在后台手动点「拉取一次」。
+
+### 参考回调收件箱
+
+`callback_inbox.Inbox(database, platform_id, events_secret)` 可接收经过签名的原始回调。HTTP 处理器应先限制请求体至 64 KiB，再将请求头和原始字节交给 `receive(headers, body)`，返回它给出的状态码。该示例持久化回执和最新案件状态，允许重复投递，拒绝正文冲突，并保留撤回后的状态。业务平台可以在其人工处理界面读取建议与状态。
