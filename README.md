@@ -13,7 +13,7 @@
 |---|---|---|---|
 | **Plan A｜治理引擎** | 投诉、举报、申诉、规则初筛、证据研判、复核与后台管理 | [Windows 安装包](https://github.com/y6661/complaint-agent/releases/tag/v2.1.0) · [A 源码 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/6a85f36d23cc7e755892aabdc8762b756ced4157) | 想部署完整治理服务的团队 |
 | **Plan B｜自适应调查引擎** | 对授权、脱敏数据做开放观察、动态假设、反证、问题重构和证据回放 | [B 独立版 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/68ed9a73b64d7a93e324c599e09d62f4574e3392) | 想单独研究或运行风险调查能力的开发者 |
-| **Plan A+B｜联合版** | 在统一事件入口中分流 A 与 B，并复用租户权限、模型治理和人工审核交接 | [A+B 联合版 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/caf601d45cc06a146e7fb3ed610b2aa412af4b1b) | 想体验或集成完整联合链路的团队 |
+| **Plan A+B｜联合版** | 在统一事件入口中分流 A 与 B，并复用租户权限、模型治理和人工审核交接 | [A+B 联合版 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/refs/heads/research/plan-ab-distribution) | 想体验或集成完整联合链路的团队 |
 
 下载包、启动脚本、环境要求及版本对应关系见 [独立下载说明](distribution/README.md)。当前只有 Plan A 发布了 Windows 安装包；Plan B 和 A+B 提供源码 ZIP，不应将它们误认为已有独立安装程序。
 
