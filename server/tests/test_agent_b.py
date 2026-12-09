@@ -97,6 +97,27 @@ class AgentBCase(unittest.TestCase):
         self.assertEqual([h["id"] for h in detail["hypotheses"]], ["H1", "H2"])
         self.assertEqual(detail["conclusion"]["quotes"][0]["quote"], "你这种人也配玩摄影")
 
+    def test_wrapped_model_format_is_normalized(self):
+        """真实模型常把动作写成 {"hypothesis": {...}}、关系词写中文、explains 写自由文本，还会漏写 covers/members。"""
+        flat = scripted()
+
+        def wrapped(ctx):
+            out = []
+            for a in flat(ctx)["actions"]:
+                kind = a.pop("action")
+                if kind == "hypothesis":
+                    a.pop("covers"), a.pop("members")
+                    a["links"] = [[x[0], "辱骂" if i == 0 else x[1], x[2]] for i, x in enumerate(a["links"])]
+                if kind == "task":
+                    a["checks"] = [{**c, "explains": ["被举报人是否持续针对"]} for c in a["checks"]]
+                    a["extra"] = "ignored"
+                out.append({kind: a})
+            return {"actions": out}
+        report = agent_b.investigate(rules.get_case(self.new_case()["id"]), wrapped)
+        self.assertEqual(report["rejections"], [])
+        self.assertEqual([h["id"] for h in report["hypotheses"]], ["H1", "H2"])
+        self.assertEqual(report["conclusion"]["decision"], "violation")
+
     def test_quote_not_in_evidence_is_rejected(self):
         report = agent_b.investigate(rules.get_case(self.new_case()["id"]), scripted(quote="你这种人去死吧"))
         self.assertIsNone(report["conclusion"])

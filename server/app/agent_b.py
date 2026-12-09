@@ -13,6 +13,7 @@ B 的调查循环在 research/plan_b/cognition.py：模型每轮只能提出假�
 from __future__ import annotations
 
 import json
+import re
 import logging
 import threading
 from hashlib import sha256
@@ -43,11 +44,25 @@ with db._lock:
 PROMPT = """你是「{community}」的举报调查员。你处理的是没有现成规则、或者规则拿不准的举报，做法和普通审核不同：
 不要先认定举报人说的是事实。先独立看证据，提出几种互相竞争的解释，设计能把它们区分开的检验，再按检验结果修正判断。
 
-每轮只返回一个 JSON 对象 {{"actions": [...]}}，最多 6 个动作，每个动作的字段必须和上下文 schemas 里的格式完全一致：
-- hypothesis：提出一种解释。mechanism 用一句话写清楚；variables 是你用到的变量代号（如 accused、reporter、insult、
-  joke_context），links 写成 [变量, 关系, 变量]；cites 引用已观察到的证据编号（可以为空）；covers、members 通常留空。
+每轮只返回一个 JSON 对象 {{"actions": [...]}}，最多 6 个动作。每个动作是一个平铺的对象，用 "action" 字段写动作名，
+其余字段和上下文 schemas 里该动作的格式完全一致（不能多也不能少）。例如：
+{{"actions": [
+  {{"action": "hypothesis", "mechanism": "被举报人针对举报人本人辱骂", "entities": ["accused", "reporter"],
+   "variables": ["accused", "insult", "reporter"], "links": [["accused", "posts", "insult"], ["insult", "targets", "reporter"]],
+   "covers": [], "cites": [], "members": []}},
+  {{"action": "hypothesis", "mechanism": "只是批评作品，不针对人", "entities": ["accused"],
+   "variables": ["accused", "criticism", "work"], "links": [["accused", "posts", "criticism"], ["criticism", "targets", "work"]],
+   "covers": [], "cites": [], "members": []}},
+  {{"action": "task", "tool": "read_thread", "arguments": {{}}, "checks": [
+   {{"hypothesis": "H1", "signal": "accused_posts", "op": "ge", "expected": 2, "explains": []}},
+   {{"hypothesis": "H2", "signal": "accused_posts", "op": "le", "expected": 1, "explains": []}}]}}
+]}}
+- hypothesis：提出一种解释。mechanism 用一句话写清楚（可以用中文）；entities、variables、links 里的每一项都必须是
+  英文代号（字母、数字、_ . -，不超过 48 个字符），关系词也一样（如 posts、targets、quotes、replies_to、precedes）；
+  links 写成 [变量, 关系, 变量]，两端都必须出现在 variables 里；cites 引用已观察到的证据编号（可以为空）；
+  covers、members 通常留空。假设按提出顺序编号为 H1、H2…（整个调查连续编号），同一轮后面的 task 可以直接引用。
 - task：用工具做一次检验。tool 和 arguments 只能从 tools 里选，参数值只能是列出的选项；checks 写清楚每个假设预测的
-  信号值（信号名见 tool_signals），不同假设预测不同的值，检验才有区分力。
+  信号值（信号名见 tool_signals，op 只能是 eq / ge / le），不同假设预测不同的值，检验才有区分力；explains 通常留空。
 - conclude：给出结论。decision 三选一：violation（证据足以认定违规）、no_violation（证据足以认定不违规）、
   unknown（证据不足、语境无法判断、需要平台外信息、证据冲突）。拿不准必须选 unknown。
   violation 时 rule 填规则编号（见 case.rules），quotes 至少一条：ref 是证据编号，quote 必须逐字复制该证据
@@ -302,6 +317,43 @@ def _brief(case: dict, objects: dict) -> dict:
     }
 
 
+_CODE = re.compile(r"[A-Za-z0-9_.-]{1,48}")
+
+
+def _blank(spec):
+    return [] if isinstance(spec, list) else {} if isinstance(spec, dict) else ""
+
+
+def _as_code(value) -> str:
+    """模型偶尔把关系词写成中文：换成稳定的英文代号（同一个词总是同一个代号），结构不变。"""
+    value = str(value).strip()
+    return value if _CODE.fullmatch(value) else "rel_" + sha256(value.encode()).hexdigest()[:8]
+
+
+def normalize(packet, schemas: dict):
+    """模型输出 → 引擎要的格式。只做无歧义的格式修正，不替模型补内容：
+    {"hypothesis": {...}} 这种单键包裹展开成 {"action": "hypothesis", ...}；缺的字段补空值、多余字段去掉；
+    links 的关系词换成英文代号；explains 只留合法代号。是否接受仍由引擎校验。"""
+    if not isinstance(packet, dict) or not isinstance(packet.get("actions"), list):
+        return packet
+    out = []
+    for a in packet["actions"]:
+        if isinstance(a, dict) and "action" not in a and len(a) == 1:
+            (k, v), = a.items()
+            if k in schemas and isinstance(v, dict):
+                a = {"action": k, **v}
+        if isinstance(a, dict) and a.get("action") in schemas:
+            spec = schemas[a["action"]]
+            a = {"action": a["action"], **{k: a.get(k, _blank(spec[k])) for k in spec}}
+            if a["action"] == "hypothesis" and isinstance(a.get("links"), list):
+                a["links"] = [[x[0], _as_code(x[1]), x[2]] if isinstance(x, list) and len(x) == 3 else x for x in a["links"]]
+            if a["action"] == "task" and isinstance(a.get("checks"), list):
+                a["checks"] = [{**c, "explains": [e for e in c.get("explains") or [] if isinstance(e, str) and _CODE.fullmatch(e)]}
+                               if isinstance(c, dict) else c for c in a["checks"]]
+        out.append(a)
+    return {"actions": out}
+
+
 def _model_planner(case: dict):
     system = PROMPT.format(community=config.COMMUNITY_NAME)
 
@@ -342,7 +394,7 @@ def investigate(case: dict, planner=None) -> dict:
     brief = _brief(case, objects)
 
     def plan(context):
-        return base({**context, **brief})
+        return normalize(base({**context, **brief}), context.get("schemas") or {})
 
     report = investigate_cognitively(payload, grant, plan, tools=tools,
                                      limits=Limits(operations=60, seconds=420, replay_rounds=8),
