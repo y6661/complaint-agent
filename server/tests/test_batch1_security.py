@@ -239,6 +239,7 @@ class BatchSecurity(unittest.TestCase):
         permit("admin model_manager auditor", "training/jobs training/jobs/{jid}")
         permit("admin rule_manager model_manager", "kb/overview kb/evals")
         permit("admin model_manager auditor ops", "llm/governance")
+        permit("admin model_manager auditor ops", "agent-b/shadow agent-b/shadow/{bid}")
         permit("admin governance_lead rule_manager model_manager auditor", "workflows/catalog workflows/runs fusion/overview")
         permit("admin reviewer", "cases/{cid}/decisions")
         permit("admin governance_lead rule_manager reviewer auditor", "penalty/overview")
@@ -278,6 +279,8 @@ class BatchSecurity(unittest.TestCase):
         did = datasets.create("matrix", "synthetic", "test")["id"]
         rid = valid[1]
         from app import events, lifecycle
+        from app import agent_b  # noqa: F401  建表
+        bid = db.x("INSERT INTO agent_b_shadow(case_id, case_no, created_at) VALUES(0, 'matrix', ?)", (db.now(),))
         oid = lifecycle.create("rule_tree", "matrix-test", {"when": {"all": []}, "actions": []}, "test")["id"]             if "rule_tree" in lifecycle.VALIDATORS else lifecycle.create("experiment", "matrix-test", {}, "test")["id"]
         eid = events.add("passive", "manual", "user", "matrix-user", {"description": "测试"}, "test")["id"]
         knowledge_name = next(config.KNOWLEDGE_DIR.glob("*.md")).name
@@ -290,7 +293,7 @@ class BatchSecurity(unittest.TestCase):
         for pattern, allowed in matrix.items():
             url = pattern.format(jid=jid, cid=cid, sid=1 if "/sample/" in pattern else sid, tid=tid, aid=1,
                                  name="audit-matrix" if "/eval/" in pattern else knowledge_name,
-                                 rule_id="R3-SPAM", kb="policy", rid=rid, did=did, oid=oid, eid=eid)
+                                 rule_id="R3-SPAM", kb="policy", rid=rid, did=did, oid=oid, eid=eid, bid=bid)
             params = {"q": "社区"} if pattern in ("/admin/api/search", "/admin/api/vectors-search") else {}
             self.assertEqual(self.client.get(url, params=params).status_code, 401, url)
             for role in all_staff:

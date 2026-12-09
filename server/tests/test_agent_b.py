@@ -1,0 +1,140 @@
+"""B 调查 Agent 接入案件的测试（影子运行；不调用真实模型，用脚本化的规划函数代替）。
+
+运行：python -m tests.test_agent_b
+"""
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+os.environ["APP_ENV"] = "development"
+os.environ["WX_APPID"] = os.environ["WX_SECRET"] = ""
+os.environ["DATA_DIR"] = tempfile.mkdtemp()
+os.environ["ADMIN_TOKEN"] = "test-admin-token"
+os.environ["LLM_API_KEY"] = "fake"
+os.environ["SCHEDULER_ENABLED"] = "0"
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import agent_b, db, investigator, rules  # noqa: E402
+from app.main import app  # noqa: E402
+
+A_VERDICT = {"decision": "violation", "rule_id": "R-HARASS", "severity": "normal", "confidence": 0.95,
+             "summary": "辱骂", "reasoning": "针对人",
+             "evidence": [{"source": "content", "id": "C2001", "quote": "你这种人也配玩摄影", "role": "violation"}]}
+
+
+def fake_a(case):
+    return {**A_VERDICT, "evidence": [{**A_VERDICT["evidence"][0], "id": case["target_id"]}], "scenario": "harassment", "trace": [{"tool": "get_content", "args": {"id": case["target_id"]}}]}
+
+
+def scripted(quote="你这种人也配玩摄影", decision="violation", bad_object=False):
+    """第 1 轮：两个竞争假设 + 一个能区分的检验；第 2 轮：给结论。"""
+    def plan(ctx):
+        target_ref = next(ref for ref, e in ctx["evidence"].items() if e["tool"] == "read_target")
+        if not ctx["hypotheses"]:
+            actions = [
+                {"action": "hypothesis", "mechanism": "被举报人针对举报人本人辱骂", "entities": [], "variables": ["accused", "reporter"],
+                 "links": [["accused", "insults", "reporter"]], "covers": [], "cites": [target_ref], "members": []},
+                {"action": "hypothesis", "mechanism": "只是对作品的激烈批评，不针对人", "entities": [], "variables": ["accused", "work"],
+                 "links": [["accused", "criticizes", "work"]], "covers": [], "cites": [target_ref], "members": []},
+                {"action": "task", "tool": "read_thread", "arguments": {}, "checks": [
+                    {"hypothesis": "H1", "signal": "accused_posts", "op": "ge", "expected": 1, "explains": []},
+                    {"hypothesis": "H2", "signal": "accused_posts", "op": "le", "expected": 0, "explains": []}]},
+            ]
+            if bad_object:
+                actions.append({"action": "task", "tool": "read_content", "arguments": {"object": "c999"}, "checks": []})
+            return {"actions": actions}
+        return {"actions": [{"action": "conclude", "decision": decision, "rule": "R-HARASS" if decision == "violation" else "",
+                             "reason": "原文直接贬低举报人本人，不是评价作品", "hypotheses": ["H1"], "support": [target_ref],
+                             "counter": [], "quotes": [{"ref": target_ref, "quote": quote}] if quote else []}]}
+    return plan
+
+
+class AgentBCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.real_a = investigator.investigate
+        investigator.investigate = fake_a
+        agent_b.SYNC = True
+
+    @classmethod
+    def tearDownClass(cls):
+        investigator.investigate = cls.real_a
+        agent_b.SYNC = False
+        agent_b.PLANNER = None
+
+    N = 0
+
+    def new_case(self):
+        """每个测试一条新评论，避免和前面的举报合并。"""
+        AgentBCase.N += 1
+        cid = f"C29{AgentBCase.N:02d}"
+        db.x("INSERT INTO c_posts(id,kind,parent_id,author,board,title,content,created_at) VALUES(?,?,?,?,?,?,?,?)",
+             (cid, "comment", "P1001", "baozao_laoge", "摄影", "", f"拍的什么垃圾，你这种人也配玩摄影？第{AgentBCase.N}次说你。", db.now()))
+        return rules.create_case("lu_xiaolu", None, cid, "他在我帖子下骂我", None, "harassment")
+
+    def test_shadow_off_by_default(self):
+        os.environ.pop("AGENT_B_SHADOW", None)
+        case = self.new_case()
+        rules.process(case["id"])
+        self.assertEqual(rules.get_case(case["id"])["verdict"]["decision"], "violation")  # A 跑过了
+        self.assertIsNone(db.one("SELECT 1 FROM agent_b_shadow WHERE case_id=?", (case["id"],)))
+
+    def test_shadow_records_b_without_changing_case(self):
+        agent_b.PLANNER = scripted()
+        case = self.new_case()
+        with patch.dict(os.environ, {"AGENT_B_SHADOW": "1"}):
+            rules.process(case["id"])
+        row = db.one("SELECT * FROM agent_b_shadow WHERE case_id=?", (case["id"],))
+        self.assertEqual((row["a_decision"], row["b_decision"], row["agree"], row["quotes_verified"]),
+                         ("violation", "violation", 1, 1), row["error"])
+        self.assertEqual(row["b_rule"], "R-HARASS")
+        after = rules.get_case(case["id"])
+        self.assertEqual(after["verdict"]["decision"], "violation")  # 案件里仍是 A 的意见
+        self.assertFalse(any(a["actor"] == "agent_b" for a in db.q("SELECT actor FROM audit WHERE case_id=?", (case["id"],))))
+        detail = agent_b.detail(row["id"])["report"]
+        self.assertEqual([h["id"] for h in detail["hypotheses"]], ["H1", "H2"])
+        self.assertEqual(detail["conclusion"]["quotes"][0]["quote"], "你这种人也配玩摄影")
+
+    def test_quote_not_in_evidence_is_rejected(self):
+        report = agent_b.investigate(rules.get_case(self.new_case()["id"]), scripted(quote="你这种人去死吧"))
+        self.assertIsNone(report["conclusion"])
+        self.assertTrue(any(r["reason"] == "invalid_or_unverifiable_action" for r in report["rejections"]))
+        self.assertEqual(agent_b.to_verdict({}, report)["decision"], "uncertain")
+
+    def test_objects_outside_scope_cannot_be_chosen(self):
+        case = rules.get_case(self.new_case()["id"])
+        report = agent_b.investigate(case, scripted(bad_object=True))
+        self.assertTrue(any(r["reason"] == "authorization_denied" for r in report["rejections"]))
+        ids = {o["id"] for o in report["objects"].values()}
+        self.assertIn(case["target_id"], ids)
+        self.assertNotIn("P1004", ids)  # 与本案无关的帖子不在可选清单里
+
+    def test_unknown_conclusion_and_planner_failure(self):
+        case = rules.get_case(self.new_case()["id"])
+        self.assertEqual(agent_b.to_verdict(case, agent_b.investigate(case, scripted(quote="", decision="unknown")))["decision"],
+                         "uncertain")
+
+        def broken(_ctx):
+            raise RuntimeError("model down")
+        report = agent_b.investigate(case, broken)
+        self.assertEqual((report["stop_reason"], report["conclusion"]), ("planner_unavailable", None))
+
+    def test_b_crash_is_recorded_and_case_unaffected(self):
+        case = self.new_case()
+        with patch.dict(os.environ, {"AGENT_B_SHADOW": "1"}), patch.object(agent_b, "investigate", side_effect=RuntimeError("boom")):
+            rules.process(case["id"])
+        row = db.one("SELECT * FROM agent_b_shadow WHERE case_id=?", (case["id"],))
+        self.assertIn("boom", row["error"])
+        self.assertEqual(rules.get_case(case["id"])["verdict"]["decision"], "violation")
+
+    def test_admin_api(self):
+        client = TestClient(app)
+        res = client.get("/admin/api/agent-b/shadow", headers={"X-Admin-Token": "test-admin-token"})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertIn("agree_rate", res.json()["stats"])
+
+
+if __name__ == "__main__":
+    unittest.main()

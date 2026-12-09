@@ -81,6 +81,22 @@ def _prompt_info() -> dict:
     return {"custom": tpl is not None, "version": ver, "status": status}
 
 
+@router.get("/agent-b/shadow")
+def agent_b_shadow(days: int = 30, limit: int = 100, staff: dict = Depends(perm("llm.costs.read"))):
+    """B 调查 Agent 影子运行：和 A 的意见对比（只记录，不影响案件）。"""
+    from . import agent_b
+    return {"stats": agent_b.stats(max(1, min(days, 365))), "items": agent_b.recent(limit)}
+
+
+@router.get("/agent-b/shadow/{bid}")
+def agent_b_shadow_detail(bid: int, staff: dict = Depends(perm("llm.costs.read"))):
+    from . import agent_b
+    row = agent_b.detail(bid)
+    if not row:
+        raise HTTPException(404)
+    return row
+
+
 @router.get("/llm/governance")
 def llm_governance(days: int = 30, staff: dict = Depends(perm("llm.costs.read"))):
     days = max(1, min(days, 365))
