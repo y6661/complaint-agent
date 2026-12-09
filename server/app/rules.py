@@ -1405,6 +1405,11 @@ def process(cid: int):
         verdict, errs = validate_verdict(raw, cfg)
         update_case(cid, verdict=verdict, scenario=verdict.get("scenario") or case["scenario"])
         audit(cid, "agent", "研判意见", {**verdict, "format_errors": errs})
+        try:  # 替换 A 的第一步：B 调查 Agent 影子运行（AGENT_B_SHADOW=1 才跑，只记录对比，不影响去向）
+            from . import agent_b
+            agent_b.maybe_shadow(get_case(cid), verdict)
+        except Exception:  # noqa: BLE001
+            log.exception("agent B shadow failed to start for case %s", cid)
 
         # ③ 复核
         case = get_case(cid)

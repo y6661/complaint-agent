@@ -161,6 +161,34 @@ class LLM:
         return out
 
 
+    def plan_b_turn(self, system: str, context: dict, *, max_bytes: int = 24_000, timeout: float = 4,
+                    max_tokens: int = 768) -> dict:
+        """B 调查 Agent 的一轮：JSON 模式、temperature=0、不自动重试，照常记 token 和预算。
+        默认参数是聚合调查用的；案件调查上下文更大、要等更久，由调用方放宽。"""
+        check_budget(PURPOSE.get()[0])
+        remaining = context.get("limits", {}).get("remaining_seconds", timeout)
+        if remaining <= 0:
+            raise BudgetExceeded("Plan B investigation time budget exhausted")
+        user = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+        if len(user.encode("utf-8")) > max_bytes:
+            raise ValueError("Plan B model context exceeds its byte budget")
+        kw = self._kwargs([{"role": "system", "content": system}, {"role": "user", "content": user}],
+                          json_mode=True, temperature=0)
+        start = time.monotonic()
+        try:
+            response = self.client.with_options(timeout=min(timeout, remaining), max_retries=0).chat.completions.create(
+                **kw, max_tokens=max_tokens)
+        except Exception as exc:
+            _log("plan_b", self.model, {}, int((time.monotonic() - start) * 1000), False,
+                 err=type(exc).__name__)
+            raise
+        usage = response.usage
+        _log("plan_b", self.model, {"prompt": getattr(usage, "prompt_tokens", 0) or 0,
+                                    "completion": getattr(usage, "completion_tokens", 0) or 0},
+             int((time.monotonic() - start) * 1000), True)
+        return json.loads(response.choices[0].message.content or "{}")
+
+
 def cost_stats(days: int = 30) -> list[dict]:
     """按用途分开统计：调用数、失败数、缓存命中、token、平均耗时、估算费用。客服与研判不混用。"""
     import datetime as dt
