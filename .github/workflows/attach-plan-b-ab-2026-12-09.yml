@@ -1,0 +1,65 @@
+name: Attach Plan B and Plan A+B source snapshots
+on:
+  push:
+    branches: [release-assets/plan-b-ab-2026-12-09]
+    paths: [.github/workflows/attach-plan-b-ab-2026-12-09.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  attach:
+    if: github.repository == 'y6661/complaint-agent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify, attach, and document the source snapshots
+        shell: bash
+        run: |
+          download_snapshot() {
+            local commit="$1" asset="$2" digest="$3"
+            curl --fail --silent --show-error --location --retry 2 --max-time 45 "https://codeload.github.com/y6661/complaint-agent/zip/$commit" -o "$asset"
+            printf '%s  %s\n' "$digest" "$asset" | sha256sum --check
+            unzip -tq "$asset"
+          }
+
+          attach_snapshot() {
+            local asset="$1" digest="$2" existing
+            existing=$(gh api repos/y6661/complaint-agent/releases/tags/v2.1.0 --jq ".assets[] | select(.name == \"$asset\") | .digest")
+            if [[ -n "$existing" ]]; then
+              [[ "$existing" == "sha256:$digest" ]]
+              return
+            fi
+            gh release upload v2.1.0 "$asset" --repo y6661/complaint-agent
+          }
+
+          gh api repos/y6661/complaint-agent/releases/tags/v2.1.0 --jq .body > release-notes.txt
+          python3 - <<'PY'
+          from pathlib import Path
+
+          file = Path("release-notes.txt")
+          notes = file.read_text(encoding="utf-8")
+          old_title = "## 2026-12-09 · Plan A 源码修复快照"
+          new_title = "## 2026-12-09 · 三个版本的源码快照"
+          intro = "## 2026-12-09 · 三个版本的源码快照\n\nPlan A、Plan B 和 A+B 联合版均提供各自的源码 ZIP。版本、启动入口与安装包说明见[下载](#下载)。\n\n"
+          downloads = "### 12 月 9 日源码 ZIP\n\n| 版本 | 快照 | 下载 | Windows 源码启动入口 |\n| --- | --- | --- | --- |\n| Plan A 治理引擎 | `494750d` | [Plan A 源码 ZIP](https://github.com/y6661/complaint-agent/releases/download/v2.1.0/ComplaintAgent-Plan-A-Source-2026-12-09-494750d.zip) | `demo.bat` |\n| Plan B 独立调查引擎 | `ecad5be` | [Plan B 源码 ZIP](https://github.com/y6661/complaint-agent/releases/download/v2.1.0/ComplaintAgent-Plan-B-Source-2026-12-09-ecad5be.zip) | `run-b.bat` |\n| Plan A+B 联合版 | `c7dcce7` | [Plan A+B 源码 ZIP](https://github.com/y6661/complaint-agent/releases/download/v2.1.0/ComplaintAgent-Plan-AB-Source-2026-12-09-c7dcce7.zip) | `demo-ab.bat` |\n\n三个 ZIP 分别来自各自的分支快照。人工审核统计、后台操作权限显示和 JSON 输入提示这批前端修复见 Plan A 快照。\n\n### 原版 v2.1.0 Windows 安装包\n\n现有 Windows 安装包和 GitHub 自动生成的 `Source code (zip)` / `Source code (tar.gz)` 对应原版 `v2.1.0`。\n\n"
+
+          if new_title not in notes:
+              if not all(marker in notes for marker in (old_title, "## 亮点", "## 下载\n\n")):
+                  raise SystemExit("Unexpected release notes format")
+              before, tail = notes.split(old_title, 1)
+              _, highlights = tail.split("## 亮点", 1)
+              notes = before + intro + "## 亮点" + highlights
+              notes = notes.replace("## 下载\n\n", "## 下载\n\n" + downloads, 1)
+              file.write_text(notes, encoding="utf-8")
+          PY
+
+          download_snapshot 'ecad5be93d4c2aef4054cde4ff2280e429914f1d' 'ComplaintAgent-Plan-B-Source-2026-12-09-ecad5be.zip' '964b86ddb0d671cc03463d0b062e8beb94b5a93ba82bd20913e8ff06616afcbc'
+          download_snapshot 'c7dcce73aebd205200d4bb3dd2c4884b9b5f5965' 'ComplaintAgent-Plan-AB-Source-2026-12-09-c7dcce7.zip' '062f8d78d5990d7ea4b9a0229fa66d6b5abc5211d78f281c5dd62656462b5dd4'
+
+          attach_snapshot 'ComplaintAgent-Plan-B-Source-2026-12-09-ecad5be.zip' '964b86ddb0d671cc03463d0b062e8beb94b5a93ba82bd20913e8ff06616afcbc'
+          attach_snapshot 'ComplaintAgent-Plan-AB-Source-2026-12-09-c7dcce7.zip' '062f8d78d5990d7ea4b9a0229fa66d6b5abc5211d78f281c5dd62656462b5dd4'
+
+          gh release edit v2.1.0 --repo y6661/complaint-agent --notes-file release-notes.txt
