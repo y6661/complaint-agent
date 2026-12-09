@@ -40,6 +40,48 @@
   - `page_limit`。
 - 我们只会发 GET 请求，只访问 `/events` 这一个路径，不跟随重定向。拉到的事件走和推送完全相同的处理逻辑。
 
+## 实时回查（可选，V2.2）
+
+不想把全部用户、内容、私信都推过来时，可以**只推 `report.created`**，研判时用到哪条数据，再实时到你们的只读接口去查哪条。
+
+流程：
+
+1. 收到 `report.created` 时，先查回被举报的内容（以及它的作者、所在帖子）和举报人，再建案。规则引擎初筛照常进行。
+2. 规则筛不掉的案件交给大模型研判。大模型自己决定调用哪些工具，比如查用户资料、帖子上下文、双方私信、历史处罚。每个工具在需要时实时调用你们的接口，查到的数据写进本地副本后，再经过「本案范围」检查交给大模型。
+3. 大模型**拿不到任何密钥**，也只能查举报双方和相关内容。超出范围的请求直接拒绝；如果已经从你们那边查回来了，也会从本地删掉。
+
+在后台「系统 → 业务平台 → 回查配置」里填写（也可以调用 `POST /admin/api/platforms/{pid}/lookup`）：
+
+```json
+{"enabled": true,
+ "sources": [
+   {"name": "ucenter", "base_url": "https://uc.example.com/ca", "token_env": "ACME_UC_TOKEN", "resources": ["users"]},
+   {"name": "content", "base_url": "https://cms.example.com/ca", "token_env": "ACME_CMS_TOKEN", "resources": ["contents", "messages"]}],
+ "timeout_s": 8, "max_calls_per_case": 30, "rate_per_minute": 120}
+```
+
+- 一个平台可以配 1–5 个数据源。用户中心、内容服务、私信服务如果是分开的，就各配一个，各用各的令牌；只有一个网关就配一个。每种资源只能归一个数据源。
+- `token_env` 填的是**环境变量名**。令牌本身放在服务器的环境变量里，不落库，不进审计，也不交给大模型。请求时以 `Authorization: Bearer <令牌>` 发送。
+- 填 `{}` 表示关闭回查。
+
+你们需要提供的只读接口（全部是 GET，返回 JSON，字段和 `/v1/events` 里对应的事件相同）：
+
+| 资源 | 路径 | 返回 |
+|---|---|---|
+| users | `/users/{id}` | `{id, nickname?, joined?, level?}` |
+| users | `/users/{id}/contents?since=` | `{items: [内容]}`：该用户最近的帖子和评论 |
+| users | `/users/{id}/violations` | `{items: [{rule, penalty, note?, created_at?}]}`：你们自己的历史处罚 |
+| contents | `/contents/{id}` | `{id, kind, author, content, created_at?, parent?, board?, title?, edits?: [{content, edited_at}]}` |
+| contents | `/contents/{id}/thread` | `{items: [内容]}`：主帖和楼里的评论 |
+| messages | `/messages/{id}` | `{id, sender, receiver, content, created_at?}` |
+| messages | `/messages?user_a=&user_b=&since=` | `{items: [私信]}`：两个用户之间的私信 |
+
+- 对象不存在时返回 404。每次请求都带 `X-CA-Platform`、`X-CA-Case`（案件号）和 `X-CA-Purpose: investigate` 三个请求头，方便你们做审计和授权。
+- 安全限制：只访问上表中的路径，编号做 URL 编码，不跟随重定向，响应不超过 1 MB；必须 https（开发环境允许本机 http）；每个案件最多回查 `max_calls_per_case` 次，每个平台每分钟最多 `rate_per_minute` 次。
+- 回查失败或超过次数上限时，研判照常进行：工具退回本地已有的数据，并告诉大模型「数据可能不完整」。
+- 你们的历史处罚只作为研判参考，不写入本系统的违规表，也不计入处罚矩阵的违规次数。
+- 每次回查都有记录（平台、案件、数据源、接口、对象编号、结果、耗时），在后台「业务平台」页可以查看，接口是 `GET /admin/api/platforms/lookup-calls`。
+
 ## 数据隔离
 
 - 你们推送的所有编号，存储时都会自动加上「平台:」前缀。所以别的平台用同一个编号也不会冲突。

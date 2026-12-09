@@ -11,7 +11,7 @@ import json
 import logging
 import re
 
-from . import db, community as cm
+from . import db, community as cm, lookup
 from . import config
 from .kb import INDEX
 from .llm import get_llm
@@ -129,6 +129,8 @@ class Scope:
     """本案可查的数据范围：举报人、被举报人，以及他们本人和相互之间的内容；时间限于举报前 N 天内。"""
 
     def __init__(self, case: dict, cfg: dict):
+        self.pid = case.get("platform_id") or "default"
+        self.lookup = None  # lookup.Session：配置了实时回查的外部平台才有
         self.users = {u for u in (case.get("accused"), case.get("reporter")) if u}
         self.target = case.get("target_id") if case.get("target_kind") != "user" else ""
         days = cfg.get("evidence_window_days", 180)
@@ -153,6 +155,7 @@ class Scope:
         return bool(m) and m["sender"] in self.users and m["receiver"] in self.users and m["created_at"] >= self.since
 
 
+LOOKUP_TRANSPORT = None  # 测试注入：lookup 的传输函数
 DENIED = "超出本案可查询范围（只能查举报人、被举报人及其相关内容），请求已拒绝"
 
 
@@ -161,11 +164,49 @@ def _wrap(obj) -> str:
     return f"<platform_data>\n{text}\n</platform_data>"
 
 
+LOOKUP_FAILED = "【注意：业务平台实时查询失败或超过次数上限，以下只是本地已有的数据，可能不完整】\n"
+
+
+def _sid(scope: Scope, x) -> str:
+    """外部平台的编号补上「平台:」前缀（Agent 有时会去掉前缀）。"""
+    x = str(x or "").strip()
+    if scope is None or scope.pid == "default" or not x or ":" in x:
+        return x  # 外部编号不含冒号：有冒号说明已经带了（可能是别的）平台前缀，原样交给范围检查
+    return f"{scope.pid}:{x}"
+
+
+def _drop_fetched(kind: str, oid: str):
+    """回查到、但超出本案范围的对象：不留在本地副本里。"""
+    if kind == "content":
+        db.x("DELETE FROM c_post_edits WHERE post_id=?", (oid,))
+        db.x("DELETE FROM c_posts WHERE id=?", (oid,))
+    else:
+        db.x("DELETE FROM c_messages WHERE id=?", (oid,))
+
+
 def _tool(name: str, a: dict, scope: Scope) -> str:
+    s = getattr(scope, "lookup", None)
+    if s:
+        s.failed = False
+    res = _tool_inner(name, a, scope, s)
+    return LOOKUP_FAILED + res if s and s.failed and res != DENIED else res
+
+
+def _tool_inner(name: str, a: dict, scope: Scope, s) -> str:
     if name == "get_content":
-        c = cm.get_content(str(a.get("id", "")))
-        return _wrap(c) if scope.content_ok(c) else (DENIED if c else "不存在")
+        cid = _sid(scope, a.get("id", ""))
+        fetched = s is not None and cm.get_content(cid) is None and lookup.ensure_content(s, cid)
+        c = cm.get_content(cid)
+        if scope.content_ok(c):
+            return _wrap(c)
+        if fetched:
+            _drop_fetched("content", cid)
+        return DENIED if c else "不存在"
     if name == "get_thread":
+        if s and scope.target:
+            if not cm.get_content(scope.target):
+                lookup.ensure_content(s, scope.target)
+            lookup.ensure_thread(s, scope.target)
         t = cm.get_content(scope.target) if scope.target else None
         if not t:
             return "被举报对象不是帖子或评论，没有所在的帖子"
@@ -174,15 +215,36 @@ def _tool(name: str, a: dict, scope: Scope) -> str:
                     (root["id"], root["id"]))
         return _wrap([r for r in rows if scope.content_ok(cm.get_content(r["id"]))][:50])
     if name == "get_edit_history":
-        c = cm.get_content(str(a.get("id", "")))
-        return _wrap(cm.edit_history(c["id"]) or "没有编辑记录") if scope.content_ok(c) else DENIED
+        cid = _sid(scope, a.get("id", ""))
+        fetched = s is not None and cm.get_content(cid) is None and lookup.ensure_content(s, cid)
+        c = cm.get_content(cid)
+        if scope.content_ok(c):
+            return _wrap(cm.edit_history(c["id"]) or "没有编辑记录")
+        if fetched:
+            _drop_fetched("content", cid)
+        return DENIED
     if name == "get_message":
-        m = cm.get_message(str(a.get("id", "")))
-        return _wrap(m) if scope.message_ok(m) else (DENIED if m else "不存在")
+        mid = _sid(scope, a.get("id", ""))
+        fetched = s is not None and cm.get_message(mid) is None and lookup.ensure_message(s, mid)
+        m = cm.get_message(mid)
+        if scope.message_ok(m):
+            return _wrap(m)
+        if fetched:
+            _drop_fetched("message", mid)
+        return DENIED if m else "不存在"
     if name in ("get_user_profile", "get_violation_history", "get_user_contents"):
-        u = str(a.get("username", ""))
+        u = _sid(scope, a.get("username", ""))
         if u not in scope.users:
             return DENIED
+        if name == "get_violation_history" and s:
+            ext = lookup.platform_violations(s, u)
+            if ext is not None:
+                return _wrap({"本系统处罚记录": cm.violations(u) or "无",
+                              "业务平台历史处罚（平台提供，仅作参考，不计入本系统处罚次数）": ext or "无"})
+        if name == "get_user_profile" and s:
+            lookup.ensure_user(s, u)
+        if name == "get_user_contents" and s:
+            lookup.ensure_user_contents(s, u, scope.since)
         if name == "get_user_profile":
             p = cm.get_user(u)
             return _wrap({k: p[k] for k in ("username", "nickname", "joined", "level", "status", "credibility")} if p else "用户不存在")
@@ -190,14 +252,18 @@ def _tool(name: str, a: dict, scope: Scope) -> str:
             return _wrap(cm.violations(u) or "无违规记录")
         return _wrap([c for c in cm.user_contents(u) if c["created_at"] >= scope.since])
     if name == "get_interactions":
-        a_, b_ = str(a.get("user_a", "")), str(a.get("user_b", ""))
+        a_, b_ = _sid(scope, a.get("user_a", "")), _sid(scope, a.get("user_b", ""))
         if {a_, b_} - scope.users:
             return DENIED
+        if s:
+            lookup.ensure_user_contents(s, a_, scope.since)
+            lookup.ensure_user_contents(s, b_, scope.since)
+            lookup.ensure_messages_between(s, a_, b_, scope.since)
         it = cm.interactions(a_, b_)
         return _wrap({"comments": [c for c in it["comments"] if c["created_at"] >= scope.since],
                       "messages": [m for m in it["messages"] if m["created_at"] >= scope.since]})
     if name == "find_similar_contents":
-        c = cm.get_content(str(a.get("id", "")))
+        c = cm.get_content(_sid(scope, a.get("id", "")))
         if not scope.content_ok(c):
             return DENIED
         # 只返回判断搬运需要的字段，不带全文
@@ -266,6 +332,7 @@ def _investigate(case: dict, max_steps: int = 12) -> dict:
             {"role": "user", "content": "请研判这起举报：\n" + json.dumps(brief, ensure_ascii=False, indent=1)}]
     llm = get_llm()
     scope = Scope(case, cfg)
+    scope.lookup = lookup.session_for(case, LOOKUP_TRANSPORT)
     trace = []
     for step in range(max_steps):
         r = llm.chat(msgs, TOOLS)
