@@ -101,6 +101,8 @@ def _row(r: dict | None) -> dict | None:
             r[k] = json.loads(r[k] or "[]")
         if "verify" in r:
             r["verify"] = json.loads(r["verify"] or "{}")
+            if r["platform_id"] and r["verify"] and r["verify"].get("platform_id") != r["platform_id"]:
+                r["verify"] = {"needs_recheck": True}
         r["stage"] = stage(r)
         r["stage_cn"] = STAGE_CN[r["stage"]]
     return r
@@ -354,12 +356,17 @@ def verify(aid: int, sample: int = 3000) -> dict:
     if not a:
         raise ValueError("资产不存在")
     blocking, warnings = [], []
+    pid = a["platform_id"]
     opposite = ("exempt", "normal") if a["list"] in ("block", "watch") else ("block",)
+    clash_scope, clash_args = (" AND platform_id IN ('', ?)", (pid,)) if pid else ("", ())
     clash = db.one(f"SELECT id, list FROM risk_assets WHERE type=? AND norm_value=? AND status='approved' AND list IN "
-                   f"({','.join('?' * len(opposite))}) AND id!=?", (a["type"], a["norm_value"], *opposite, aid))
+                   f"({','.join('?' * len(opposite))}) AND id!=?" + clash_scope,
+                   (a["type"], a["norm_value"], *opposite, aid, *clash_args))
     if clash:
         (blocking if a["list"] == "block" else warnings).append(f"与已生效的{clash['list']}名单资产 #{clash['id']} 冲突")
-    posts = db.q("SELECT id, author, content FROM c_posts ORDER BY created_at DESC LIMIT ?", (sample,))
+    post_scope, scope_args = (" WHERE platform_id=?", (pid,)) if pid else ("", ())
+    posts = db.q("SELECT id, author, content FROM c_posts" + post_scope + " ORDER BY created_at DESC LIMIT ?",
+                 (*scope_args, sample))
     n_hit = 0
     for p in posts:
         text = p["content"] or ""
@@ -369,9 +376,11 @@ def verify(aid: int, sample: int = 3000) -> dict:
     if posts and rate > 0.05:
         (blocking if a["list"] == "block" else warnings).append(f"命中面过广：近期 {len(posts)} 条帖子里命中 {n_hit} 条（{rate:.1%}）")
     tp = fp = 0
-    for c in db.q("""SELECT c.status, c.decided_by, p.content, p.author FROM cases c JOIN c_posts p ON p.id=c.target_id
+    case_scope = " AND c.platform_id=?" if pid else ""
+    for c in db.q("""SELECT c.status, c.decided_by, p.content, p.author FROM cases c
+                     JOIN c_posts p ON p.id=c.target_id AND p.platform_id=c.platform_id
                      WHERE c.decided_by LIKE 'staff:%' AND c.status IN ('executed','upheld','dismissed','revoked')
-                     ORDER BY c.id DESC LIMIT ?""", (sample,)):
+                     """ + case_scope + " ORDER BY c.id DESC LIMIT ?", (*scope_args, sample)):
         text = c["content"] or ""
         if _hit(a, tn.normalize(text).lower(), tn.extract_entities(text), c["author"], "", ""):
             if c["status"] in ("executed", "upheld"):
@@ -382,7 +391,8 @@ def verify(aid: int, sample: int = 3000) -> dict:
         blocking.append(f"历史人工定案里命中 {tp + fp} 案，其中 {fp} 案不违规（误伤率 {fp / (tp + fp):.0%}）")
     if a["list"] == "block" and float(a["confidence"]) < 0.6:
         warnings.append("黑名单资产置信度低于 0.6，建议先放观察名单")
-    res = {"ok": not blocking, "blocking": blocking, "warnings": warnings, "posts_scanned": len(posts), "posts_hit": n_hit,
+    res = {"platform_id": pid, "ok": not blocking, "blocking": blocking, "warnings": warnings,
+           "posts_scanned": len(posts), "posts_hit": n_hit,
            "hit_rate": rate, "staff_cases": {"violation": tp, "no_violation": fp}, "at": db.now()}
     db.x("UPDATE risk_assets SET verify=? WHERE id=?", (json.dumps(res, ensure_ascii=False), aid))
     return res
@@ -431,16 +441,30 @@ def appeal_feedback(case_id: int, actor: str) -> list[int]:
 
 # ---------------- 导入导出 ----------------
 FIELDS = ("type", "value", "list", "category", "scenes", "variants", "exclude_context", "source", "evidence", "confidence", "expires_at")
+_CSV_ESCAPED_FIELDS = "_escaped_text"
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n", "＝", "＋", "－", "＠")
+
+
+def _csv_row(row: dict) -> dict:
+    fields = {**row, "scenes": "|".join(row["scenes"]), "variants": "|".join(row["variants"])}
+    escaped = []
+    for key, value in fields.items():
+        if isinstance(value, str) and (value.startswith(_CSV_FORMULA_PREFIXES)
+                                      or value.lstrip().startswith(_CSV_FORMULA_PREFIXES)):
+            fields[key] = "'" + value
+            escaped.append(key)
+    fields[_CSV_ESCAPED_FIELDS] = "|".join(escaped)
+    return fields
 
 
 def export(fmt: str = "json", platform: str = "") -> str:
     rows = [{k: a[k] for k in FIELDS + ("status", "version")} for a in listing(limit=100000, platform=platform)]
     if fmt == "csv":
         buf = io.StringIO()
-        w = csv.DictWriter(buf, fieldnames=list(FIELDS) + ["status", "version"])
+        w = csv.DictWriter(buf, fieldnames=[*FIELDS, "status", "version", _CSV_ESCAPED_FIELDS])
         w.writeheader()
         for r in rows:
-            w.writerow({**r, "scenes": "|".join(r["scenes"]), "variants": "|".join(r["variants"])})
+            w.writerow(_csv_row(r))
         return buf.getvalue()
     return json.dumps(rows, ensure_ascii=False, indent=1)
 
@@ -450,6 +474,9 @@ def import_(data: str, fmt: str, actor: str) -> dict:
     if fmt == "csv":
         rows = list(csv.DictReader(io.StringIO(data)))
         for r in rows:
+            for key in (r.get(_CSV_ESCAPED_FIELDS) or "").split("|"):
+                if key in FIELDS and (r.get(key) or "").startswith("'"):
+                    r[key] = r[key][1:]
             r["scenes"] = [x for x in (r.get("scenes") or "").split("|") if x]
             r["variants"] = [x for x in (r.get("variants") or "").split("|") if x]
             r["confidence"] = float(r.get("confidence") or 0.5)

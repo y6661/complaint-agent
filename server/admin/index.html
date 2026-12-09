@@ -148,6 +148,7 @@ async function api(path, opt = {}) {
 const pageRoles = {
   community: ["admin"], corr: ["admin"], eval: ["admin"], models: ["admin", "model_manager"],
 };
+const scopedTabs = new Set(["review", "cases", "human", "sessions", "tickets", "planab"]);
 const pagePermissions = {
   human: "support.read", sessions: "support.read", tickets: "support.read", assets: "assets.read", vectors: "kb.read",
   review: "case.read", cases: "case.read", label: "label.read", data: "label.read", audit: "audit.view",
@@ -194,14 +195,22 @@ async function boot() {
   const tabs = [...document.querySelectorAll("nav button")];
   for (const button of tabs) {
     const tab = button.dataset.tab;
-    button.hidden = (pageRoles[tab] && !pageRoles[tab].includes(ME.role))
+    button.hidden = (ME.platform_scoped && !scopedTabs.has(tab))
+      || (pageRoles[tab] && !pageRoles[tab].includes(ME.role))
       || (pagePermissions[tab] && !ME.perms.includes(pagePermissions[tab])) || false;
     button.style.display = button.hidden ? "none" : "";
   }
-  if (!tabs.some(button => button.dataset.tab === TAB && !button.hidden)) { TAB = "dash"; SEL = null; }
+  const visibleTabs = tabs.filter(button => !button.hidden);
+  if (!visibleTabs.some(button => button.dataset.tab === TAB)) {
+    const home = ME.platform_scoped ? "cases" : "dash";
+    TAB = (visibleTabs.find(button => button.dataset.tab === home) || visibleTabs[0])?.dataset.tab;
+    SEL = null;
+  }
   $("#login").hidden = true;
   $("#app").hidden = false;
-  await show(TAB);
+  $("#nHuman").hidden = $("#nReview").hidden = true;
+  if (TAB) await show(TAB);
+  else single('<p class="muted">当前账号没有可访问的后台页面，请联系管理员核对授权。</p>');
 }
 function assignmentButton(kind, id) {
   if (ME.role !== "admin") return "";
@@ -403,7 +412,7 @@ async function casesView(status) {
   const main = $("#main"); main.className = "";
   main.innerHTML = `<div class="panel list">
     <div style="padding:10px 12px" class="muted">当前模式：<b>${d.mode === "auto_light" ? "轻度处罚自动执行" : "AI 处罚全部人工确认"}</b>（在「规则配置」切换）</div>
-    ${status ? "" : `<details style="padding:0 12px 10px"><summary>模拟一条举报</summary>
+    ${status || ME.platform_scoped ? "" : `<details style="padding:0 12px 10px"><summary>模拟一条举报</summary>
       <div class="row"><input id="rpR" placeholder="举报人用户名" value="lu_xiaolu"><input id="rpT" placeholder="对象：P1003 / C2001 / 用户名"></div>
       <div class="row"><input id="rpW" placeholder="举报理由" style="flex:1"><button class="btn" onclick="simReport()">提交</button></div></details>`}
     ${d.cases.map(c => `<div class="item ${SEL===c.id?"on":""}" onclick="openCase(${c.id})">
@@ -924,7 +933,7 @@ async function runSandbox() {
     <div class="stat"><small>与人工一致（预期 ${r.expected_label || "-"}）</small><b>${pct1(r.precision_vs_staff)}</b></div>
     ${r.diff ? `<div class="stat"><small>相比现行版本 新增/不再命中</small><b>${r.diff.newly_hit} / ${r.diff.no_longer_hit}</b></div>` : ""}</div>
     <p class="muted">${esc(r.note)} 标签分布：${kv(r.labels)}</p>
-    <table>${r.sample.map(h => `<tr><td>${h.no}</td><td>${esc(h.scenario)}</td><td>${esc(h.status)}</td><td>${h.staff_label || "未经人工"}</td></tr>`).join("")}</table>`;
+    <table>${r.sample.map(h => `<tr><td>${esc(h.no)}</td><td>${esc(h.scenario)}</td><td>${esc(h.status)}</td><td>${esc(h.staff_label || "未经人工")}</td></tr>`).join("")}</table>`;
 }
 
 async function assetsView() {
@@ -948,7 +957,8 @@ async function assetsView() {
     ${d.assets.map(a => `<tr><td>${a.id}</td><td>${a.type}</td><td><b>${esc(a.value)}</b>${a.variants.length ? `<div class=muted>变体：${a.variants.map(esc).join("、")}</div>` : ""}${a.exclude_context ? `<div class=muted>排除：${esc(a.exclude_context)}</div>` : ""}</td>
       <td>${a.list}</td><td>${esc(a.category)}</td><td>${a.confidence}</td><td class="muted">${a.source}<br>${esc(a.evidence)}</td>
       <td>${esc(a.stage_cn)}${a.needs_review ? ' <span class="tag p-high">需复核</span>' : ""}<div class="muted">v${a.version} ${esc(a.created_by)}${a.reviewed_by ? " / " + esc(a.reviewed_by) : ""}</div>
-        ${a.verify && a.verify.at ? `<div class="${a.verify.ok ? "muted" : "bad"}">自动校验${a.verify.ok ? "通过" : "不通过：" + esc(a.verify.blocking.join("；"))}</div>` : ""}
+        ${a.verify && a.verify.at ? `<div class="${a.verify.ok ? "muted" : "bad"}">自动校验${a.verify.ok ? "通过" : "不通过：" + esc(a.verify.blocking.join("；"))}</div>`
+          : a.verify?.needs_recheck ? '<div class="muted">旧校验结果待重新核对</div>' : ""}
         ${a.appeal_reversals ? `<div class="muted">申诉撤销 ${a.appeal_reversals} 次</div>` : ""}</td>
       <td>${a.hits}${a.stats ? ` / ${a.stats.reviewed} / ${pct1(a.stats.precision)}` : ""}</td><td class="muted">${a.expires_at || "-"}</td>
       <td>${a.status === "pending" ? `<button class="btn" onclick="revAsset(${a.id},true)">通过</button> <button class="btn gray" onclick="revAsset(${a.id},false)">驳回</button>` : ""}
@@ -1015,7 +1025,7 @@ async function modelsView() {
         <td>${Object.entries(v.metrics || {}).map(([h, x]) => `<div><b>${h}</b> AUC ${x.auc ?? "-"} · ECE ${x.ece ?? "-"} · 阈值 ${x.threshold} · P ${x.precision ?? "-"} · R ${x.recall ?? "-"}</div>`).join("")}</td>
         <td>${["shadow", "active", "retired"].filter(s => s !== v.status).map(s => `<button class="btn gray" data-name="${esc(name)}" data-version="${esc(v.version)}" onclick="modelStatus(this.dataset.name,this.dataset.version,'${s}')">${{shadow: "设为影子", active: "上线", retired: "下线"}[s]}</button>`).join(" ")}</td></tr>`).join("")}</table>`).join("") || "<p class=muted>还没有登记的模型</p>"}
     <h4>异常检测（近 24 小时发帖量 z-score ≥ 3）</h4><table>${an.burst.map(b => `<tr><td>${esc(b.user)}</td><td>${b.posts} 帖</td><td>z=${b.z}</td></tr>`).join("") || "<tr><td class=muted>无</td></tr>"}</table>
-    <h4>跨账号近似重复内容簇</h4><table>${an.clusters.slice(0, 30).map(c => `<tr><td>${c.size} 条</td><td>${c.accounts.map(esc).join("、")}</td><td class="muted">${c.posts.join(" ")}</td></tr>`).join("") || "<tr><td class=muted>无</td></tr>"}</table>`);
+    <h4>跨账号近似重复内容簇</h4><table>${an.clusters.slice(0, 30).map(c => `<tr><td>${c.size} 条</td><td>${c.accounts.map(esc).join("、")}</td><td class="muted">${c.posts.map(esc).join(" ")}</td></tr>`).join("") || "<tr><td class=muted>无</td></tr>"}</table>`);
 }
 async function modelStatus(name, version, status) { const note = prompt("说明（上线需写明评测依据）"); if (note === null) return;
   await api(`/admin/api/models/${name}/status`, {method: "POST", body: JSON.stringify({version, status, note})}); modelsView(); }
@@ -1442,7 +1452,7 @@ async function drView() {
       `<tr><td>${esc(x.created_at)}</td><td>${esc(x.backup)}</td><td>${x.ok ? '<span class="ok">通过</span>' : '<span class="bad">失败</span>'}</td><td>${x.seconds}s</td><td>${esc(x.actor)}</td></tr>`).join("") ||
       "<tr><td colspan=5 class=muted>暂无</td></tr>"}</table>
     ${sc ? `<h4>数据范围（只收紧角色权限，不放宽；管理员不受限）</h4>
-      <p class="muted">可限制：scenarios（只能看这些场景的案件）、environments（只在这些环境可写，其他环境只读）、operations（允许的操作类型前缀，如 case、label）、production_release（false = 没有生产发布权）</p>
+      <p class="muted">可限制：platforms（允许访问的业务平台）、scenarios（允许访问的案件场景）、environments（允许写入的环境）、operations（允许的操作类型前缀，如 case、label）、production_release（false = 没有生产发布权）</p>
       <table><tr><th>账号</th><th>范围</th><th></th></tr>${sc.staff.map(n => { const s = sc.scopes.find(x => x.name === n);
         return `<tr><td>${esc(n)}</td><td>${s ? esc(JSON.stringify(s.spec)) : '<span class="muted">不限（按角色）</span>'}</td><td><button class="btn ghost" onclick="scEdit('${esc(n)}')">设置</button></td></tr>`; }).join("")}</table>` : ""}`);
 }
@@ -1565,6 +1575,10 @@ async function pauseOps(p) { const note = prompt(p ? "急停原因" : "解除原
 // 待人工数量角标，每 10 秒刷新
 setInterval(async () => {
   if (!ME.role) return;
+  if (ME.platform_scoped) {
+    if (TAB === "human" && SEL && !$("#reply")?.value) openSession(SEL);
+    return;
+  }
   const s = await api("/admin/api/stats").catch(() => null); if (!s) return;
   const b = $("#nHuman"); b.hidden = !s.waiting_human; b.textContent = s.waiting_human;
   const rv = $("#nReview"); rv.hidden = !s.pending_review; rv.textContent = s.pending_review;
@@ -1971,7 +1985,7 @@ async function rePreview() {
   const x = r.replay;
   $("#reOut").innerHTML = `<div class="summary"><b>${esc(r.describe)}</b>
 回放：扫描 ${x.scanned} 案，命中 ${x.hits}；人工定案 ${x.reviewed} 案，与人工一致率 ${x.precision_vs_staff ?? "-"}${x.diff ? `；相对现行版本 新增命中 ${x.diff.newly_hit}，不再命中 ${x.diff.no_longer_hit}` : ""}
-冲突：${r.conflicts.map(c => c.rules.join(" / ") + "：" + c.resolution).join("；") || "无"}
+冲突：${esc(r.conflicts.map(c => c.rules.join(" / ") + "：" + c.resolution).join("；") || "无")}
 ${esc(x.note)}</div>`;
 }
 async function reSubmit() {
@@ -1991,7 +2005,7 @@ function dfSpec() {
 }
 async function dfPreview() {
   const r = await api("/admin/api/derived/preview", {method: "POST", body: JSON.stringify({spec: dfSpec()})});
-  $("#dfOut").innerHTML = `<div class="summary">级别 ${r.level === "advanced" ? "高级（需说明和负责人）" : "基础"} · 引用 ${r.refs.join("、")}
+  $("#dfOut").innerHTML = `<div class="summary">级别 ${r.level === "advanced" ? "高级（需说明和负责人）" : "基础"} · 引用 ${r.refs.map(esc).join("、")}
 历史 ${r.n} 案：缺失率 ${r.missing_rate ?? "-"}，最小 ${r.min ?? "-"}，最大 ${r.max ?? "-"}，均值 ${r.mean ?? "-"}${r.true_rate != null ? "，为真比例 " + r.true_rate : ""}
 样例：${esc(JSON.stringify(r.sample))}</div>`;
 }

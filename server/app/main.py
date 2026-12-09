@@ -118,6 +118,7 @@ def staff_logout(request: Request, response: Response):
 @app.get("/admin/api/me")
 def me(staff: dict = Depends(admin_only)):
     return {**staff, "role_cn": rbac.ROLE_CN.get(staff["role"], staff["role"]),
+            "platform_scoped": staff_access.staff_platforms(staff) is not None,
             "perms": sorted(p for p in rbac.PERMS if rbac.can(staff["role"], p) or staff_access.has_grant(staff["name"], p)),
             "ticket_meta": {"categories": agent.CATEGORIES, "status": agent.STATUS_CN}}
 

@@ -63,21 +63,20 @@ def add(mode: str, source: str, subject_type: str, subject_id: str, evidence: di
         raise ValueError("严重程度只能是 low / normal / high")
     fp = fingerprint or hashlib.sha1(f"{source}|{subject_type}|{subject_id}|{json.dumps(evidence, sort_keys=True, default=str)}"
                                      .encode()).hexdigest()
-    if db.one("SELECT 1 FROM risk_events WHERE fingerprint=?", (fp,)):
-        return None
     if case_id:  # 事件平台以关联案件为准
         platform = (db.one("SELECT platform_id FROM cases WHERE id=?", (case_id,)) or {}).get("platform_id") or platform
     if not platform:
         from . import platforms
         platform = platforms.platform_of_ns(str(subject_id).split(",")[0])
     with db.transaction():
-        n = db.one("SELECT COUNT(*) n FROM risk_events")["n"] + 1
-        no = dt.datetime.now().strftime("EV%y%m%d") + f"{n:05d}"
-        eid = db.x("""INSERT INTO risk_events(no,mode,source,fingerprint,subject_type,subject_id,occurred_at,evidence,labels,severity,
-                      status,case_id,created_by,created_at,updated_at,platform_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                   (no, mode, source, fp, subject_type, str(subject_id)[:80], occurred_at or db.now(),
+        if db.one("SELECT 1 FROM risk_events WHERE fingerprint=?", (fp,)):
+            return None
+        eid = db.x("""INSERT INTO risk_events(mode,source,fingerprint,subject_type,subject_id,occurred_at,evidence,labels,severity,
+                      status,case_id,created_by,created_at,updated_at,platform_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   (mode, source, fp, subject_type, str(subject_id)[:80], occurred_at or db.now(),
                     json.dumps(evidence, ensure_ascii=False, default=str), json.dumps(labels or [], ensure_ascii=False), severity,
                     "linked" if case_id else "open", case_id, actor, db.now(), db.now(), platform))
+        db.x("UPDATE risk_events SET no=? WHERE id=?", (db.record_number("EV", eid, width=5), eid))
         _log(eid, actor, "创建", {"source": source})
     return get(eid)
 

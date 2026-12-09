@@ -14,13 +14,15 @@ from playwright.sync_api import expect, sync_playwright
 
 with tempfile.TemporaryDirectory() as folder:
     os.environ.update(DATA_DIR=folder, APP_ENV="development", DEMO_MODE="0", ADMIN_TOKEN="test-browser-admin",
-                      STAFF_TOKENS="", LLM_API_KEY="", DEEPSEEK_API_KEY="", SCHEDULER_ENABLED="0", WX_APPID="", WX_SECRET="")
-    from server.app import db, events_api, main, plan_ab, platforms
+                      STAFF_TOKENS="scoped:reviewer:scoped-browser-reviewer",
+                      LLM_API_KEY="", DEEPSEEK_API_KEY="", SCHEDULER_ENABLED="0", WX_APPID="", WX_SECRET="")
+    from server.app import db, events_api, main, plan_ab, platforms, staff_access
     from server.tools.plan_ab_demo import demo_planner
 
     pid = "browser-test"
     Path(folder, "plan-ab.json").write_text(json.dumps({"enabled_platforms": [pid], "aggregate_platforms": [pid], "model_platforms": [pid]}))
     platforms.create(pid, "Browser Test", "browser-test")
+    staff_access.set_scope("scoped", {"platforms": [pid]}, "staff:admin")
     with db.transaction():
         for day, count, distinct in ((1, 40, 40), (2, 120, 60)):
             for index in range(count):
@@ -88,6 +90,16 @@ with tempfile.TemporaryDirectory() as folder:
             page.get_by_role("row").filter(has_text=no).get_by_role("button", name="详情").click()
             expect(page.locator("#ev-detail").get_by_role("heading", name="目前查明什么")).to_be_visible()
             assert not errors, errors
+            page.context.clear_cookies()
+            page.goto(base + "/admin?reviewer=fixture#dash")
+            failed = []
+            page.on("response", lambda response: failed.append(response.url) if response.status == 403 else None)
+            page.locator("#tok").fill("scoped-browser-reviewer")
+            page.locator("#login button").click()
+            expect(page.get_by_text("选择左侧案件")).to_be_visible()
+            expect(page.locator('nav button[data-tab="dash"]')).to_be_hidden()
+            expect(page.locator('nav button[data-tab="cases"]')).to_be_visible()
+            assert not failed, failed
             browser.close()
         print("Chromium passed: signed 40 → 120 report alert, first-round gap, reviewer supplement, 90.00 private-message reports per 1000 exposures")
     finally:

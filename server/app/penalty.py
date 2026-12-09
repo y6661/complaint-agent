@@ -18,7 +18,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from . import config, db, lifecycle
+from . import config, db, executions, lifecycle  # noqa: F401 - 初始化执行表
 
 FACTORS_UP = ("severe", "high_harm", "persistent")   # 严重程度 / 实际危害 / 持续性（批量、多版块）
 FACTORS_DOWN = ("minor",)                            # 情节轻微（研判严重度 minor）
