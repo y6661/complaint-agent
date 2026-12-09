@@ -4,62 +4,141 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>投诉客服 · 管理后台</title>
+<script id="theme-init">
+  /* 主题：先于首屏设置，避免闪白。auto=跟随系统 */
+  (function () { try { var t = localStorage.getItem("adminTheme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {} })();
+</script>
 <style>
-  :root { --bg:#f6f7f9; --card:#fff; --line:#e4e6eb; --text:#1f2329; --muted:#6b7280; --accent:#2563eb;
-          --red:#dc2626; --amber:#d97706; --green:#16a34a; }
+  /* ---- 设计令牌（C 方案）：页面里只引用变量，深色模式只覆盖这一组值 ---- */
+  :root {
+    color-scheme: light;
+    --bg:#f4f5f2; --surface:#ffffff; --surface-2:#fafaf8; --hover:#f1f2ee; --line:#e3e5df; --line-soft:#eef0eb; --line-strong:#c9cdc3;
+    --text:#1c1f1a; --text-2:#2e332c; --muted:#5c6259;
+    --primary:#0f766e; --primary-hover:#115e59; --primary-weak:#e6f4f1; --primary-softer:#f0f8f6; --on-primary:#ffffff;
+    --danger:#b42318; --danger-weak:#fef3f2; --warn:#b54708; --warn-weak:#fef6ee; --success:#067647; --success-weak:#e7f6ec;
+    --info:#3538cd; --info-weak:#eef4ff; --note-bg:#fffaeb; --note-line:#fedf89;
+    --shadow:0 1px 2px rgba(28,31,26,.06); --shadow-lg:-8px 0 24px rgba(28,31,26,.06);
+    --radius:12px; --radius-sm:8px;
+    /* 旧变量名保留为别名，内联 style 里仍可用 */
+    --card:var(--surface); --accent:var(--primary); --red:var(--danger); --amber:var(--warn); --green:var(--success);
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg:#111412; --surface:#1a1e1b; --surface-2:#161a17; --hover:#232823; --line:#2c322d; --line-soft:#262b26; --line-strong:#3a413b;
+    --text:#e8ebe6; --text-2:#cdd2ca; --muted:#9ba398;
+    --primary:#2dd4bf; --primary-hover:#5eead4; --primary-weak:#12332e; --primary-softer:#142a26; --on-primary:#062a26;
+    --danger:#f97066; --danger-weak:#3a1b18; --warn:#fdb022; --warn-weak:#3a2613; --success:#47cd89; --success-weak:#133222;
+    --info:#a4bcfd; --info-weak:#1f2547; --note-bg:#2b2412; --note-line:#5c4813;
+    --shadow:0 1px 2px rgba(0,0,0,.35); --shadow-lg:-8px 0 24px rgba(0,0,0,.35);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg:#111412; --surface:#1a1e1b; --surface-2:#161a17; --hover:#232823; --line:#2c322d; --line-soft:#262b26; --line-strong:#3a413b;
+      --text:#e8ebe6; --text-2:#cdd2ca; --muted:#9ba398;
+      --primary:#2dd4bf; --primary-hover:#5eead4; --primary-weak:#12332e; --primary-softer:#142a26; --on-primary:#062a26;
+      --danger:#f97066; --danger-weak:#3a1b18; --warn:#fdb022; --warn-weak:#3a2613; --success:#47cd89; --success-weak:#133222;
+      --info:#a4bcfd; --info-weak:#1f2547; --note-bg:#2b2412; --note-line:#5c4813;
+      --shadow:0 1px 2px rgba(0,0,0,.35); --shadow-lg:-8px 0 24px rgba(0,0,0,.35);
+    }
+  }
   * { box-sizing:border-box; }
-  body { margin:0; font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); }
-  #app:not([hidden]) { display:grid; grid-template-columns:210px 1fr; height:100vh; }
-  aside.side { background:#111827; color:#d1d5db; overflow:auto; padding:14px 10px; }
-  aside.side h1 { font-size:15px; margin:0 6px 2px; color:#fff; }
-  aside.side #me { margin:0 6px 12px; color:#9ca3af; font-size:12px; }
-  aside.side .grp { font-size:11px; color:#6b7280; margin:14px 8px 4px; letter-spacing:.05em; }
-  nav button { display:flex; justify-content:space-between; width:100%; border:0; background:none; padding:6px 10px; border-radius:6px;
-               cursor:pointer; color:#d1d5db; font-size:13px; text-align:left; }
-  nav button:hover { background:#1f2937; }
-  nav button.on { background:#2563eb; color:#fff; font-weight:600; }
-  .kpi { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
-  .kpi .stat small { display:block; color:var(--muted); font-size:11px; }
-  .bar { height:8px; background:var(--accent); border-radius:4px; display:inline-block; vertical-align:middle; }
+  body { margin:0; font:13px/1.55 Inter,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); }
+  a { color:var(--primary); } a:hover { color:var(--primary-hover); }
+  h3 { font-size:18px; font-weight:600; margin:0 0 8px; } h4 { font-size:14px; font-weight:600; margin:18px 0 8px; }
+
+  /* ---- 外壳：顶栏 + 图标导轨 + 二级菜单 + 主区 ---- */
+  #app:not([hidden]) { display:grid; grid-template-columns:72px 208px minmax(0,1fr); grid-template-rows:52px minmax(0,1fr); height:100vh; }
+  header.top { grid-column:1 / -1; display:flex; align-items:center; gap:14px; padding:0 16px; background:var(--surface); border-bottom:1px solid var(--line); }
+  header.top .brand { display:flex; align-items:center; gap:10px; font-weight:600; font-size:15px; min-width:186px; }
+  header.top .logo { width:30px; height:30px; border-radius:9px; background:var(--primary); color:var(--on-primary); display:flex; align-items:center; justify-content:center; }
+  header.top #crumb { color:var(--muted); font-size:12px; flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  header.top #crumb b { color:var(--text); font-weight:500; }
+  header.top #me { color:var(--muted); font-size:12px; white-space:nowrap; }
+  .seg { display:flex; border:1px solid var(--line); border-radius:var(--radius-sm); overflow:hidden; }
+  .seg button { border:0; background:none; color:var(--muted); padding:4px 10px; font:inherit; font-size:12px; cursor:pointer; }
+  .seg button + button { border-left:1px solid var(--line); }
+  .seg button.on { background:var(--primary-weak); color:var(--primary); font-weight:600; }
+  .rail { background:var(--surface); border-right:1px solid var(--line); display:flex; flex-direction:column; align-items:center; gap:4px; padding:12px 0; overflow:auto; }
+  .rail button { display:flex; flex-direction:column; align-items:center; gap:3px; width:56px; border:0; background:none; padding:8px 0; border-radius:10px; font:inherit; font-size:11px; color:var(--muted); cursor:pointer; position:relative; }
+  .rail button:hover { background:var(--hover); color:var(--text); }
+  .rail button.on { background:var(--primary-weak); color:var(--primary); font-weight:600; }
+  .rail button .dot { position:absolute; top:6px; right:10px; width:7px; height:7px; border-radius:50%; background:var(--danger); }
+  .rail svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  nav.sub { background:var(--surface); border-right:1px solid var(--line); padding:16px 10px; overflow:auto; }
+  nav.sub .sec { display:none; } nav.sub .sec.on { display:block; }
+  nav.sub .grp { font-size:12px; font-weight:600; color:var(--muted); padding:0 12px 8px; }
+  nav.sub button { display:flex; justify-content:space-between; align-items:center; width:100%; border:0; background:none; padding:8px 12px; border-radius:var(--radius-sm);
+               cursor:pointer; color:var(--text-2); font:inherit; font-size:13px; text-align:left; }
+  nav.sub button:hover { background:var(--hover); }
+  nav.sub button.on { background:var(--primary-weak); color:var(--primary); font-weight:600; }
+
+  /* ---- 主区 ---- */
+  main { display:grid; grid-template-columns:360px minmax(0,1fr); gap:16px; padding:20px 24px; overflow:hidden; min-height:0; }
+  main.single { grid-template-columns:minmax(0,1fr); overflow:auto; }
+  .panel { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); overflow:auto; }
+  .detail { padding:18px 22px; }
+  .list .item { padding:12px 16px; border-bottom:1px solid var(--line-soft); cursor:pointer; }
+  .list .item:hover { background:var(--surface-2); }
+  .list .item.on { background:var(--primary-softer); box-shadow:inset 3px 0 0 var(--primary); }
+  .kpi { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; padding:16px; }
+  .stat { background:var(--surface-2); border:1px solid var(--line-soft); border-radius:10px; padding:12px 14px; }
+  .stat b { font-size:24px; font-weight:600; display:block; font-variant-numeric:tabular-nums; }
+  .kpi .stat small { display:block; color:var(--muted); font-size:12px; }
+  .bar { height:6px; background:var(--primary); border-radius:3px; display:inline-block; vertical-align:middle; }
   .funnel td:first-child { width:220px; }
-  .warnbox { background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; padding:8px 12px; margin:8px 0; font-size:13px; }
-  .badge { display:inline-block; min-width:18px; padding:0 5px; border-radius:9px; background:var(--red); color:#fff; font-size:12px; text-align:center; }
-  main { display:grid; grid-template-columns:360px 1fr; gap:16px; padding:16px 20px; height:100vh; overflow:hidden; }
-  main.single { grid-template-columns:1fr; }
-  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:auto; }
-  .list .item { padding:10px 14px; border-bottom:1px solid var(--line); cursor:pointer; }
-  .list .item:hover, .list .item.on { background:#f3f6ff; }
+  .warnbox { background:var(--warn-weak); color:var(--warn); border:1px solid var(--warn); border-radius:10px; padding:8px 12px; margin:8px 0; font-size:13px; }
+  .badge { display:inline-block; min-width:18px; padding:0 6px; border-radius:9px; background:var(--danger); color:#fff; font-size:11px; font-weight:600; text-align:center; }
   .muted { color:var(--muted); font-size:12px; }
-  .tag { display:inline-block; padding:0 6px; border-radius:4px; font-size:12px; background:#f1f2f4; margin-right:4px; }
-  .p-urgent { background:#fee2e2; color:var(--red); } .p-high { background:#fef3c7; color:var(--amber); }
-  .s-open { background:#e0e7ff; color:#3730a3; } .s-processing { background:#fef3c7; color:#92400e; }
-  .s-resolved { background:#dcfce7; color:#166534; } .s-rejected,.s-closed { background:#f1f2f4; color:#6b7280; }
-  .detail { padding:16px 20px; }
+  .tag { display:inline-block; padding:0 8px; border-radius:999px; font-size:12px; background:var(--hover); color:var(--text-2); margin-right:4px; }
+  .p-urgent { background:var(--danger-weak); color:var(--danger); } .p-high { background:var(--warn-weak); color:var(--warn); }
+  .s-open { background:var(--info-weak); color:var(--info); } .s-processing { background:var(--warn-weak); color:var(--warn); }
+  .s-resolved { background:var(--success-weak); color:var(--success); } .s-rejected,.s-closed { background:var(--hover); color:var(--muted); }
   .msgs { display:flex; flex-direction:column; gap:8px; margin:12px 0; }
-  .msg { max-width:80%; padding:8px 12px; border-radius:10px; white-space:pre-wrap; position:relative; }
-  .msg.user { align-self:flex-start; background:#f1f2f4; }
-  .msg.assistant { align-self:flex-end; background:#eef2ff; }
-  .msg.staff { align-self:flex-end; background:#dcfce7; }
+  .msg { max-width:80%; padding:8px 12px; border-radius:12px; white-space:pre-wrap; position:relative; }
+  .msg.user { align-self:flex-start; background:var(--hover); }
+  .msg.assistant { align-self:flex-end; background:var(--info-weak); }
+  .msg.staff { align-self:flex-end; background:var(--success-weak); }
   .msg.system { align-self:center; background:none; color:var(--muted); font-size:12px; }
   .msg .meta { font-size:11px; color:var(--muted); margin-top:4px; }
-  .msg .fix { font-size:12px; color:var(--accent); cursor:pointer; margin-left:8px; }
-  .summary { background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 12px; white-space:pre-wrap; }
-  textarea, input, select { font:inherit; border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
+  .msg .fix { font-size:12px; color:var(--primary); cursor:pointer; margin-left:8px; }
+  .summary { background:var(--note-bg); border:1px solid var(--note-line); border-radius:10px; padding:10px 14px; white-space:pre-wrap; }
+  textarea, input, select { font:inherit; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:var(--radius-sm); padding:6px 8px; }
+  textarea:focus, input:focus, select:focus { outline:2px solid var(--primary-weak); border-color:var(--primary); }
   textarea { width:100%; }
   table.rg th, table.rg td:nth-child(2) { white-space:nowrap; }
-  button.btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
-  button.btn { border:0; background:var(--accent); color:#fff; padding:6px 14px; border-radius:6px; cursor:pointer; font-size:14px; }
-  button.btn.gray { background:#e5e7eb; color:var(--text); }
+  button.btn { border:1px solid transparent; background:var(--primary); color:var(--on-primary); padding:6px 14px; border-radius:var(--radius-sm); cursor:pointer; font:inherit; font-weight:500; }
+  button.btn:hover { background:var(--primary-hover); }
+  button.btn.ghost { background:transparent; color:var(--primary); border-color:var(--line); }
+  button.btn.ghost:hover { background:var(--primary-weak); border-color:var(--primary); }
+  button.btn.gray { background:var(--surface); color:var(--text); border-color:var(--line); }
+  button.btn.gray:hover { background:var(--hover); }
+  button:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
-  .ok { color:var(--green); } .bad { color:var(--red); }
+  .ok { color:var(--success); } .bad { color:var(--danger); }
   .tl { border-left:2px solid var(--line); margin-left:6px; padding-left:12px; }
   .tl div { margin-bottom:6px; }
-  .ev { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin:6px 0; }
-  table { border-collapse:collapse; width:100%; font-size:13px; } td, th { border-bottom:1px solid var(--line); padding:6px; text-align:left; vertical-align:top; }
-  .stats { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:12px; padding:16px; }
-  .stat { background:var(--bg); border-radius:8px; padding:12px; } .stat b { font-size:24px; display:block; }
-  #login { max-width:320px; margin:20vh auto; background:var(--card); padding:24px; border-radius:12px; border:1px solid var(--line); }
-  pre.kb { white-space:pre-wrap; background:var(--bg); padding:8px; border-radius:6px; font-size:12px; }
+  .ev { border:1px solid var(--line); border-radius:10px; padding:8px 12px; margin:6px 0; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  td, th { border-bottom:1px solid var(--line-soft); padding:8px; text-align:left; vertical-align:top; }
+  th { color:var(--muted); font-weight:500; background:var(--surface-2); }
+  details summary { cursor:pointer; color:var(--text-2); }
+  #login { max-width:340px; margin:20vh auto; background:var(--surface); padding:28px; border-radius:var(--radius); border:1px solid var(--line); box-shadow:var(--shadow); }
+  pre.kb { white-space:pre-wrap; background:var(--surface-2); padding:8px; border-radius:var(--radius-sm); font-size:12px; }
+  /* 工作流节点状态色 */
+  .wf-node { background:var(--surface); }
+  .wf-ok { background:var(--success-weak); } .wf-simulated { background:var(--warn-weak); } .wf-skipped { background:var(--hover); } .wf-error { background:var(--danger-weak); }
+
+  /* ---- 窄屏：导轨变横排，二级菜单与主区单列滚动 ---- */
+  @media (max-width: 900px) {
+    #app:not([hidden]) { display:block; height:auto; }
+    header.top { flex-wrap:wrap; padding:8px 12px; } header.top .brand { min-width:0; }
+    .rail { flex-direction:row; overflow-x:auto; border-right:0; border-bottom:1px solid var(--line); padding:6px; }
+    nav.sub { border-right:0; border-bottom:1px solid var(--line); }
+    main, main.single { display:block; height:auto; overflow:visible; padding:12px; }
+    main > .panel { margin-bottom:12px; max-height:none; }
+  }
 </style>
 </head>
 <body>
@@ -69,22 +148,44 @@
   <div class="row"><input id="tok" type="password" style="flex:1"><button class="btn" onclick="saveTok()">进入</button></div>
 </div>
 <div id="app" hidden>
-  <aside class="side">
-    <h1>投诉审核 · 运营后台</h1><div id="me"></div><button class="btn ghost" onclick="signOut()">退出</button>
-    <nav>
+  <header class="top">
+    <div class="brand"><span class="logo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"></path><path d="m9 12 2 2 4-4"></path></svg></span>投诉审核 · 运营后台</div>
+    <div id="crumb"></div>
+    <div class="seg" id="themeSeg" role="group" aria-label="主题">
+      <button type="button" data-theme-opt="auto">跟随系统</button><button type="button" data-theme-opt="light">浅色</button><button type="button" data-theme-opt="dark">深色</button>
+    </div>
+    <span id="me"></span><button class="btn gray" onclick="signOut()">退出</button>
+  </header>
+  <div class="rail" role="navigation" aria-label="一级菜单">
+    <button type="button" data-grp="overview" title="总览"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"></path></svg>总览</button>
+    <button type="button" data-grp="review" title="审核工作台"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6zM9 12l2 2 4-4"></path></svg>审核</button>
+    <button type="button" data-grp="support" title="客服"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4zM8 9h8M8 12h5"></path></svg>客服</button>
+    <button type="button" data-grp="policy" title="策略"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 4v4M8 10v4M16 16v4"></path></svg>策略</button>
+    <button type="button" data-grp="model" title="模型与检索"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"></path></svg>模型</button>
+    <button type="button" data-grp="govern" title="治理平台"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5zM3 13l9 5 9-5M3 18l9 5 9-5"></path></svg>治理</button>
+    <button type="button" data-grp="system" title="系统"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19 12h2M3 12h2M12 3v2M12 19v2M17 7l1.5-1.5M5.5 18.5 7 17M17 17l1.5 1.5M5.5 5.5 7 7"></path></svg>系统</button>
+  </div>
+  <nav class="sub" aria-label="二级菜单">
+    <div class="sec" data-grp="overview">
       <div class="grp">总览</div>
       <button data-tab="dash">数据看板</button>
       <button data-tab="stats">客服概览</button>
+    </div>
+    <div class="sec" data-grp="review">
       <div class="grp">审核工作台</div>
       <button data-tab="review">审核队列 <span id="nReview" class="badge" hidden></span></button>
       <button data-tab="cases">举报案件</button>
       <button data-tab="label">标注与仲裁</button>
+    </div>
+    <div class="sec" data-grp="support">
       <div class="grp">客服</div>
       <button data-tab="human">待人工对话 <span id="nHuman" class="badge" hidden></span></button>
       <button data-tab="tickets">工单</button>
       <button data-tab="sessions">全部会话</button>
       <button data-tab="kb">知识库</button>
       <button data-tab="corr">纠错记录</button>
+    </div>
+    <div class="sec" data-grp="policy">
       <div class="grp">策略</div>
       <button data-tab="registry">规则中心</button>
       <button data-tab="ruleedit">规则编排 / 衍生特征</button>
@@ -92,6 +193,8 @@
       <button data-tab="assets">风险资产 / 词库</button>
       <button data-tab="features">特征中心</button>
       <button data-tab="rules">规则配置（JSON）</button>
+    </div>
+    <div class="sec" data-grp="model">
       <div class="grp">模型与检索</div>
       <button data-tab="vectors">向量知识库</button>
       <button data-tab="data">样本与数据集</button>
@@ -102,6 +205,8 @@
       <button data-tab="train">训练任务</button>
       <button data-tab="kbgov">知识库配置与评测</button>
       <button data-tab="llmgov">大模型治理</button>
+    </div>
+    <div class="sec" data-grp="govern">
       <div class="grp">治理平台</div>
       <button data-tab="events">风险事件中心</button>
       <button data-tab="release">版本与发布</button>
@@ -114,13 +219,15 @@
       <button data-tab="revops">审核调度与质检</button>
       <button data-tab="sexp">策略实验与黄金集</button>
       <button data-tab="drscope">容灾与数据范围</button>
+    </div>
+    <div class="sec" data-grp="system">
       <div class="grp">系统</div>
       <button data-tab="platforms">业务平台</button>
       <button data-tab="ops">运维</button>
       <button data-tab="audit">审计日志</button>
       <button data-tab="community">社区数据</button>
-    </nav>
-  </aside>
+    </div>
+  </nav>
   <main id="main"></main>
 </div>
 <script>
@@ -200,6 +307,10 @@ async function boot() {
       || (pagePermissions[tab] && !ME.perms.includes(pagePermissions[tab])) || false;
     button.style.display = button.hidden ? "none" : "";
   }
+  document.querySelectorAll(".rail button").forEach(r => {
+    const sec = document.querySelector(`nav.sub .sec[data-grp="${r.dataset.grp}"]`);
+    r.hidden = ![...sec.querySelectorAll("button[data-tab]")].some(b => !b.hidden);
+  });
   const visibleTabs = tabs.filter(button => !button.hidden);
   if (!visibleTabs.some(button => button.dataset.tab === TAB)) {
     const home = ME.platform_scoped ? "cases" : "dash";
@@ -209,6 +320,7 @@ async function boot() {
   $("#login").hidden = true;
   $("#app").hidden = false;
   $("#nHuman").hidden = $("#nReview").hidden = true;
+  updateRailDots();
   if (TAB) await show(TAB);
   else single('<p class="muted">当前账号没有可访问的后台页面，请联系管理员核对授权。</p>');
 }
@@ -224,9 +336,39 @@ async function assignRecord(kind, id) {
 }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { SEL = null; show(b.dataset.tab); });
 
+function setGroup(grp) {
+  document.querySelectorAll(".rail button").forEach(r => r.classList.toggle("on", r.dataset.grp === grp));
+  document.querySelectorAll("nav.sub .sec").forEach(s => s.classList.toggle("on", s.dataset.grp === grp));
+}
+document.querySelectorAll(".rail button").forEach(r => r.onclick = () => {
+  const first = [...document.querySelectorAll(`nav.sub .sec[data-grp="${r.dataset.grp}"] button[data-tab]`)].find(b => !b.hidden);
+  if (first) { SEL = null; show(first.dataset.tab); } else setGroup(r.dataset.grp);
+});
+function updateRailDots() {
+  document.querySelectorAll(".rail button").forEach(r => {
+    const has = [...document.querySelectorAll(`nav.sub .sec[data-grp="${r.dataset.grp}"] .badge`)].some(b => !b.hidden);
+    let d = r.querySelector(".dot");
+    if (has && !d) { d = document.createElement("span"); d.className = "dot"; r.appendChild(d); }
+    if (!has && d) d.remove();
+  });
+}
+function applyTheme(t) {
+  const root = document.documentElement;
+  if (!root) return;
+  if (t === "light" || t === "dark") root.dataset.theme = t; else delete root.dataset.theme;
+  try { t === "auto" ? localStorage.removeItem("adminTheme") : localStorage.setItem("adminTheme", t); } catch (e) {}
+  document.querySelectorAll("#themeSeg button").forEach(b => b.classList.toggle("on", b.dataset.themeOpt === t));
+}
+document.querySelectorAll("#themeSeg button").forEach(b => b.onclick = () => applyTheme(b.dataset.themeOpt));
+applyTheme(document.documentElement?.dataset.theme || "auto");
 function show(tab) {
   TAB = tab;
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  const cur = document.querySelector(`nav.sub button[data-tab="${tab}"]`), sec = cur?.closest?.(".sec");
+  if (sec) {
+    setGroup(sec.dataset.grp);
+    $("#crumb").innerHTML = `${esc(sec.querySelector(".grp").textContent)} / <b>${esc(cur.firstChild.textContent.trim())}</b>`;
+  }
   return ({human: () => sessionsView("human"), sessions: () => sessionsView(""), tickets: ticketsView,
     kb: kbView, corr: corrView, stats: statsView, review: () => casesView("pending_review"), cases: () => casesView(""),
     rules: rulesView, registry: registryView, audit: auditView, community: communityView, eval: evalView,
@@ -1179,10 +1321,9 @@ function wfDraw(trace) {
   for (let i = 0; i < nodes.length; i++) edges.forEach(e => { if (e[0] in lvl && e[1] in lvl) lvl[e[1]] = Math.max(lvl[e[1]], lvl[e[0]] + 1); });
   const cols = []; nodes.forEach(n => (cols[lvl[n.id]] = cols[lvl[n.id]] || []).push(n));
   const st = {}; (trace || []).forEach(t => st[t.node] = t);
-  const color = {ok: "#e6f4ea", simulated: "#fff4e0", skipped: "#eee", error: "#fde8e8"};
   const side = n => n.type === "capability" ? ((WF_CAT?.capabilities || []).find(c => c.name === n.capability)?.side_effect || "?") : "";
   $("#wfGraph").innerHTML = `<div style="display:flex;gap:10px">${cols.map((c, i) => `<div><div class="muted">第 ${i + 1} 层</div>${c.map(n =>
-    `<div style="border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin:6px 0;min-width:120px;background:${color[st[n.id]?.status] || "var(--card)"}">
+    `<div style="border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin:6px 0;min-width:120px" class="wf-node ${st[n.id] ? "wf-" + esc(st[n.id].status) : ""}">
       <b>${esc(n.id)}</b> <span class="tag">${esc(WF_CAT?.node_types?.[n.type] || n.type)}</span><br>
       <span class="muted">${esc(n.capability || "")} ${side(n) && side(n) !== "read" ? `<span class="bad">${esc(side(n))}</span>` : ""}</span>
       ${par[n.id].length ? `<div class="muted">← ${par[n.id].map(esc).join("、")}</div>` : ""}
@@ -1575,6 +1716,7 @@ setInterval(async () => {
   const s = await api("/admin/api/stats").catch(() => null); if (!s) return;
   const b = $("#nHuman"); b.hidden = !s.waiting_human; b.textContent = s.waiting_human;
   const rv = $("#nReview"); rv.hidden = !s.pending_review; rv.textContent = s.pending_review;
+  updateRailDots();
   if (TAB === "human" && SEL && !$("#reply")?.value) openSession(SEL);
 }, 10000);
 // 深链接：/admin#cases/3 直接打开某个标签页和条目
