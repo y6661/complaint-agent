@@ -124,6 +124,12 @@ TOOLS = [
             "required": ["decision", "evidence", "summary", "reasoning", "confidence"]}}},
 ]
 
+# V2.2.1：平台已有的判例库（向量库）。只有平台配置了 similar_cases 且外部引擎已转正（active）时才给 Agent。
+SIMILAR_TOOL = {"type": "function", "function": {"name": "search_platform_cases",
+    "description": "在业务平台自己的历史判例库里查找与被举报对象相似的已判案例（平台提供，只作参考，不是本案证据）。",
+    "parameters": {"type": "object", "properties": {}}}}
+EXT_NOTE = "业务平台规则引擎结论（参考，不是证据；证据只能引用平台原文）"
+
 
 class Scope:
     """本案可查的数据范围：举报人、被举报人，以及他们本人和相互之间的内容；时间限于举报前 N 天内。"""
@@ -133,6 +139,8 @@ class Scope:
         self.lookup = None  # lookup.Session：配置了实时回查的外部平台才有
         self.users = {u for u in (case.get("accused"), case.get("reporter")) if u}
         self.target = case.get("target_id") if case.get("target_kind") != "user" else ""
+        self.kind = case.get("target_kind") or ""
+        self.target_any = case.get("target_id") if self.kind in ("content", "message") else ""
         days = cfg.get("evidence_window_days", 180)
         self.since = (dt.datetime.strptime(case["created_at"], "%Y-%m-%d %H:%M:%S") - dt.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -271,6 +279,12 @@ def _tool_inner(name: str, a: dict, scope: Scope, s) -> str:
                  "excerpt": x["content"][:60]} for x in cm.similar_contents(c["id"])
                 if scope.content_ok(cm.get_content(x["id"]))]
         return _wrap(sims or "没有找到相似内容")
+    if name == "search_platform_cases":
+        kind = "message" if scope.kind == "message" else "content"
+        res = lookup.similar_cases(s, scope.target_any, kind=kind) if scope.target_any else None
+        if res is None:
+            return "业务平台判例库暂时查不到（未配置或查询失败），请根据原文研判。"
+        return "以下是业务平台判例库里的相似已判案例，只作参考，不能作为本案证据：\n" + _wrap(res or "没有找到相似判例")
     if name == "search_rules":
         # 只查公共社区规则（不含任何平台的客服纠错），避免把其他平台的私有问答带进研判
         return "\n".join(f"【{c.title}】{c.text}" for _, c in INDEX.search(str(a.get("query", "")), 3, include_corrections=False))
@@ -328,14 +342,22 @@ def _investigate(case: dict, max_steps: int = 12) -> dict:
         "举报人附件说明（仅作参考）": case.get("attachments") or [],
         "初筛标记": {k: v for k, v in (case.get("prescreen") or {}).items() if k in ("hard_hits", "injection_suspect")},
     }
+    ext = (case.get("prescreen") or {}).get("external") or {}
+    if ext.get("mode") == "active":  # 影子模式不给 Agent 看，避免影响研判、才能公平地比较一致率
+        brief[EXT_NOTE] = {"结论": ext.get("decision"), "最高标签": ext.get("top_label"), "分数": ext.get("score"),
+                           "对应本系统规则": ext.get("rule") or "无"}
     msgs = [{"role": "system", "content": system},
             {"role": "user", "content": "请研判这起举报：\n" + json.dumps(brief, ensure_ascii=False, indent=1)}]
     llm = get_llm()
     scope = Scope(case, cfg)
     scope.lookup = lookup.session_for(case, LOOKUP_TRANSPORT)
+    tools = TOOLS
+    if scope.lookup and scope.lookup.has("similar_cases") and lookup.ext_cfg(scope.lookup).get("mode") == "active" \
+            and case.get("target_kind") in ("content", "message"):
+        tools = TOOLS + [SIMILAR_TOOL]
     trace = []
     for step in range(max_steps):
-        r = llm.chat(msgs, TOOLS)
+        r = llm.chat(msgs, tools)
         if not r.tool_calls:
             msgs.append({"role": "assistant", "content": r.content})
             msgs.append({"role": "user", "content": "请调用 submit_verdict 提交研判意见。"})

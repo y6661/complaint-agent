@@ -92,4 +92,4 @@ def platform_lookup(pid: str, body: LookupIn, staff: dict = Depends(perm("platfo
 
 @router.get("/platforms/lookup-calls")
 def platform_lookup_calls(platform: str = "", staff: dict = Depends(perm("platform.read"))):
-    return {"items": lookup.recent_calls(platform, 200), "stats": lookup.stats()}
+    return {"items": lookup.recent_calls(platform, 200), "stats": lookup.stats(), "agreement": lookup.agreement(platform)}
