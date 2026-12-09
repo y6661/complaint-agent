@@ -1,7 +1,7 @@
 # Complaint Agent
 ## 通用型 AI 内容安全与平台治理引擎
 
-**Complaint Agent** 面向社区、电商评价、游戏聊天、工单系统等业务场景，提供规则治理、证据研判、自适应风险调查和人工审核协作能力。微信小程序论坛是第一个接入案例，核心服务通过标准事件接口与业务平台解耦。
+**Complaint Agent** 为社区、电商评价、游戏聊天和工单系统提供内容安全与平台治理能力。业务系统可通过标准事件接口接入举报、申诉等治理事件，并在运营后台查看案件、审核统计和审计记录。联合版还能接入异常预警，按授权发起调查并交给人工复核。微信小程序论坛是首个接入案例。
 
 > **一句话理解：Plan A 处理已知规则下的治理事件；Plan B 调查规则尚未描述清楚的异常；A+B 在同一事件入口中按授权和事件类型协同。**
 
@@ -11,11 +11,11 @@
 
 | 版本 | 解决的问题 | 获取方式 | 适合谁 |
 |---|---|---|---|
-| **Plan A｜治理引擎** | 投诉、举报、申诉、规则初筛、证据研判、复核与后台管理 | [Windows 安装包](https://github.com/y6661/complaint-agent/releases/tag/v2.1.0) · [A 源码 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/6a85f36d23cc7e755892aabdc8762b756ced4157) | 想部署完整治理服务的团队 |
+| **Plan A｜治理引擎** | 投诉、举报、申诉、规则初筛、证据研判、复核与后台管理 | [Windows 安装包 v2.1.0](https://github.com/y6661/complaint-agent/releases/tag/v2.1.0) · [A 源码 ZIP（主线）](https://codeload.github.com/y6661/complaint-agent/zip/refs/heads/main) | 想部署完整治理服务的团队 |
 | **Plan B｜自适应调查引擎** | 对授权、脱敏数据做开放观察、动态假设、反证、问题重构和证据回放 | [B 独立版 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/refs/heads/distribution/plan-b) | 想单独研究或运行风险调查能力的开发者 |
 | **Plan A+B｜联合版** | 在统一事件入口中分流 A 与 B，并复用租户权限、模型治理和人工审核交接 | [A+B 联合版 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/refs/heads/research/plan-ab-distribution) | 想体验或集成完整联合链路的团队 |
 
-下载包、启动脚本、环境要求及版本对应关系见 [独立下载说明](distribution/README.md)。当前只有 Plan A 发布了 Windows 安装包；Plan B 和 A+B 提供源码 ZIP，不应将它们误认为已有独立安装程序。
+**2026-12-09 Plan A 源码更新。** 源码 ZIP 已包含后台人工审核统计、按权限显示操作、JSON 输入提示，以及此前的租户后台、资产校验和案件编号修复。体验这些修复请下载 Plan A 源码 ZIP。Windows 安装包对应 12 月 6 日发布的 `v2.1.0`。下载包和启动方式见 [独立下载说明](distribution/README.md)。
 
 ## 产品架构
 
@@ -163,7 +163,7 @@ flowchart TD
 
 ### 交接文档（接手开发请从这里开始）
 
-当前版本 V2.1.0（见 [CHANGELOG.md](CHANGELOG.md)）。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
+已发布的 Windows 安装包版本为 V2.1.0（见 [CHANGELOG.md](CHANGELOG.md)）。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
 
 | 文档 | 用途 |
 |---|---|

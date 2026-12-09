@@ -6,7 +6,7 @@
 
 | 版本 | 下载 | 当前交付快照 | 适用场景 |
 |---|---|---|---|
-| **Plan A｜治理引擎** | [Windows 安装包 v2.1.0](https://github.com/y6661/complaint-agent/releases/tag/v2.1.0) · [A 源码 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/6a85f36d23cc7e755892aabdc8762b756ced4157) | 源码 main `6a85f36`；安装包 Release `v2.1.0` | 投诉、举报、申诉、规则治理、案件研判与管理后台 |
+| **Plan A｜治理引擎** | [Windows 安装包 v2.1.0](https://github.com/y6661/complaint-agent/releases/tag/v2.1.0) · [A 源码 ZIP（主线）](https://codeload.github.com/y6661/complaint-agent/zip/refs/heads/main) | `main` 的最新合并版本，安装包 `v2.1.0`（2026-12-06） | 投诉、举报、申诉、规则治理、案件研判与管理后台 |
 | **Plan B｜独立调查引擎** | [B 独立版源码 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/refs/heads/distribution/plan-b) | `distribution/plan-b` 的最新合并版本 | 对授权、脱敏快照开展开放观察、动态假设、反证和证据回放 |
 | **Plan A+B｜联合版** | [A+B 联合版源码 ZIP](https://codeload.github.com/y6661/complaint-agent/zip/refs/heads/research/plan-ab-distribution) | `research/plan-ab-distribution` 的最新合并版本 | 同一业务事件入口中分流 A 与 B，复用权限、模型治理和人工审核 |
 
@@ -26,7 +26,11 @@ e30885a3485e340e72c66cc758a7c2af8d988caee7126aeab794520b00ac4aac
 
 支持 Windows 10 / 11 64 位，安装包自带 Python，不需要另装 Python。**安装包没有代码签名**，Windows 可能提示未知发布者；请先核对 SHA-256，再决定是否运行。
 
-A 源码 ZIP 固定在 main 提交 `6a85f36`。Release 标签 `v2.1.0` 指向其前一提交；两者比较只有 `installer/verify_install.py` 验证脚本有差异，应用运行代码未变。需要与安装包完全同标签源码时，可在 GitHub Release 页面查看标签源码。
+### Plan A 源码 ZIP
+
+源码 ZIP 随 `main` 主线更新。12 月 9 日的 [后台修复提交 `cee6131`](https://github.com/y6661/complaint-agent/commit/cee6131) 更新了人工审核统计、后台操作权限显示和 JSON 输入提示，并继承此前的租户后台、资产校验和案件编号修复。该提交的 6 项后台前端回归测试已通过，测试使用模拟接口。
+
+需要体验这批修复时，请从本页下载 A 源码 ZIP，解压后按下方源码方式启动。GitHub Release 下的 `Source code (zip)` 对应 12 月 6 日的 `v2.1.0` 标签。
 
 ## 2. 环境要求与启动
 
