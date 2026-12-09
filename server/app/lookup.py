@@ -18,6 +18,12 @@
     GET /messages/{id}             → {id, sender, receiver, content, created_at?}
     GET /messages?user_a=&user_b=&since= → {items: [私信]}      两个用户之间的私信
 
+  资源 rules_engine（V2.2.1，平台已有的规则引擎 / 审核模型）
+    GET /moderation/contents/{id}  → {decision: violation|normal|uncertain, labels: [{label, score}]}
+    GET /moderation/messages/{id}  → 同上
+  资源 similar_cases（V2.2.1，平台已有的向量库 / 历史判例库）
+    GET /similar-cases?content_id=|message_id=&limit= → {items: [{id?, excerpt, label?, decision, decided_at?, score?}]}
+
 字段格式与 /v1/events 的 user.upsert / content.upsert / message.upsert 完全相同（复用同一套校验）。
 一个平台可以配多个数据源（例如用户中心、内容服务、私信服务各一个，各用各的令牌），
 每种资源只能归一个数据源。
@@ -44,11 +50,15 @@ import urllib.request
 
 from . import config, db, platforms  # noqa: F401 - 先建 platforms 表，再加 lookup 列
 
-RESOURCES = ("users", "contents", "messages")
+RESOURCES = ("users", "contents", "messages", "rules_engine", "similar_cases")
+EXT_MODES = ("shadow", "active")
+TRANSPORT = None  # 测试注入：默认传输函数
 PATHS = {  # 路径模板白名单：模板 → 所属资源
     "/users/{id}": "users", "/users/{id}/contents": "users", "/users/{id}/violations": "users",
     "/contents/{id}": "contents", "/contents/{id}/thread": "contents",
     "/messages/{id}": "messages", "/messages": "messages",
+    "/moderation/contents/{id}": "rules_engine", "/moderation/messages/{id}": "rules_engine",
+    "/similar-cases": "similar_cases",
 }
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
@@ -78,7 +88,7 @@ def validate(cfg: dict) -> dict:
         raise ValueError("回查配置须为对象")
     if not cfg:
         return {}
-    bad = set(cfg) - {"enabled", "sources", "timeout_s", "max_calls_per_case", "rate_per_minute"}
+    bad = set(cfg) - {"enabled", "sources", "timeout_s", "max_calls_per_case", "rate_per_minute", "external"}
     if bad:
         raise ValueError("不认识的回查配置项：" + "、".join(sorted(bad)))
     out = {"enabled": bool(cfg.get("enabled", True)), "sources": []}
@@ -115,13 +125,44 @@ def validate(cfg: dict) -> dict:
             raise ValueError("token_env 是环境变量名（大写字母、数字、下划线），不是令牌本身")
         res = s.get("resources")
         if not isinstance(res, list) or not res or any(r not in RESOURCES for r in res):
-            raise ValueError("resources 须为 users / contents / messages 中的一个或多个")
+            raise ValueError("resources 须为 " + " / ".join(RESOURCES) + " 中的一个或多个")
         for r in res:
             if r in owned:
                 raise ValueError(f"资源 {r} 同时配置在 {owned[r]} 和 {name} 两个数据源里")
             owned[r] = name
         out["sources"].append({"name": name, "base_url": url.rstrip("/"), "token_env": tok, "resources": list(dict.fromkeys(res))})
+    if "external" in cfg:
+        out["external"] = _validate_external(cfg["external"])
     return out
+
+
+def _validate_external(e) -> dict:
+    """外部规则引擎 / 判例库的使用方式。
+    mode: shadow（默认，只记录，不影响分流、不给 Agent 看）/ active（参与分流，Agent 能看到结论并能查平台判例）
+    label_map: 平台标签 → 本系统规则编号；certain_threshold / clear_threshold: 判定「确定违规 / 确定正常」的分数线。"""
+    from .rules import load_cfg
+    if not isinstance(e, dict):
+        raise ValueError("external 须为对象")
+    bad = set(e) - {"mode", "label_map", "certain_threshold", "clear_threshold"}
+    if bad:
+        raise ValueError("external 里不认识的配置项：" + "、".join(sorted(bad)))
+    mode = e.get("mode", "shadow")
+    if mode not in EXT_MODES:
+        raise ValueError("external.mode 只能是 shadow / active")
+    lm = e.get("label_map", {})
+    known = set(load_cfg().get("rules", {}))
+    if not isinstance(lm, dict) or len(lm) > 200:
+        raise ValueError("label_map 须为「平台标签 → 本系统规则编号」的对象")
+    for k, v in lm.items():
+        if not isinstance(k, str) or not 1 <= len(k) <= 60 or v not in known:
+            raise ValueError(f"label_map 里 {k!r} 对应的规则编号不存在：{v!r}")
+    ct, cl = e.get("certain_threshold", 0.95), e.get("clear_threshold", 0.05)
+    for name, v in (("certain_threshold", ct), ("clear_threshold", cl)):
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 <= v <= 1:
+            raise ValueError(f"{name} 须为 0–1 的数")
+    if cl >= ct:
+        raise ValueError("clear_threshold 须小于 certain_threshold")
+    return {"mode": mode, "label_map": lm, "certain_threshold": float(ct), "clear_threshold": float(cl)}
 
 
 def get_config(pid: str) -> dict:
@@ -269,7 +310,7 @@ def session_for(case: dict, transport=None) -> Session | None:
     cfg = get_config(pid)
     if not p or p["status"] != "active" or not cfg.get("enabled") or not cfg.get("sources"):
         return None
-    return Session(pid, case.get("no", ""), cfg, transport)
+    return Session(pid, case.get("no", ""), cfg, transport or TRANSPORT)
 
 
 # ---------------- 把查到的数据写进本地副本（复用事件接口的校验） ----------------
@@ -402,3 +443,80 @@ def prefetch_report(pid: str, target: dict, reporter: str, transport=None):
             ensure_user(s, platforms.ns(pid, reporter))
     except Exception:  # noqa: BLE001 - 预取只是尽力而为
         pass
+
+
+# ---------------- V2.2.1 外部规则引擎与判例库 ----------------
+def ext_cfg(s: Session | None) -> dict:
+    return (s.cfg.get("external") or {"mode": "shadow", "label_map": {}, "certain_threshold": 0.95, "clear_threshold": 0.05}) if s else {}
+
+
+def external_check(case: dict, transport=None) -> dict | None:
+    """初筛后调用平台已有的规则引擎。返回规整后的结论；没配置或失败返回 None（按本系统规则继续）。
+    verdict: certain_violation（确定违规，且标签能对上本系统规则）/ certain_normal（确定正常）/ uncertain。"""
+    s = session_for(case, transport)
+    if not s or not s.has("rules_engine") or case.get("target_kind") not in ("content", "message"):
+        return None
+    tpl = "/moderation/contents/{id}" if case["target_kind"] == "content" else "/moderation/messages/{id}"
+    data = s.get(tpl, _ext(s.pid, case.get("target_id", "")))
+    if not isinstance(data, dict):
+        return None
+    ec = ext_cfg(s)
+    labels = []
+    for x in (data.get("labels") or [])[:20]:
+        if isinstance(x, dict) and isinstance(x.get("label"), str) and isinstance(x.get("score"), (int, float)):
+            labels.append({"label": x["label"][:60], "score": max(0.0, min(1.0, float(x["score"])))})
+    labels.sort(key=lambda x: -x["score"])
+    decision = data.get("decision") if data.get("decision") in ("violation", "normal", "uncertain") else "uncertain"
+    top = labels[0] if labels else {"label": "", "score": 0.0}
+    rule = ec["label_map"].get(top["label"], "")
+    if decision == "violation" and rule and top["score"] >= ec["certain_threshold"]:
+        verdict = "certain_violation"
+    elif decision == "normal" and top["score"] <= ec["clear_threshold"]:
+        verdict = "certain_normal"
+    else:
+        verdict = "uncertain"
+    return {"mode": ec["mode"], "source": s.by_res["rules_engine"]["name"], "decision": decision, "labels": labels[:5],
+            "top_label": top["label"], "score": round(top["score"], 4), "rule": rule, "verdict": verdict, "at": db.now()}
+
+
+def similar_cases(s: Session | None, cid: str, limit: int = 5, kind: str = "content") -> list[dict] | None:
+    """平台历史判例库里与被举报内容相似的已判案例（平台提供，只作参考）。没配置或失败返回 None。"""
+    if not s or not s.has("similar_cases") or not cid:
+        return None
+    data = s.get("/similar-cases", "", {("message_id" if kind == "message" else "content_id"): _ext(s.pid, cid), "limit": limit})
+    if data is None:
+        return None
+    out = []
+    for x in Session.items(data)[:limit]:
+        out.append({"excerpt": str(x.get("excerpt") or "")[:200], "label": str(x.get("label") or "")[:60],
+                    "decision": str(x.get("decision") or "")[:20], "decided_at": str(x.get("decided_at") or "")[:19],
+                    "score": x.get("score") if isinstance(x.get("score"), (int, float)) else None})
+    return out
+
+
+def agreement(pid: str = "") -> list[dict]:
+    """外部规则引擎结论与人工最终结论的一致率（用于判断能否从影子转正）。只统计人工定案的案件。"""
+    sql = """SELECT platform_id, status, decided_by, prescreen FROM cases
+             WHERE status IN ('executed','dismissed') AND decided_by LIKE 'staff:%'""" + (" AND platform_id=?" if pid else "") + \
+          " ORDER BY id DESC LIMIT 5000"
+    agg: dict[str, dict] = {}
+    for r in db.q(sql, (pid,) if pid else ()):
+        try:
+            ext = (json.loads(r["prescreen"] or "{}") if isinstance(r["prescreen"], str) else (r["prescreen"] or {})).get("external")
+        except ValueError:
+            ext = None
+        if not ext:
+            continue
+        a = agg.setdefault(r["platform_id"], {"platform_id": r["platform_id"], "n": 0, "agree": 0,
+                                              "certain_violation": 0, "certain_violation_ok": 0, "certain_normal": 0, "certain_normal_ok": 0})
+        human_violation = r["status"] == "executed"
+        a["n"] += 1
+        if ext.get("decision") in ("violation", "normal"):
+            a["agree"] += int((ext["decision"] == "violation") == human_violation)
+        if ext.get("verdict") == "certain_violation":
+            a["certain_violation"] += 1
+            a["certain_violation_ok"] += int(human_violation)
+        if ext.get("verdict") == "certain_normal":
+            a["certain_normal"] += 1
+            a["certain_normal_ok"] += int(not human_violation)
+    return list(agg.values())

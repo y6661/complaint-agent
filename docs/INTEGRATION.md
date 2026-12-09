@@ -82,6 +82,38 @@
 - 你们的历史处罚只作为研判参考，不写入本系统的违规表，也不计入处罚矩阵的违规次数。
 - 每次回查都有记录（平台、案件、数据源、接口、对象编号、结果、耗时），在后台「业务平台」页可以查看，接口是 `GET /admin/api/platforms/lookup-calls`。
 
+## 接入平台已有的规则引擎和判例库（可选，V2.2.1）
+
+如果业务平台已经有训练好的规则引擎 / 审核模型和历史判例库（向量库），可以直接接进来，不用把数据搬过来重新训练。
+它们作为「实时回查」的两种资源配置，和用户、内容接口一样走只读 GET、各用各的令牌：
+
+| 资源 | 接口 | 返回 |
+|---|---|---|
+| `rules_engine` | `GET /moderation/contents/{id}`、`GET /moderation/messages/{id}` | `{"decision": "violation｜normal｜uncertain", "labels": [{"label": "threat", "score": 0.98}]}` |
+| `similar_cases` | `GET /similar-cases?content_id=&limit=`（私信用 `message_id`） | `{"items": [{"excerpt", "label", "decision", "decided_at", "score"}]}` |
+
+回查配置里加一个 `external` 块：
+
+```json
+{"sources": [{"name": "risk", "base_url": "https://risk.example.com/ca", "token_env": "ACME_RISK_TOKEN",
+              "resources": ["rules_engine", "similar_cases"]}],
+ "external": {"mode": "shadow", "label_map": {"threat": "R-THREAT", "abuse": "R-HARASS"},
+              "certain_threshold": 0.95, "clear_threshold": 0.05}}
+```
+
+- `label_map`：平台标签对应本系统哪条规则。对不上的标签不会被当成「确定违规」。
+- **确定违规**：结论是 violation、最高标签能对上规则、分数 ≥ `certain_threshold`。**确定正常**：结论是 normal、最高分 ≤ `clear_threshold`。其余都是「拿不准」。
+- 只在本系统初筛判为「需要研判」时才问平台引擎（本系统自己的硬规则、补证、合并等照旧优先）。
+
+两种模式：
+
+- `shadow`（默认）：只记录平台引擎的结论，案件照常交给大模型研判，大模型也看不到这个结论。后台「业务平台」页会统计它和人工最终结论的一致率。
+- `active`（一致率够高后再改）：
+  - 确定违规 → 直接转人工确认，预填规则和建议处罚，不调用大模型。**不会自动处罚**。
+  - 确定正常 → 作为驳回候选，仍要过十项复核、统一闸门（高风险、临时保护、注入嫌疑都会拦）和驳回置信度线，被拦就交给大模型。
+  - 拿不准 → 交给大模型，大模型能看到平台引擎的结论（标注为参考、不是证据），并多一个工具「在平台判例库里找相似案例」。
+- 平台引擎或判例库调用失败时，按本系统原有流程继续，不影响结案。
+
 ## 数据隔离
 
 - 你们推送的所有编号，存储时都会自动加上「平台:」前缀。所以别的平台用同一个编号也不会冲突。

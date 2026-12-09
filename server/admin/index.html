@@ -639,6 +639,9 @@ async function openCase(id) {
       ${(pre.hard_hits||[]).map(h=>`<span class="tag p-high">${{certain:"确定命中",protect:"临时保护",flag:"标记"}[h.tier]||""} ${esc(h.name)}：${esc(h.match)}</span>`).join("")}
       ${(pre.injection_suspect||[]).length?`<div class="bad">⚠ 内容里有疑似对审核系统下指令的文字，强制人工：${pre.injection_suspect.map(esc).join("、")}</div>`:""}
       ${pre.reason?`<div class="muted">${esc(pre.reason)}</div>`:""}</div>
+    ${pre.external ? `<div class="muted" style="margin-top:6px"><b>平台规则引擎${pre.external.mode === "shadow" ? "（影子，只记录）" : ""}</b>
+      ${esc(EXT_CN[pre.external.verdict] || pre.external.verdict)} · ${pre.external.labels.map(l => `<span class="tag">${esc(l.label)} ${l.score}</span>`).join("") || "无标签"}
+      ${pre.external.rule ? ` · 对应规则 ${esc(pre.external.rule)}` : ""} · 来源 ${esc(pre.external.source)}</div>` : ""}
     ${pre.stages ? `<div class="muted" style="margin-top:6px">${Object.entries(pre.stages).map(([st, x]) =>
         `${STAGE_CN[st]||st}：生效 ${(x.applied||[]).map(h=>h.id).join("、")||"-"}；影子 ${(x.shadow||[]).map(h=>h.id).join("、")||"-"}${(x.conflicts||[]).length?"；冲突 "+x.conflicts.map(p=>p.join("/")).join("、"):""}`).join("<br>")}</div>` : ""}
     ${pre.triage ? `<div class="muted" style="margin-top:6px"><b>初筛多标签（建议）</b>
@@ -1676,6 +1679,10 @@ async function platformsView() {
     ${mg ? `<div class="row"><input id="np-id" placeholder="平台 ID（小写字母开头）" style="width:180px"><input id="np-name" placeholder="名称" style="width:160px">
       <input id="np-cb" placeholder="回调地址 https://…（可空）" style="width:260px"><button class="btn" onclick="platformCreate()">新建平台</button></div>
       <div id="np-keys"></div>` : ""}
+    <h4>平台规则引擎与人工结论一致率</h4><p class="muted">只统计人工定案的案件。影子运行一段时间、一致率足够高后，再把回查配置里 external.mode 改成 active。</p>
+    <table><tr><th>平台</th><th>样本</th><th>总体一致</th><th>「确定违规」准确率</th><th>「确定正常」准确率</th></tr>${(lc.agreement || []).map(a =>
+      `<tr><td>${esc(a.platform_id)}</td><td>${a.n}</td><td>${ratio(a.agree, a.n)}</td><td>${ratio(a.certain_violation_ok, a.certain_violation)}（${a.certain_violation} 件）</td>
+       <td>${ratio(a.certain_normal_ok, a.certain_normal)}（${a.certain_normal} 件）</td></tr>`).join("") || "<tr><td colspan=5 class=muted>暂无（还没有接入平台规则引擎，或还没有人工定案）</td></tr>"}</table>
     <h4>实时回查记录</h4><p class="muted">研判时按需调用平台只读接口的记录（最近 50 条）。${(lc.stats || []).map(x => `${esc(x.platform_id)} 共 ${x.n} 次，成功 ${x.ok}，平均 ${x.avg_ms} ms`).join("；")}</p>
     <table><tr><th>时间</th><th>平台</th><th>案件</th><th>数据源</th><th>接口</th><th>对象</th><th>结果</th><th>耗时</th></tr>${lc.items.slice(0, 50).map(c =>
       `<tr><td>${esc(c.created_at)}</td><td>${esc(c.platform_id)}</td><td>${esc(c.case_no)}</td><td>${esc(c.source)}</td><td>${esc(c.path)}</td>
@@ -1716,10 +1723,13 @@ async function platformEdit(pid) {
   let b; try { b = JSON.parse(t); } catch (e) { alert("不是合法 JSON"); return; }
   await api(`/admin/api/platforms/${encodeURIComponent(pid)}`, {method: "POST", body: JSON.stringify(b)}); platformsView();
 }
+const EXT_CN = {certain_violation: "确定违规", certain_normal: "确定正常", uncertain: "拿不准"};
+const ratio = (a, b) => b ? Math.round(a * 100 / b) + "%" : "-";
 async function platformLookup(pid) {
   const d = await api("/admin/api/platforms"), p = d.platforms.find(x => x.id === pid);
   const sample = {enabled: true, sources: [{name: "main", base_url: "https://api.example.com/ca", token_env: pid.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_LOOKUP_TOKEN",
-    resources: ["users", "contents", "messages"]}], timeout_s: 8, max_calls_per_case: 30, rate_per_minute: 120};
+    resources: ["users", "contents", "messages", "rules_engine", "similar_cases"]}], timeout_s: 8, max_calls_per_case: 30, rate_per_minute: 120,
+    external: {mode: "shadow", label_map: {}, certain_threshold: 0.95, clear_threshold: 0.05}};
   const t = prompt(`${pid} 的实时回查配置（JSON；token_env 填环境变量名，不要填令牌本身；填 {} 关闭）`,
     JSON.stringify(p.lookup && Object.keys(p.lookup).length ? p.lookup : sample));
   if (t === null) return;

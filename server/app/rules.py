@@ -1295,6 +1295,7 @@ def process(cid: int):
     cfg = load_cfg()
     try:
         pre = prescreen(case)
+        ext = _external_signal(cid, case, pre)
         # V1.1：融合决策接入主流程。decide() 给出唯一的执行路径 enforced_path：
         # fusion.shadow_signals=true（默认）时它等于规则层路径，模型/检索只记影子；关闭影子后 M09–M11 才可能改变路径。
         rec = _route_signals(cid, pre)
@@ -1303,6 +1304,8 @@ def process(cid: int):
             workflow.on_report(get_case(cid))
         except Exception:  # noqa: BLE001
             log.exception("workflow trigger failed for case %s", cid)
+        if ext and ext.get("mode") == "active" and pre["next"] == "investigate" and _apply_external(cid, pre, ext):
+            return
         path = (rec or {}).get("enforced_path")
         if path in ("joint", "vector_assist", "ml_assist") and pre["next"] == "investigate":
             if _apply_fusion_path(cid, pre, rec):
@@ -1453,6 +1456,60 @@ def _route_signals(cid: int, pre: dict):
     except Exception:  # noqa: BLE001
         log.exception("routing signals failed for case %s", cid)
         return None  # 信号失败：按规则层路径继续，不影响主流程
+
+
+def _external_signal(cid: int, case: dict, pre: dict):
+    """V2.2.1：初筛后问一次业务平台已有的规则引擎（只在本系统初筛判为「需要研判」时问）。
+    结论写进 prescreen.external 并留痕；失败或没配置返回 None，按本系统流程继续。"""
+    if pre.get("next") != "investigate":
+        return None
+    try:
+        from . import lookup
+        ext = lookup.external_check(case)
+    except Exception:  # noqa: BLE001
+        log.exception("external rules engine failed for case %s", cid)
+        return None
+    if not ext:
+        return None
+    pre["external"] = ext
+    update_case(cid, prescreen=pre)
+    audit(cid, "rules", "平台规则引擎结论" + ("（影子，只记录）" if ext["mode"] == "shadow" else ""),
+          {k: ext[k] for k in ("source", "decision", "top_label", "score", "rule", "verdict", "mode")})
+    return ext
+
+
+def _apply_external(cid: int, pre: dict, ext: dict) -> bool:
+    """平台规则引擎（转正后）给出确定结论时走快速通道。返回 True = 已处理完；False = 交给大模型研判。
+    - 确定违规：直接转人工确认（省一次大模型），预填规则和建议处罚；不自动处罚
+    - 确定正常：作为驳回候选，必须过十项复核 + 统一闸门 + 驳回置信度线；被拦则交给大模型"""
+    case = get_case(cid)
+    cfg = load_cfg()
+    why = f"平台规则引擎（{ext['source']}）判定：{ext['top_label'] or ext['decision']}，分数 {ext['score']}"
+    if ext["verdict"] == "certain_violation" and ext["rule"] in cfg.get("rules", {}):
+        penalty, _ = matrix_penalty(cfg, ext["rule"], case["accused"], "normal")
+        verdict = {"decision": "violation", "rule_id": ext["rule"], "confidence": ext["score"], "source": "external_rules",
+                   "evidence": [], "summary": why, "reasoning": why + "；平台引擎结论需人工确认后才会处罚"}
+        update_case(cid, status="pending_review", verdict=verdict, scenario=cfg["rules"][ext["rule"]].get("scenario") or case["scenario"],
+                    final_rule=ext["rule"], final_penalty=penalty, route_reason=why + "，转人工确认")
+        audit(cid, "rules", "平台规则引擎确定违规，转人工确认", {"rule": ext["rule"], "penalty": penalty})
+        _notify_reporter(case, f"你的举报（案件 {case['no']}）已初步核实，正在人工复核。", "processing")
+        return True
+    if ext["verdict"] != "certain_normal":
+        return False
+    verdict = {"decision": "no_violation", "confidence": round(1 - ext["score"], 4), "source": "external_rules",
+               "evidence": [], "summary": "经核查未发现违规",
+               "reasoning": why,
+               # 平台引擎读过被举报内容原文，记为已读取
+               "trace": [{"tool": "external_rules", "target": case["target_id"], "read": "content"}]}
+    ver = verify(case, verdict)
+    from . import review as rv
+    g = rv.gate(get_case(cid), verdict, ver, "dismiss")
+    audit(cid, "rules", "平台规则引擎驳回候选复核", {"gate": g, "confidence": ver.get("confidence")})
+    if not g["allow"] or ver["confidence"] < cfg.get("dismiss_confidence_threshold", 0.9):
+        return False
+    update_case(cid, verdict=verdict, verification=ver)
+    dismiss(cid, "rules", verdict["summary"], from_status=("screening",))
+    return True
 
 
 def _apply_fusion_path(cid: int, pre: dict, rec: dict) -> bool:
