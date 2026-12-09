@@ -61,6 +61,7 @@
   .seg button.on { background:var(--primary-weak); color:var(--primary); font-weight:600; }
   .rail { background:var(--surface); border-right:1px solid var(--line); display:flex; flex-direction:column; align-items:center; gap:4px; padding:12px 0; overflow:auto; }
   .rail button { display:flex; flex-direction:column; align-items:center; gap:3px; width:56px; border:0; background:none; padding:8px 0; border-radius:10px; font:inherit; font-size:11px; color:var(--muted); cursor:pointer; position:relative; }
+  .rail button[hidden] { display:none; }
   .rail button:hover { background:var(--hover); color:var(--text); }
   .rail button.on { background:var(--primary-weak); color:var(--primary); font-weight:600; }
   .rail button .dot { position:absolute; top:6px; right:10px; width:7px; height:7px; border-radius:50%; background:var(--danger); }
@@ -151,6 +152,9 @@
   <header class="top">
     <div class="brand"><span class="logo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"></path><path d="m9 12 2 2 4-4"></path></svg></span>投诉审核 · 运营后台</div>
     <div id="crumb"></div>
+    <div class="seg" id="modeSeg" role="group" aria-label="菜单模式" title="精简模式只显示数据看板、审核队列、待人工对话、审计日志">
+      <button type="button" data-mode="simple">精简</button><button type="button" data-mode="full">完整</button>
+    </div>
     <div class="seg" id="themeSeg" role="group" aria-label="主题">
       <button type="button" data-theme-opt="auto">跟随系统</button><button type="button" data-theme-opt="light">浅色</button><button type="button" data-theme-opt="dark">深色</button>
     </div>
@@ -299,24 +303,7 @@ async function boot() {
   } catch { showLogin(); return; }
   META = ME.ticket_meta;
   $("#me").textContent = ME.name + " · " + (ME.role_cn || ME.role);
-  const tabs = [...document.querySelectorAll("nav button")];
-  for (const button of tabs) {
-    const tab = button.dataset.tab;
-    button.hidden = (ME.platform_scoped && !scopedTabs.has(tab))
-      || (pageRoles[tab] && !pageRoles[tab].includes(ME.role))
-      || (pagePermissions[tab] && !ME.perms.includes(pagePermissions[tab])) || false;
-    button.style.display = button.hidden ? "none" : "";
-  }
-  document.querySelectorAll(".rail button").forEach(r => {
-    const sec = document.querySelector(`nav.sub .sec[data-grp="${r.dataset.grp}"]`);
-    r.hidden = ![...sec.querySelectorAll("button[data-tab]")].some(b => !b.hidden);
-  });
-  const visibleTabs = tabs.filter(button => !button.hidden);
-  if (!visibleTabs.some(button => button.dataset.tab === TAB)) {
-    const home = ME.platform_scoped ? "cases" : "dash";
-    TAB = (visibleTabs.find(button => button.dataset.tab === home) || visibleTabs[0])?.dataset.tab;
-    SEL = null;
-  }
+  applyNav();
   $("#login").hidden = true;
   $("#app").hidden = false;
   $("#nHuman").hidden = $("#nReview").hidden = true;
@@ -324,6 +311,42 @@ async function boot() {
   if (TAB) await show(TAB);
   else single('<p class="muted">当前账号没有可访问的后台页面，请联系管理员核对授权。</p>');
 }
+// 精简模式：只显示日常运营最常用的几个页面，其余菜单收起；选择记在 localStorage，默认开启
+const SIMPLE_TABS = new Set(["dash", "review", "human", "audit"]);
+let SIMPLE = true;
+try { SIMPLE = localStorage.getItem("adminSimple") !== "0"; } catch (e) {}
+// 按角色/权限和精简模式决定菜单显示；当前页不可见时跳到首页
+function applyNav() {
+  const tabs = [...document.querySelectorAll("nav button")];
+  const allowed = new Set(tabs.map(b => b.dataset.tab).filter(tab => !((ME.platform_scoped && !scopedTabs.has(tab))
+    || (pageRoles[tab] && !pageRoles[tab].includes(ME.role))
+    || (pagePermissions[tab] && !ME.perms.includes(pagePermissions[tab])))));
+  // 精简模式下一个常用页都没权限（如只看案件的平台账号），就不精简
+  const simple = SIMPLE && [...allowed].some(tab => SIMPLE_TABS.has(tab));
+  for (const button of tabs) {
+    const tab = button.dataset.tab;
+    button.hidden = !allowed.has(tab) || (simple && !SIMPLE_TABS.has(tab));
+    button.style.display = button.hidden ? "none" : "";
+  }
+  document.querySelectorAll(".rail button").forEach(r => {
+    const sec = document.querySelector(`nav.sub .sec[data-grp="${r.dataset.grp}"]`);
+    r.hidden = ![...sec.querySelectorAll("button[data-tab]")].some(b => !b.hidden);
+  });
+  document.querySelectorAll("#modeSeg button").forEach(b => b.classList.toggle("on", (b.dataset.mode === "simple") === SIMPLE));
+  const visibleTabs = tabs.filter(button => !button.hidden);
+  if (!visibleTabs.some(button => button.dataset.tab === TAB)) {
+    const home = ME.platform_scoped ? "cases" : "dash";
+    TAB = (visibleTabs.find(button => button.dataset.tab === home) || visibleTabs[0])?.dataset.tab;
+    SEL = null;
+    return true;
+  }
+  return false;
+}
+document.querySelectorAll("#modeSeg button").forEach(b => b.onclick = () => {
+  SIMPLE = b.dataset.mode === "simple";
+  try { localStorage.setItem("adminSimple", SIMPLE ? "1" : "0"); } catch (e) {}
+  if (applyNav() && TAB) show(TAB);
+});
 function assignmentButton(kind, id) {
   if (ME.role !== "admin") return "";
   return '<button class="btn ghost" onclick="assignRecord(\'' + kind + '\',' + id + ')">分配审核员</button>';
