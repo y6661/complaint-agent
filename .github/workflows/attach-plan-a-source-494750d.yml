@@ -1,0 +1,27 @@
+name: Attach Plan A source snapshot
+on:
+  push:
+    branches: [release-assets/plan-a-494750d]
+    paths: [.github/workflows/attach-plan-a-source-494750d.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  attach:
+    if: github.repository == 'y6661/complaint-agent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify and attach the fixed source snapshot
+        shell: bash
+        run: |
+          snapshot=494750dd97acde310d9232fd298a715d82eebdf3
+          asset=ComplaintAgent-Plan-A-Source-2026-12-09-494750d.zip
+          curl --fail --silent --show-error --location --retry 2 --max-time 45 \
+            "https://codeload.github.com/y6661/complaint-agent/zip/$snapshot" -o "$asset"
+          printf '%s  %s\n' 'cee44cb7caaaa176fb868f68eaeb530f6a7587c9c2c83d09ba7128876ce293a3' "$asset" | sha256sum --check
+          unzip -tq "$asset"
+          gh release upload v2.1.0 "$asset" --repo y6661/complaint-agent
