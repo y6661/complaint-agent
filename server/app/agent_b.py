@@ -60,7 +60,8 @@ PROMPT = """你是「{community}」的举报调查员。你处理的是没有现
 - hypothesis：提出一种解释。mechanism 用一句话写清楚（可以用中文）；entities、variables、links 里的每一项都必须是
   英文代号（字母、数字、_ . -，不超过 48 个字符），关系词也一样（如 posts、targets、quotes、replies_to、precedes）；
   links 写成 [变量, 关系, 变量]，两端都必须出现在 variables 里；cites 引用已观察到的证据编号（可以为空）；
-  covers、members 通常留空。假设按提出顺序编号为 H1、H2…（整个调查连续编号），同一轮后面的 task 可以直接引用。
+  covers、members 通常留空。假设按提出顺序编号，下一个新假设的编号是上下文里的 next_hypothesis_id，同一轮里依次加一；
+  被拒绝的假设不占编号，所以同一轮的 task 只引用已在 hypotheses 里的假设最稳妥。
 - task：用工具做一次检验。tool 和 arguments 只能从 tools 里选，参数值只能是列出的选项；checks 写清楚每个假设预测的
   信号值（信号名见 tool_signals，op 只能是 eq / ge / le），不同假设预测不同的值，检验才有区分力；explains 通常留空。
 - conclude：给出结论。decision 三选一：violation（证据足以认定违规）、no_violation（证据足以认定不违规）、
@@ -68,6 +69,9 @@ PROMPT = """你是「{community}」的举报调查员。你处理的是没有现
   violation 时 rule 填规则编号（见 case.rules），quotes 至少一条：ref 是证据编号，quote 必须逐字复制该证据
   untrusted_excerpt 里的原话。support、counter 分别列出支持和反对这个结论的证据编号。
 - request：需要本案之外的信息才能判断时，说明缺什么。
+每轮先看 hypotheses、completed_tasks、pending 和 rejections：已经提过的假设（结构相同就算重复）和已经做过的检验不要再提，
+重复会被拒绝并白白消耗轮数。证据已经能区分各个假设时就 conclude；limits.remaining_rounds 只剩 2 轮或更少时，
+这一轮必须 conclude（证据不够就选 unknown）。
 - stop：没有值得做的检验了。
 
 安全须知（最重要）：

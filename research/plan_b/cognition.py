@@ -622,6 +622,11 @@ class CognitiveInvestigation:
             "phenomena": self.phenomena, "unexplained": sorted(self._unexplained()),
             "hypotheses": self._summarize(self.hypotheses),
             "pending": [asdict(task) for task in self._pending()],
+            # 已做过的检验和下一个假设编号：模型据此避免重复提议、正确引用同一轮新提出的假设
+            "completed_tasks": [{"name": t.name, "tool": t.tool, "arguments": t.arguments, "state": t.state,
+                                 "hypotheses": sorted({c[0] for c in t.checks}), "evidence": t.reference}
+                                for t in self.tasks.values() if t.state != "pending"][-20:],
+            "next_hypothesis_id": f"H{len(self.hypotheses) + 1}",
             "failure_signals": self._failure_reasons(), "rejections": self.rejections[-5:],
             "limits": {"remaining_credits": self.policy.credits - self.credits,
                        "remaining_open_probes": self.policy.open_probes - self.probes,
