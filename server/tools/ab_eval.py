@@ -200,7 +200,8 @@ def run_one(c: dict) -> dict:
             row["b"] = {"decision": b["b_decision"], "rule": b["b_rule"] or "", "quotes_verified": b["quotes_verified"],
                         "stop_reason": b["stop_reason"], "rounds": b["rounds"], "tool_calls": b["tool_calls"],
                         "evidence": _ev_ids(pid, bv.get("evidence")), "error": b["error"] or "",
-                        "reason": ((rep.get("conclusion") or {}).get("reason") or "")[:300]}
+                        "reason": ((rep.get("conclusion") or {}).get("reason") or "")[:300],
+                        "rejections": [f"{x.get('action', '?')}｜{x.get('detail') or x.get('reason')}" for x in rep.get("rejections") or []]}
         row["tokens"] = {"a": tokens_for(case["no"], "investigate"), "b": tokens_for(case["no"], "investigate_b")}
     except Exception as e:  # noqa: BLE001
         row["error"] = f"{type(e).__name__}: {e}"
@@ -319,6 +320,10 @@ def summarize(rows: list[dict]) -> str:
     lst("B 错判", lambda r: score(r, "b")["false_hit"])
     lst("A 对、B 错", lambda r: score(r, "a")["ok"] and not score(r, "b")["ok"])
     lst("B 对、A 错", lambda r: score(r, "b")["ok"] and not score(r, "a")["ok"])
+    rej = collections.Counter(x for r in rows for x in (r.get("b") or {}).get("rejections", []))
+    if rej:
+        L.append(f"\n## B 被拒的动作（共 {sum(rej.values())} 次，按原因）\n")
+        L += [f"- {n} 次　{k}" for k, n in rej.most_common(15)]
     errs = [r for r in rows if r.get("b", {}).get("error")]
     if errs:
         L.append(f"\n## B 运行出错（{len(errs)} 条）\n")

@@ -180,6 +180,8 @@ class CognitiveInvestigation:
         for action in actions:
             if self.budget.stop():
                 break
+            what = {"action": str(action.get("action"))[:24], "keys": sorted(str(k)[:24] for k in action)[:12]} \
+                if isinstance(action, dict) else {"action": type(action).__name__}
             try:
                 if not isinstance(action, dict):
                     raise ValueError("invalid action")
@@ -201,9 +203,10 @@ class CognitiveInvestigation:
                 else:
                     self.planner_stop = "planner_no_next_direction"
             except PermissionError:
-                self.rejections.append({"round": self.round, "reason": "authorization_denied"})
-            except (KeyError, TypeError, ValueError):
-                self.rejections.append({"round": self.round, "reason": "invalid_or_unverifiable_action"})
+                self.rejections.append({"round": self.round, "reason": "authorization_denied", **what})
+            except (KeyError, TypeError, ValueError) as exc:  # detail：引擎自己的报错文字（不含模型原文），用于排查接口对不上
+                self.rejections.append({"round": self.round, "reason": "invalid_or_unverifiable_action", **what,
+                                        "detail": f"{type(exc).__name__}: {exc}"[:160]})
 
     def _conclude(self, action):
         decision = action["decision"]
