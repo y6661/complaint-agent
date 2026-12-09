@@ -20,7 +20,7 @@ os.environ["SCHEDULER_ENABLED"] = "0"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import community as cm, db, events_api, investigator, lookup, main, platforms, rules  # noqa: E402
+from app import community as cm, db, events_api, investigator, investigator_tools, lookup, main, platforms, rules  # noqa: E402
 from app.llm import LLMReply  # noqa: E402
 
 H = {"X-Admin-Token": "test-admin-v22"}
@@ -119,11 +119,11 @@ class Lookup(unittest.TestCase):
 
     def setUp(self):
         self.fake = Platform()
-        events_api.LOOKUP_TRANSPORT = investigator.LOOKUP_TRANSPORT = self.fake
+        events_api.LOOKUP_TRANSPORT = investigator_tools.LOOKUP_TRANSPORT = self.fake
         lookup._rate.clear()
 
     def tearDown(self):
-        events_api.LOOKUP_TRANSPORT = investigator.LOOKUP_TRANSPORT = None
+        events_api.LOOKUP_TRANSPORT = investigator_tools.LOOKUP_TRANSPORT = None
 
     def configure(self, **kw):
         cfg = {"enabled": True, "sources": [{"name": "main", "base_url": BASE, "token_env": "LK_LOOKUP_TOKEN",
@@ -204,9 +204,9 @@ class Lookup(unittest.TestCase):
         self.assertIn("别以为删了评论就没事", inter)
         self.assertIn("业务平台历史处罚", viol)
         self.assertIn("禁言3天", viol)
-        self.assertEqual(c9, investigator.DENIED)
+        self.assertEqual(c9, investigator_tools.DENIED)
         self.assertIsNone(cm.get_content("lk:c9"), "超出范围的回查数据不能留在本地")
-        self.assertEqual(other, investigator.DENIED)
+        self.assertEqual(other, investigator_tools.DENIED)
         # 平台历史处罚只作参考，不写入本系统违规表
         self.assertEqual(cm.violations("lk:bad1"), [])
         calls = self.fake.seen[n_prefetch:]
@@ -228,7 +228,7 @@ class Lookup(unittest.TestCase):
         case = self.report("lk", "lk-r2", "c1")
         self.fake.down = True
         _, results = self.investigate(case, [("get_message", {"id": "lk:m-unknown"})])
-        self.assertTrue(results[0].startswith(investigator.LOOKUP_FAILED.strip()[:10]), results[0])
+        self.assertTrue(results[0].startswith(investigator_tools.LOOKUP_FAILED.strip()[:10]), results[0])
         self.assertTrue(any(not r["ok"] for r in lookup.recent_calls("lk")))
         # 次数上限：超过后不再发请求，工具照样返回本地数据并注明
         self.fake.down = False
@@ -237,7 +237,7 @@ class Lookup(unittest.TestCase):
                                              ("get_user_contents", {"username": "lk:rep1"}),
                                              ("get_violation_history", {"username": "lk:bad1"})])
         self.assertEqual(len(self.fake.seen), 2)
-        self.assertTrue(results[2].startswith(investigator.LOOKUP_FAILED[:10]))
+        self.assertTrue(results[2].startswith(investigator_tools.LOOKUP_FAILED[:10]))
 
     def test_platform_without_lookup_sends_nothing(self):
         cm.upsert_content("nolk", "x1", "post", "u1", "推送过来的内容", ago(1))
