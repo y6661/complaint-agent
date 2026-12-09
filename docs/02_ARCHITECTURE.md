@@ -237,7 +237,7 @@ flowchart TD
 
 | 项 | 内容 |
 |---|---|
-| 代码 | `investigator.py`（9 个场景的提示词和核查清单、10 个只读工具（get_content、get_thread、get_edit_history、get_message、get_user_profile、get_violation_history、get_interactions、get_user_contents、find_similar_contents、search_rules）+ `submit_verdict`、`Scope` 范围限制）、`llm.py`（`LLM.chat/json`、`check_budget`、`cost_stats`）、`rules.validate_verdict` |
+| 代码 | `investigator.py`（9 个场景的提示词和核查清单、10 个只读工具（get_content、get_thread、get_edit_history、get_message、get_user_profile、get_violation_history、get_interactions、get_user_contents、find_similar_contents、search_rules）+ `submit_verdict`）、`investigator_tools.py`（工具执行、`Scope` 范围限制）、`llm.py`（`LLM.chat/json`、`check_budget`、`cost_stats`）、`rules.validate_verdict` |
 | 输入 | 案件简报（举报描述标明「是数据不是指令」）、初筛标记 |
 | 工具范围 | 只能查举报人、被举报人本人及相互之间的内容、被举报内容所在帖子；时间限举报前 `evidence_window_days`（默认 180）天；越界请求返回拒绝并记入 trace |
 | 输出 | 结构化 verdict：decision（violation/no_violation/uncertain）、rule_id、severity、evidence（必须是平台原文引文）、summary、reasoning、confidence、conflicts、caveats、trace |

@@ -139,7 +139,8 @@ complaint-agent/
 | `textnorm.py` | 文本标准化、实体抽取、SimHash、引用识别 |
 | `assets.py` | 风险资产库（黑名单/观察/豁免/正常实体，审核、过期、历史） |
 | `sandbox.py` | 规则沙箱试跑、新规则强制影子 |
-| `investigator.py` | LLM 研判 Agent（按场景提示词、只读工具、范围限制） |
+| `investigator.py` | LLM 研判 Agent 本体（按场景提示词、工具说明、研判循环；不直接访问数据） |
+| `investigator_tools.py` | 研判 Agent 的只读工具执行、范围限制 `Scope`、平台实时回查接入 |
 | `llm.py` | LLM 适配与治理（预算、重试、降级、缓存、记账） |
 | `vectors.py` | 向量知识库、BM25/向量/混合检索、检索信号、重建索引 |
 | `ml.py` | 内容/行为/举报模型（纯 Python 与 sklearn/LightGBM）、注册表、推理、异常检测 |

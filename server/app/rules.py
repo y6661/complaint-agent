@@ -828,7 +828,7 @@ def learn_identifiers(cid: int):
 
 
 def verify(case: dict, verdict: dict, format_errors: list[str] | None = None) -> dict:
-    from .investigator import Scope
+    from .investigator_tools import Scope
     cfg = load_cfg()
     scope = Scope(case, cfg)
     issues = list(format_errors or [])

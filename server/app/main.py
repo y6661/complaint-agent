@@ -465,7 +465,7 @@ def case_detail(cid: int, staff: dict = Depends(perm("case.read"))):
     c = rules.get_case(cid)
     if not c:
         raise HTTPException(404)
-    from .investigator import Scope
+    from .investigator_tools import Scope
     scope = Scope(c, rules.load_cfg())
     ev_ids = {community._norm_id(e.get("id", "")) for e in c["verdict"].get("evidence", [])}
     if c["target_kind"] in ("content", "message"):

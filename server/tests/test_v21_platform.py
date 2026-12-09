@@ -19,7 +19,7 @@ os.environ["SCHEDULER_ENABLED"] = "0"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import (agent, assets, community as cm, db, events, events_api, features, investigator, kb, labels, main,  # noqa: E402
+from app import (agent, assets, community as cm, db, events, events_api, features, investigator, investigator_tools, kb, labels, main,  # noqa: E402
                  outbox, platforms, rules, staff_access, vectors)
 
 SAFETY = None
@@ -251,18 +251,18 @@ class P2Isolation(Base):
         self.assertNotIn("阿克米专属答案", agent.run_tool("search_knowledge", {"query": "阿克米积分兑换紫色长颈鹿"}, "p:beta:x", 0, {}))
         self.assertIn("阿克米专属答案", agent.run_tool("search_knowledge", {"query": "阿克米积分兑换紫色长颈鹿"}, uid, 0, {}))
         # 研判 Agent 的规则检索只查公共规则，不带任何平台的纠错问答
-        self.assertNotIn("阿克米专属答案", investigator._tool("search_rules", {"query": "阿克米积分兑换紫色长颈鹿"}, None))
+        self.assertNotIn("阿克米专属答案", investigator_tools.run_tool("search_rules", {"query": "阿克米积分兑换紫色长颈鹿"}, None))
 
     def test_investigator_tools_cannot_reach_other_platform(self):
         cs = self._two_platform_cases("inv", "这是一条用于调查工具隔离测试的帖子内容，带有一些文字用来计算相似度")
         b = cs["beta"]
-        scope = investigator.Scope(b, rules.load_cfg())
+        scope = investigator_tools.Scope(b, rules.load_cfg())
         for tool, args in (("get_content", {"id": "acme:inv1"}), ("get_edit_history", {"id": "acme:inv1"}),
                            ("get_user_profile", {"username": "acme:invauthor"}), ("get_violation_history", {"username": "acme:invauthor"}),
                            ("get_user_contents", {"username": "acme:invauthor"}), ("find_similar_contents", {"id": "acme:inv1"}),
                            ("get_interactions", {"user_a": "acme:invauthor", "user_b": "beta:invrep"})):
-            self.assertEqual(investigator._tool(tool, args, scope), investigator.DENIED, tool)
-        own = investigator._tool("find_similar_contents", {"id": "beta:inv1"}, scope)
+            self.assertEqual(investigator_tools.run_tool(tool, args, scope), investigator_tools.DENIED, tool)
+        own = investigator_tools.run_tool("find_similar_contents", {"id": "beta:inv1"}, scope)
         self.assertNotIn("acme:", own, "相似内容不能返回其他平台的内容")
         self.assertFalse([x for x in cm.similar_contents("beta:inv1") if not x["id"].startswith("beta:")])
 
