@@ -330,6 +330,8 @@ def search(query: str, kbs=KBS, k: int = 5, mode: str = "hybrid", scene: str = "
     cands = []
     trusted = {}
     if trusted_cases:
+        from . import rules  # noqa: F401 - 初始化可信检索所关联的案件表
+
         for row in db.q("""SELECT v.id,v.kb,v.source_case,v.data_source,c.status
                            FROM vec_items v JOIN cases c ON c.id=v.source_case
                            WHERE v.status='active' AND (v.expires_at='' OR v.expires_at>=?) AND c.platform_id=v.platform_id

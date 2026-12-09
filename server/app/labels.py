@@ -33,7 +33,6 @@ CREATE INDEX IF NOT EXISTS idx_labels_case ON labels(case_id);
 with db._lock:
     db._db.executescript(SCHEMA)
     db._db.commit()
-db.add_columns("cases", {"data_source": "TEXT DEFAULT 'real'"})
 
 
 def labelable_case(case_id: int) -> dict | None:

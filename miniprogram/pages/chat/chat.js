@@ -9,29 +9,44 @@ Page({
   },
   lastId: 0,
   timer: null,
+  visible: false,
+  pollGeneration: 0,
 
-  onShow() { this.refresh(true); this.startPoll() },
-  onHide() { this.stopPoll() },
-  onUnload() { this.stopPoll() },
+  onShow() { this.visible = true; this.startPoll(); this.refresh(true) },
+  onHide() { this.visible = false; this.stopPoll() },
+  onUnload() { this.onHide() },
 
   startPoll() {
     this.stopPoll()
+    const generation = this.pollGeneration
     // 人工模式下 3 秒一次拉取客服回复；AI 模式 10 秒一次（接收工单状态通知）
     const tick = () => {
-      this.timer = setTimeout(async () => { await this.refresh(); tick() }, this.data.mode === 'human' ? 3000 : 10000)
+      if (!this.visible || generation !== this.pollGeneration) return
+      this.timer = setTimeout(async () => {
+        if (!this.visible || generation !== this.pollGeneration) return
+        this.timer = null
+        await this.refresh()
+        tick()
+      }, this.data.mode === 'human' ? 3000 : 10000)
     }
     tick()
   },
-  stopPoll() { if (this.timer) clearTimeout(this.timer); this.timer = null },
+  stopPoll() {
+    this.pollGeneration++
+    if (this.timer !== null) clearTimeout(this.timer)
+    this.timer = null
+  },
 
   async refresh(full) {
-    if (this.data.sending) return
+    if (!this.visible || this.data.sending) return
+    const generation = this.pollGeneration
     try {
       const d = await api.get('/api/messages', { after: full ? 0 : this.lastId })
+      if (!this.visible || generation !== this.pollGeneration) return
       this.apply(d, full)
       this.setData({ error: '' })
     } catch (e) {
-      this.setData({ error: e.msg || '网络错误' })
+      if (this.visible && generation === this.pollGeneration) this.setData({ error: e?.msg || '网络错误' })
     }
   },
 
@@ -85,9 +100,14 @@ Page({
       title: '开始新的咨询？', content: '当前对话会结束，已建的工单不受影响。',
       success: async r => {
         if (!r.confirm) return
-        await api.post('/api/session/new')
-        this.lastId = 0
-        this.setData({ messages: [], mode: 'ai' })
+        try {
+          await api.post('/api/session/new')
+          this.lastId = 0
+          this.setData({ messages: [], mode: 'ai', error: '' })
+          this.startPoll()
+        } catch (e) {
+          wx.showToast({ title: e?.msg || '新建咨询失败', icon: 'none' })
+        }
       }
     })
   },

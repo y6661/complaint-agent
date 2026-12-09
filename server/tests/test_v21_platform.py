@@ -148,6 +148,40 @@ class P1Identity(Base):
 
 
 class P2Isolation(Base):
+    def test_asset_verification_uses_own_platform_and_public_conflicts(self):
+        word = "仅乙平台样本观测词"
+        for pid, text in (("acme", "正常业务回归样本"), ("beta", word)):
+            cm.upsert_content(pid, "asset-verify-demo", "post", "fixture", text, "2050-01-01 00:00:00")
+            case = rules.create_case("reporter", None, "asset-verify-demo", "测试", None,
+                                     target_kind="content", platform=pid)
+            rules.update_case(case["id"], status="dismissed", decided_by="staff:fixture")
+        assets.add({"type": "word", "value": word, "list": "exempt", "platform_id": "beta", "approve": True}, "staff:admin")
+        private = assets.add({"type": "word", "value": word, "list": "block", "platform_id": "acme"}, "staff:reviewer")
+        db.x("UPDATE risk_assets SET verify=? WHERE id=?", ('{"ok":false,"posts_hit":1}', private["id"]))
+        self.assertEqual(assets.get(private["id"])["verify"], {"needs_recheck": True})
+        result = assets.verify(private["id"])
+        self.assertEqual(assets.get(private["id"])["verify"], result)
+        self.assertEqual(result["posts_hit"], 0)
+        self.assertEqual(result["staff_cases"], {"violation": 0, "no_violation": 0})
+        self.assertTrue(result["ok"])
+        assets.add({"type": "word", "value": word, "list": "exempt", "approve": True}, "staff:admin")
+        self.assertFalse(assets.verify(private["id"])["ok"])
+
+    def test_asset_csv_uses_text_cells_and_round_trips(self):
+        import csv
+        import io
+
+        value, evidence = "+样本短语", "  @站内记录"
+        assets.add({"type": "word", "value": value, "evidence": evidence, "platform_id": "acme"}, "staff:reviewer")
+        exported = assets.export("csv", "acme")
+        row = next(r for r in csv.DictReader(io.StringIO(exported)) if r["value"] == "'" + value)
+        self.assertEqual(row["evidence"], "'" + evidence)
+        self.assertCountEqual(row["_escaped_text"].split("|"), ["value", "evidence"])
+        self.assertTrue(any(r["value"] == value for r in json.loads(assets.export("json", "acme"))))
+        self.assertFalse(assets.import_(exported, "csv", "staff:admin")["errors"])
+        imported = db.one("SELECT value,evidence FROM risk_assets WHERE value=? AND platform_id=''", (value,))
+        self.assertEqual(imported, {"value": value, "evidence": evidence})
+
     def test_same_external_ids_never_cross(self):
         dflt = db.one("SELECT id, author, content FROM c_posts WHERE platform_id='default' AND kind='post' LIMIT 1")
         # acme 推送一条与默认平台同号的内容
@@ -304,13 +338,15 @@ class P2Isolation(Base):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(self.client.put("/admin/api/scopes/reviewer", headers=H(), json={"spec": {"platforms": ["nope"]}}).status_code, 400)
         try:
+            self.assertTrue(self.client.get("/admin/api/me", headers=H("reviewer")).json()["platform_scoped"])
+            self.assertFalse(self.client.get("/admin/api/me", headers=H()).json()["platform_scoped"])
             ids = {c["id"] for c in self.client.get("/admin/api/cases", headers=H("reviewer")).json()["cases"]}
             self.assertIn(cs["acme"]["id"], ids)
             self.assertNotIn(dflt["id"], ids)
             self.assertEqual(self.client.get(f"/admin/api/cases/{dflt['id']}", headers=H("reviewer")).status_code, 404)
             self.assertEqual(self.client.get(f"/admin/api/cases/{cs['acme']['id']}", headers=H("reviewer")).status_code, 200)
             # 不支持按平台隔离的接口：一律拒绝
-            for path in ("/admin/api/stats", "/admin/api/labels/export", "/admin/api/vectors-search?q=x", "/admin/api/events",
+            for path in ("/admin/api/dashboard", "/admin/api/stats", "/admin/api/labels/export", "/admin/api/vectors-search?q=x", "/admin/api/events",
                          "/admin/api/search?q=x"):
                 self.assertEqual(self.client.get(path, headers=H("reviewer")).status_code, 403, path)
             q = self.client.get("/admin/api/review/queue", headers=H("reviewer")).json()["items"]
@@ -324,6 +360,31 @@ class P2Isolation(Base):
 
 
 class P3Events(Base):
+    def test_record_numbers_survive_concurrency_and_removed_rows(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        deleted = db.create_ticket("number-fixture", 0, "other", "临时工单", "")
+        db.x("DELETE FROM tickets WHERE id=?", (deleted["id"],))
+        together = Barrier(2)
+
+        def create(i):
+            together.wait(10)
+            ticket = db.create_ticket(f"number-{i}", 0, "other", "并发工单", "")
+            case = rules.create_case(f"number-{i}", None, "P1002", "编号测试", ticket["id"])
+            rules.update_case(case["id"], status="executed")
+            appeal = rules.create_appeal(rules.get_case(case["id"]), None, "编号测试", ticket["id"])
+            event = events.add("active", "manual", "case", str(case["id"]), {}, "staff:fixture")
+            self.assertTrue(all(row["no"] for row in (ticket, case, appeal, event)))
+            self.assertIsNone(events.add("active", "manual", "case", str(case["id"]), {}, "staff:fixture"))
+            return [row["no"] for row in (ticket, case, appeal, event)]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            records = list(pool.map(create, (1, 2)))
+        numbers = {number for row in records for number in row}
+        self.assertEqual(len(numbers), 8)
+        self.assertNotIn(deleted["no"], numbers)
+
     def test_signature_replay_and_idempotency(self):
         body = {"event_id": "sig-1", "type": "user.upsert", "data": {"id": "sig-user"}}
         self.assertEqual(self.signed("acme", "POST", "/v1/events", body).status_code, 200)

@@ -380,6 +380,18 @@ class D5ReviewSLA(unittest.TestCase):
         self.assertEqual(rules.get_case(c["id"])["status"], "executed")
         self.assertEqual([v["round"] for v in reviewops._votes(c["id"])], ["first", "second", "arbitration"])
 
+    def test_heavy_review_requires_another_eligible_admin(self):
+        from unittest.mock import patch
+
+        c = new_case("spam", final_penalty="ban")
+        with patch.object(main.config, "STAFF_TOKENS", "reviewer:reviewer:test-password-reviewer"):
+            r = self.client.post(f"/admin/api/cases/{c['id']}/approve", headers=headers("admin"), json={})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertIn("缺少另一位具备资格的管理员", r.json()["detail"])
+        self.assertFalse(reviewops._votes(c["id"]))
+        self.assertEqual(rules.get_case(c["id"])["status"], "pending_review")
+        rules.update_case(c["id"], status="closed_insufficient")
+
     def test_heavy_requested_on_normal_case_and_long_mute(self):
         c = new_case("spam")
         self.assertEqual(reviewops.tier(c), "ai_assisted")
