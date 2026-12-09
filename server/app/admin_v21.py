@@ -7,7 +7,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import adapters, db, outbox, platforms
+from . import adapters, db, lookup, outbox, platforms
 from .auth_deps import actor, perm
 
 router = APIRouter(prefix="/admin/api")
@@ -39,9 +39,9 @@ class PlatformEdit(BaseModel):
 def platform_list(staff: dict = Depends(perm("platform.read"))):
     counts = {r["platform_id"]: r["n"] for r in db.q("SELECT platform_id, COUNT(*) n FROM cases GROUP BY platform_id")}
     users = {r["platform_id"]: r["n"] for r in db.q("SELECT platform_id, COUNT(*) n FROM c_users GROUP BY platform_id")}
-    items = [{**p, "cases": counts.get(p["id"], 0), "users": users.get(p["id"], 0),
+    items = [{**p, "lookup": lookup.get_config(p["id"]), "cases": counts.get(p["id"], 0), "users": users.get(p["id"], 0),
               "adapter_state": adapters.state(p["id"]) if p["adapter"] == "http_readonly" else None} for p in platforms.listing()]
-    return {"platforms": items, "login_methods": platforms.login_methods(), "outbox": outbox.stats()}
+    return {"platforms": items, "login_methods": platforms.login_methods(), "outbox": outbox.stats(), "lookup": lookup.stats()}
 
 
 @router.post("/platforms")
@@ -78,3 +78,18 @@ def outbox_list(platform: str = "", status: str = "", staff: dict = Depends(perm
 @router.post("/platforms/outbox/{oid}/retry")
 def outbox_retry(oid: int, staff: dict = Depends(perm("platform.manage"))):
     return _call(outbox.retry, oid, actor(staff))
+
+
+class LookupIn(BaseModel):
+    lookup: dict
+
+
+@router.post("/platforms/{pid}/lookup")
+def platform_lookup(pid: str, body: LookupIn, staff: dict = Depends(perm("platform.manage"))):
+    """设置实时回查（研判时按需调用平台只读接口）。令牌只填环境变量名。空对象 = 关闭回查。"""
+    return _call(lookup.set_config, pid, body.lookup, actor(staff))
+
+
+@router.get("/platforms/lookup-calls")
+def platform_lookup_calls(platform: str = "", staff: dict = Depends(perm("platform.read"))):
+    return {"items": lookup.recent_calls(platform, 200), "stats": lookup.stats()}

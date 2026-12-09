@@ -254,6 +254,8 @@
 | POST | `/admin/api/platforms/{pid}/sync` | platform.manage | 只读拉取平台立即拉一次 |
 | GET | `/admin/api/platforms/outbox` | platform.read | 回推记录，可按 `platform`、`status` 筛选 |
 | POST | `/admin/api/platforms/outbox/{oid}/retry` | platform.manage | 重新投递已放弃的消息 |
+| POST | `/admin/api/platforms/{pid}/lookup` | platform.manage | V2.2 设置实时回查 `{"lookup": {...}}`，格式见 [INTEGRATION.md](INTEGRATION.md)「实时回查」。`{}` 表示关闭 |
+| GET | `/admin/api/platforms/lookup-calls` | platform.read | V2.2 实时回查记录，可按 `platform` 筛选 |
 
 platform.read 授予 admin、ops、governance_lead、auditor；platform.manage 只授予 admin。
 

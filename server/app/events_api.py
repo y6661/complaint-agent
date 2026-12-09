@@ -52,6 +52,7 @@ with db._lock:
 MAX_BODY = 256 * 1024
 SKEW = 300
 RATE_PER_MIN = 600
+LOOKUP_TRANSPORT = None  # 测试注入：实时回查的传输函数
 TYPES = ("user.upsert", "content.upsert", "message.upsert", "report.created", "appeal.created")
 _rate: dict = {}
 _rate_lock = threading.Lock()
@@ -189,6 +190,11 @@ def process(pid: str, ev) -> dict:
     if not isinstance(data, dict):
         raise HTTPException(400, "data 须为对象")
     digest = hashlib.sha256(json.dumps({"type": typ, "data": data}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    if typ == "report.created" and not db.one("SELECT 1 FROM platform_events WHERE platform_id=? AND event_id=?", (pid, eid)):
+        # 配置了实时回查的平台：先把被举报对象和举报人查回来（在事务外做网络请求；失败不影响建案）
+        from . import lookup
+        lookup.prefetch_report(pid, data.get("target") if isinstance(data.get("target"), dict) else {},
+                               str(data.get("reporter") or ""), LOOKUP_TRANSPORT)
     with _event_lock:  # 同一事件并发重放只处理一次
         old = db.one("SELECT body_sha256, result FROM platform_events WHERE platform_id=? AND event_id=?", (pid, eid))
         if old:

@@ -1658,22 +1658,29 @@ async function scEdit(name) {
 // ---------- V2.1 业务平台（多租户接入） ----------
 const PSTATUS = {active: "启用", disabled: "停用"}, OBST = {pending: "待投递", failed: "重试中", sent: "已送达", dead: "已放弃"};
 async function platformsView() {
-  const d = await api("/admin/api/platforms"), ob = await api("/admin/api/platforms/outbox");
+  const d = await api("/admin/api/platforms"), ob = await api("/admin/api/platforms/outbox"), lc = await api("/admin/api/platforms/lookup-calls");
   const mg = ME.perms.includes("platform.manage");
   single(`<h3>业务平台</h3><p class="muted">每个接入的业务系统是一个平台，数据按平台隔离（案件、用户、内容、检索、风险资产、导出都只落在本平台）。
       默认平台 default 是原有的小程序论坛。回推只发结论和建议动作（external_write=false），是否执行由平台自己决定。
       当前可用的终端用户登录方式：${esc(d.login_methods.join("、") || "无")}。</p>
-    <table><tr><th>ID</th><th>名称</th><th>状态</th><th>适配器</th><th>回调地址</th><th>案件</th><th>用户</th><th>密钥版本</th><th></th></tr>${d.platforms.map(p =>
+    <table><tr><th>ID</th><th>名称</th><th>状态</th><th>适配器</th><th>回调地址</th><th>实时回查</th><th>案件</th><th>用户</th><th>密钥版本</th><th></th></tr>${d.platforms.map(p =>
       `<tr><td>${esc(p.id)}</td><td>${esc(p.name)}</td><td>${esc(PSTATUS[p.status] || p.status)}</td><td>${esc(p.adapter)}${p.adapter_state ?
         `<div class="muted">上次拉取 ${esc(p.adapter_state.last_run || "-")} ${esc(p.adapter_state.last_error || "")}</div>` : ""}</td>
-       <td>${p.id === "default" ? "-" : esc(p.callback_url || "（平台主动拉取）")}</td><td>${p.cases}</td><td>${p.users}</td><td>${p.id === "default" ? "-" : p.key_version}</td>
+       <td>${p.id === "default" ? "-" : esc(p.callback_url || "（平台主动拉取）")}</td>
+       <td>${p.id === "default" ? "-" : p.lookup?.enabled ? esc((p.lookup.sources || []).map(x => x.name + "：" + x.resources.join("/")).join("；")) : '<span class="muted">未开启</span>'}</td><td>${p.cases}</td><td>${p.users}</td><td>${p.id === "default" ? "-" : p.key_version}</td>
        <td>${mg && p.id !== "default" ? `<button class="btn ghost" onclick="platformEdit('${esc(p.id)}')">修改</button>
+         <button class="btn ghost" onclick="platformLookup('${esc(p.id)}')">回查配置</button>
          <button class="btn ghost" onclick="platformRotate('${esc(p.id)}')">轮换密钥</button>
          <button class="btn ghost" onclick="platformToggle('${esc(p.id)}','${p.status === "active" ? "disabled" : "active"}')">${p.status === "active" ? "停用" : "启用"}</button>
          ${p.adapter === "http_readonly" ? `<button class="btn ghost" onclick="platformSync('${esc(p.id)}')">立即拉取</button>` : ""}` : ""}</td></tr>`).join("")}</table>
     ${mg ? `<div class="row"><input id="np-id" placeholder="平台 ID（小写字母开头）" style="width:180px"><input id="np-name" placeholder="名称" style="width:160px">
       <input id="np-cb" placeholder="回调地址 https://…（可空）" style="width:260px"><button class="btn" onclick="platformCreate()">新建平台</button></div>
       <div id="np-keys"></div>` : ""}
+    <h4>实时回查记录</h4><p class="muted">研判时按需调用平台只读接口的记录（最近 50 条）。${(lc.stats || []).map(x => `${esc(x.platform_id)} 共 ${x.n} 次，成功 ${x.ok}，平均 ${x.avg_ms} ms`).join("；")}</p>
+    <table><tr><th>时间</th><th>平台</th><th>案件</th><th>数据源</th><th>接口</th><th>对象</th><th>结果</th><th>耗时</th></tr>${lc.items.slice(0, 50).map(c =>
+      `<tr><td>${esc(c.created_at)}</td><td>${esc(c.platform_id)}</td><td>${esc(c.case_no)}</td><td>${esc(c.source)}</td><td>${esc(c.path)}</td>
+       <td>${esc(c.object_id)}</td><td>${c.ok ? `<span class="ok">${c.status === 404 ? "不存在" : "成功"}</span>` : `<span class="bad">${esc(c.error)}</span>`}</td><td>${c.ms} ms</td></tr>`).join("") ||
+      "<tr><td colspan=8 class=muted>暂无</td></tr>"}</table>
     <h4>回推消息</h4><p class="muted">${ob.stats.map(x => `${esc(x.platform_id)} ${esc(OBST[x.status] || x.status)} ${x.n}`).join("；") || "暂无"}</p>
     <table><tr><th>#</th><th>平台</th><th>类型</th><th>状态</th><th>尝试</th><th>下次</th><th>最近错误</th><th></th></tr>${ob.items.slice(0, 100).map(o =>
       `<tr><td>${o.id}</td><td>${esc(o.platform_id)}</td><td>${esc(o.kind)}</td><td>${esc(OBST[o.status] || o.status)}</td><td>${o.attempts}</td>
@@ -1708,6 +1715,16 @@ async function platformEdit(pid) {
   if (t === null) return;
   let b; try { b = JSON.parse(t); } catch (e) { alert("不是合法 JSON"); return; }
   await api(`/admin/api/platforms/${encodeURIComponent(pid)}`, {method: "POST", body: JSON.stringify(b)}); platformsView();
+}
+async function platformLookup(pid) {
+  const d = await api("/admin/api/platforms"), p = d.platforms.find(x => x.id === pid);
+  const sample = {enabled: true, sources: [{name: "main", base_url: "https://api.example.com/ca", token_env: pid.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_LOOKUP_TOKEN",
+    resources: ["users", "contents", "messages"]}], timeout_s: 8, max_calls_per_case: 30, rate_per_minute: 120};
+  const t = prompt(`${pid} 的实时回查配置（JSON；token_env 填环境变量名，不要填令牌本身；填 {} 关闭）`,
+    JSON.stringify(p.lookup && Object.keys(p.lookup).length ? p.lookup : sample));
+  if (t === null) return;
+  let b; try { b = JSON.parse(t); } catch (e) { alert("不是合法 JSON"); return; }
+  await api(`/admin/api/platforms/${encodeURIComponent(pid)}/lookup`, {method: "POST", body: JSON.stringify({lookup: b})}); platformsView();
 }
 async function platformSync(pid) {
   const r = await api(`/admin/api/platforms/${encodeURIComponent(pid)}/sync`, {method: "POST"}); alert(JSON.stringify(r, null, 1)); platformsView();
