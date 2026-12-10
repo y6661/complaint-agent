@@ -3,10 +3,12 @@
     python distribution/build.py                 # 用 HEAD，输出到 dist/
     python distribution/build.py --ref v2.3.0 --output dist
 
-产出两个 ZIP，文件名带产品版本（提交号打印在输出里，写进 Release 说明）：
+产出三个 ZIP，文件名带产品版本（提交号打印在输出里，写进 Release 说明）：
 - ComplaintAgent-Source-<版本>.zip：完整服务源码（方案 A；用 start-ab.bat 启动就是 A+B，B 影子运行）。
 - ComplaintAgent-Plan-B-Source-<版本>.zip：方案 B 独立版，只有 research/plan_b + LICENSE +
   distribution/plan-b 下的 README.md、run-b.bat，只用 Python 标准库。
+- ComplaintAgent-B-Core-<版本>.zip：B 调查内核独立包（不带平台和后台）：b_core + 推理引擎 research/plan_b（不含测试）+
+  examples/b_core + distribution/b-core 下的说明、示例脚本、.env.example，只用 Python 标准库。
 每个 ZIP 旁边写一个 .sha256。
 文件名、内容、时间和属性都固定；压缩字节取决于 zlib 版本，不同机器的 Python 自带 zlib 不同时校验码仍可能不同。
 """
@@ -77,9 +79,22 @@ def main(argv=None) -> int:
     name_b = f"ComplaintAgent-Plan-B-Source-{version}.zip"
     d2 = write_zip(out / name_b, b)
 
+    top = "b-core"
+    core = [(f"{top}/{p}", blob(a.ref, p)) for p in files_at(a.ref, "b_core")]
+    core += [(f"{top}/{p}", blob(a.ref, p)) for p in files_at(a.ref, "research/plan_b")
+             if p.endswith(".py") and not Path(p).name.startswith("test_")]
+    core += [(f"{top}/{p}", blob(a.ref, p)) for p in files_at(a.ref, "examples/b_core")]
+    core += [(f"{top}/LICENSE", blob(a.ref, "LICENSE")),
+             (f"{top}/README.md", blob(a.ref, "distribution/b-core/README.md")),
+             (f"{top}/run-example.bat", blob(a.ref, "distribution/b-core/run-example.bat")),
+             (f"{top}/.env.example", blob(a.ref, "distribution/b-core/env.example"))]
+    name_core = f"ComplaintAgent-B-Core-{version}.zip"
+    d3 = write_zip(out / name_core, core)
+
     print(f"commit {sha}")
     print(f"{name_full}  {len(full)} files  sha256 {d1}")
     print(f"{name_b}  {len(b)} files  sha256 {d2}")
+    print(f"{name_core}  {len(core)} files  sha256 {d3}")
     return 0
 
 
