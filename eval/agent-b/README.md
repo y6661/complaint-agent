@@ -8,6 +8,7 @@
 |---|---|
 | `data/batch_01..20.jsonl` | 1000 条合成举报案件，20 批 × 50 条，每条带标准答案 `truth` |
 | `tools/gen/` | 生成器：`gen.py`（主程序）、`catalog.py`（场景、规则、举报理由）、`banks.py`（原文素材）、`variety.py`（模板 × 词槽扩充，版权案例的原作） |
+| `reviewed/pilot50-aris.jsonl` | 平台负责人 2026-12-10 人工复核的 50 条标准答案（含备注），比生成的标准答案可靠，改 B 后用它回归：`--truth ../eval/agent-b/reviewed/pilot50-aris.jsonl` |
 | `tools/validate.py` | 格式和一致性检查（字段、引用、时间顺序、标准答案自洽） |
 | `results/2026-12-10-300/report.md` | 300 条 A/B 对比报告（`server/tools/ab_eval.py` 生成） |
 | `results/2026-12-10-300/cost.csv` | 每案的模型调用次数、输入输出 tokens、模型耗时、费用（`server/tools/ab_cost.py` 生成） |

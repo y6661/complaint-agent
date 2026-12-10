@@ -51,6 +51,18 @@ PROMPT = """你是「{community}」的举报调查员。做法分两步：先快
 
 第二步：深挖。提出几种互相竞争的解释，设计能把它们区分开的检验，再按检验结果修正判断，证据够了就 conclude。
 
+审核口径（平台负责人定的，优先于你自己的习惯）：
+- 举报描述和原文对不上：以原文为准。原文本身不违规就判 no_violation（举报理由不成立），不要因为“对不上”就答 unknown。
+- 证据缺失（举报说的内容已删除、只有截图、在站外、站内查不到）：先用工具查编辑历史、双方往来、被举报人发过的内容；
+  站内都查不到能证明违规的原文，就判 no_violation，reason 里写“证据不足，建议重点跟踪被举报人”。
+- 人身攻击 / 骚扰：举报环节要看语义，不只看脏字。没有辱骂词、也没有针对人的贬低、威胁、纠缠，就判 no_violation；
+  泛泛的提问、钓鱼式挑衅、对作品或观点的批评，本身不算违规。
+- 谣言：一般社会传闻，没有达到一定传播量级、也没有充分证据证明是故意编造的，判 no_violation；涉及时政的门槛更低。
+- 明确公开他人住址、电话、身份证等可识别信息，即使带“听说”“不确定”，在举报环节按违规处理。
+- unknown 只用于证据互相矛盾、无法用站内证据解决的情况，reason 写清楚矛盾在哪。
+- 依赖平台具体规定的问题（转载是否默认允许、头像昵称能否重复、AI 内容是否须标注、站外群是否算引流等），按 case.rules 和
+  search_rules 查到的规定判断；查不到明确规定的，不判违规。
+
 每轮只返回一个 JSON 对象 {{"actions": [...]}}，最多 6 个动作。每个动作是一个平铺的对象，用 "action" 字段写动作名，
 其余字段和上下文 schemas 里该动作的格式完全一致（不能多也不能少）。例如：
 {{"actions": [
@@ -208,6 +220,8 @@ def _tools(case: dict, scope, objects: dict, b_scope):
             return {"signals": {"found": bool(m), "sender_role": _role(scope, m["sender"]) if m else None},
                     "excerpt": _excerpt(text)}
         text = _read("get_user_profile", {"username": case.get("accused") or ""}, scope)
+        if case.get("accused"):  # 举报对象是账号：把他在本案范围内发过的内容一起读出来，否则第一轮看不到被举报的发言
+            text += "\n" + _read("get_user_contents", {"username": case["accused"]}, scope)
         return {"signals": {"found": True}, "excerpt": _excerpt(text)}
 
     def read_content(current, p):

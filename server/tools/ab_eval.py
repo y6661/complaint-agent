@@ -47,6 +47,8 @@ def parse_args(argv=None):
     p.add_argument("--resume", action="store_true", help="跳过 --out/results.jsonl 里已有的案件")
     p.add_argument("--reuse-a", default="", help="只重跑 B：A 的结论和 tokens 取自这份旧 results.jsonl，A 不再调用模型"
                    "（报告里的“流程最终去向”因此不可用）")
+    p.add_argument("--truth", default="", help="人工复核过的标准答案（如 ../eval/agent-b/reviewed/pilot50-aris.jsonl）："
+                   "只跑其中的案件，并用它替换数据里自带的 truth 打分；配合 --report-only 可给旧结果重新打分")
     p.add_argument("--report-only", action="store_true", help="不跑案件，只用 --out/results.jsonl 里已完成的结果重出报告")
     return p.parse_args(argv)
 
@@ -83,6 +85,25 @@ def load_cases(path: Path) -> list[dict]:
                 except json.JSONDecodeError as e:
                     raise SystemExit(f"{f.name} 第 {i} 行不是合法 JSON：{e}")
     return out
+
+
+def load_truth(path: str) -> dict:
+    """人工复核的标准答案：case_id → {decision, acceptable, note}。"""
+    out = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            r = json.loads(line)
+            out[r["case_id"]] = r
+    return out
+
+
+def reviewed(truth: dict, label: dict | None) -> dict:
+    """用人工结论替换生成的 truth；规则编号只在人工也判违规时保留。"""
+    if not label:
+        return truth
+    return {**truth, "decision": label["decision"], "acceptable": list(label.get("acceptable") or []),
+            "rule_id": truth.get("rule_id") if label["decision"] == "violation" else None,
+            "explanation": "人工复核：" + (label.get("note") or ""), "source": "reviewed"}
 
 
 def pick(cases: list[dict], limit: int, seed: int) -> list[dict]:
@@ -145,6 +166,7 @@ def import_case(c: dict) -> tuple[int, str]:
 
 
 REUSE_A = None  # --reuse-a：case_id → 旧结果行
+TRUTH = {}  # --truth：case_id → 人工复核结论
 
 
 # ---------- 占位模型（--offline） ----------
@@ -365,7 +387,9 @@ def needs_redo(r: dict) -> bool:
 # ---------- 主程序 ----------
 
 def main():
-    global REUSE_A
+    global REUSE_A, TRUTH
+    if ARGS.truth:
+        TRUTH = load_truth(ARGS.truth)
     if ARGS.offline:
         investigator.investigate = offline_a
         agent_b.PLANNER = offline_b
@@ -385,6 +409,8 @@ def main():
             if line.strip():
                 r = json.loads(line)
                 rows[r["case_id"]] = r
+        if TRUTH:
+            rows = {k: {**r, "truth": reviewed(r["truth"], TRUTH[k])} for k, r in rows.items() if k in TRUTH}
         good = [r for r in rows.values() if "error" not in r and not needs_redo(r)]
         (OUT / "report.md").write_text(summarize(good), encoding="utf-8")
         print(f"已完成 {len(good)} 条，报告：{OUT / 'report.md'}")
@@ -393,6 +419,8 @@ def main():
     if ARGS.ids:
         want = set(ARGS.ids.split(","))
         cases = [c for c in cases if c["case_id"] in want]
+    if TRUTH:
+        cases = [{**c, "truth": reviewed(c.get("truth") or {}, TRUTH[c["case_id"]])} for c in cases if c["case_id"] in TRUTH]
     cases = pick(cases, ARGS.limit, ARGS.seed)
     if REUSE_A is not None:
         cases = [c for c in cases if c["case_id"] in REUSE_A]  # 只跑旧结果里有 A 的案件
