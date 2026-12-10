@@ -12,7 +12,7 @@ python -m research.plan_b --evaluate-cognition
 python -m unittest research.plan_b.test_engine research.plan_b.test_adaptive research.plan_b.test_reasoning research.plan_b.test_cognition -v
 ```
 
-演示使用离线模拟回调，不调用付费模型。本包的 `research/plan_b` 和主线 `main` 完全一致（V2.2.0），48 项专项测试通过。
+演示使用离线模拟回调，不调用付费模型。本包的 `research/plan_b` 和主线 `main` 完全一致（V2.3.0），48 项专项测试通过。
 
 ## 离线快照调查
 

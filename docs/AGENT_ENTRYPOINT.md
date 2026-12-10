@@ -37,7 +37,8 @@
 
 ## 2. 当前代码版本与接手检查
 
-- 版本：`main` 当前是 **V2.2.0**（2026-12-10，`server/app/version.py`：`VERSION="2.2.0"`、`SCHEMA=22`），仓库 https://github.com/y6661/complaint-agent
+- 版本：`main` 当前是 **V2.3.0**（2026-12-10，`server/app/version.py`：`VERSION="2.3.0"`、`SCHEMA=22`），仓库 https://github.com/y6661/complaint-agent
+- **V2.3.0**（PR #23–#28）：B 调查 Agent 改成“先快判、再深挖”，写入负责人的审核口径和后续建议（`follow_up`），查证必须能区分对立假设；按负责人人工复核的 50 条答案 A 38、旧 B 26、新 B 48，每案 0.013 元。口径是看着这 50 条写的，分数偏乐观，还需新考试集；B 仍是影子。数据结构不变（`SCHEMA=22`）。见 `eval/agent-b/README.md`。
 - **V2.2.0**（PR #15–#21 及本版维护）：
   - 管理端 C 方案改版 + 深色模式 + 精简菜单（只改 `server/admin/index.html` 外壳与样式）；
   - 平台实时回查 `app/lookup.py`：研判时按需只读调用业务平台接口，令牌只从环境变量读，不给模型；
@@ -157,7 +158,7 @@ Batch 1 起 `APP_ENV` 默认是 `production`：生产要求至少 16 位的 `ADM
 3. 时间外验证（P0-3）：Batch 2 的数据集带时间外推划分、评测按 oot 出数，但还没有真实数据可评。LLM 侧指标未测（P0-4）。
 4. 后台鉴权（P0-5）：Batch 1 改为会话登录 + 对象级授权，尚未合并。定时调度、微信登录未按生产配置（P0-6、P0-7）。
 
-5. B 调查 Agent 还没达到替换 A 的标准（2026-12-10，300 条合成数据：B 74% / A 75%，B 一半答“拿不准”，每案费用约 A 的 3 倍）。数组参数被拒的修复（`agent_b.normalize`）还没用真实模型验证。见 `eval/agent-b/README.md`。
+5. B 调查 Agent 仍是影子运行。V2.3.0 的快判版在 50 条人工复核案件上 48/50（A 38/50），每案 0.013 元，但口径是看着这 50 条写的，还需要 B 没见过的新考试集验证；深挖只在搬运类事实问题上真正起作用。见 `eval/agent-b/README.md`。
 
 完整清单与验收标准见 [05_KNOWN_ISSUES_AND_ROADMAP.md](05_KNOWN_ISSUES_AND_ROADMAP.md)。
 

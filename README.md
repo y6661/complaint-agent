@@ -5,17 +5,17 @@
 
 > **一句话理解：规则做确定的事；剩下的交给研判 Agent；Agent 只给意见，处罚永远由人确认。** 主线有两个研判 Agent：A（按场景研判，当前生效）和 B（开放式调查，当前影子运行，和 A 对比）。
 
-[下载 V2.2.0](https://github.com/y6661/complaint-agent/releases/tag/v2.2.0) · [下载说明](distribution/README.md) · [安装与部署](docs/INSTALL.md) · [业务平台接入](docs/INTEGRATION.md) · [A/B 对比评测](eval/agent-b/README.md) · [更新日志](CHANGELOG.md)
+[下载 V2.3.0](https://github.com/y6661/complaint-agent/releases/tag/v2.3.0) · [下载说明](distribution/README.md) · [安装与部署](docs/INSTALL.md) · [业务平台接入](docs/INTEGRATION.md) · [A/B 对比评测](eval/agent-b/README.md) · [更新日志](CHANGELOG.md)
 
 ## 下载
 
-当前版本 **V2.2.0**（2026-12-10）。
+当前版本 **V2.3.0**（2026-12-10）：B 调查 Agent 改成“先快判、再深挖”，按人工复核答案 50 条判对 48 条，每案约 0.013 元，见下面的 [A/B 对比评测](#ab-对比评测)。
 
 | 版本 | 下载 | 是什么 |
 |---|---|---|
-| **Windows 安装包** | [ComplaintAgent-Setup-2.2.0-x64.exe](https://github.com/y6661/complaint-agent/releases/download/v2.2.0/ComplaintAgent-Setup-2.2.0-x64.exe)（[SHA-256](https://github.com/y6661/complaint-agent/releases/download/v2.2.0/ComplaintAgent-Setup-2.2.0-x64.exe.sha256)） | 完整服务（方案 A），自带 Python，Windows 10 / 11 64 位 |
-| **完整源码（A，含 A+B）** | [ComplaintAgent-Source-2.2.0.zip](https://github.com/y6661/complaint-agent/releases/download/v2.2.0/ComplaintAgent-Source-2.2.0.zip) | 和安装包同一份代码。`start.bat` 启动是 A；`start-ab.bat` 启动是 A+B（B 影子运行，和 A 对比） |
-| **方案 B 独立版** | [ComplaintAgent-Plan-B-Source-2.2.0.zip](https://github.com/y6661/complaint-agent/releases/download/v2.2.0/ComplaintAgent-Plan-B-Source-2.2.0.zip) | 只有 B 调查引擎，只用 Python 标准库，离线演示和研究用 |
+| **Windows 安装包** | [ComplaintAgent-Setup-2.3.0-x64.exe](https://github.com/y6661/complaint-agent/releases/download/v2.3.0/ComplaintAgent-Setup-2.3.0-x64.exe)（[SHA-256](https://github.com/y6661/complaint-agent/releases/download/v2.3.0/ComplaintAgent-Setup-2.3.0-x64.exe.sha256)） | 完整服务（方案 A），自带 Python，Windows 10 / 11 64 位 |
+| **完整源码（A，含 A+B）** | [ComplaintAgent-Source-2.3.0.zip](https://github.com/y6661/complaint-agent/releases/download/v2.3.0/ComplaintAgent-Source-2.3.0.zip) | 和安装包同一份代码。`start.bat` 启动是 A；`start-ab.bat` 启动是 A+B（B 影子运行，和 A 对比） |
+| **方案 B 独立版** | [ComplaintAgent-Plan-B-Source-2.3.0.zip](https://github.com/y6661/complaint-agent/releases/download/v2.3.0/ComplaintAgent-Plan-B-Source-2.3.0.zip) | 只有 B 调查引擎，只用 Python 标准库，离线演示和研究用 |
 
 安装包没有代码签名，下载后先核对 SHA-256。各版本的启动方式见 [下载说明](distribution/README.md)。
 
@@ -54,7 +54,58 @@ flowchart TD
 | 状态 | **生效**，决定案件去向 | **影子**，`AGENT_B_SHADOW=1` 时在 A 之后再查一遍，结论只写 `agent_b_shadow` 表做对比 |
 | 计划 | 保留，可随时切回 | 三步替换 A：①影子（当前）②难判案件走 B ③默认 B。第 ② 步等 B 达标后再做 |
 
-## A/B 对比评测（2026-12-10）
+## A/B 对比评测
+
+### 最新：50 条人工复核答案（2026-12-10，V2.3.0）
+
+从 1000 条合成案件里按类别抽 50 条，由平台负责人逐条人工判定正确答案（31 条不违规、19 条违规，[`eval/agent-b/reviewed/pilot50-aris.jsonl`](eval/agent-b/reviewed/pilot50-aris.jsonl)）。A 和旧 B（V2.2.0）用下面 300 条评测时的结果，新 B 用 V2.3.0 代码重跑。模型 `deepseek-flash`，费用按高峰价（输入 2 元、输出 8 元 / 百万 tokens）。
+
+| 指标 | A 研判 | 旧 B（V2.2.0） | **新 B（V2.3.0）** |
+|---|---:|---:|---:|
+| 结论正确（按人工答案） | 38 / 50 | 26 / 50 | **48 / 50** |
+| 漏判（违规判成正常） | 0 | 0 | 0 |
+| 错判（正常判成违规） | 4 | 0 | 2 |
+| 回答“拿不准” | 9 | 25 | **0** |
+| 每案费用 | 0.037 元 | 0.108 元 | **0.013 元** |
+| 每案模型耗时（平均） | 6.8 秒 | 14.2 秒 | **2.3 秒** |
+| 每案模型调用次数 | 4.7 | 7.2 | **1.1** |
+
+新 B 错的 2 条：S0030（“老城区的人是不是都不太讲理？”，人工判不违规，B 按“群体整体贬低”判违规）、S0038（熟人私信借钱，人工判现阶段不违规 + 监测，B 判诈骗）。
+
+**新 B 改了什么**（详见 [CHANGELOG](CHANGELOG.md)）
+
+- **先快判、再深挖**：开查前由程序读好原文、楼层和双方往来；证据够就第一轮直接下结论（50 条里 45 条），只有语境依赖、描述与原文对不上、证据矛盾时才提假设、做查证。
+- **写入审核口径**：负责人复核 50 条后定的规则，例如“举报描述和原文不符以原文为准”“站内查不到证据判不违规并建议监测”“威胁要有具体指向”“对地域等群体的整体贬低算违规”。
+- **后续建议**：结论可以带“持续监测被举报人”“给举报人风险提示”（影子模式只记录不执行）。
+- **查证要真起作用**：同一次查证必须能区分对立的假设，规则检索只当背景资料；深挖的结论要写明依据哪个假设。
+
+**同一套 50 条上的逐次改进**
+
+| 轮次 | 改动 | B 正确 | 每案费用 | 平均耗时 | 调用次数 | 第一轮下结论 | 拿不准 | 深挖 / 结论有查证支撑 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 旧 B | V2.2.0 | 26 | 0.108 元 | 14.2 秒 | 7.2 | — | 25 | — |
+| b2 | 先快判、再深挖 | 47 | 0.018 元 | 3.1 秒 | 1.6 | 30 | 3 | — |
+| b3 | + 审核口径 | 48 | 0.015 元 | 2.4 秒 | 1.3 | 39 | 1 | — |
+| b4 | + 后续建议 | 48 | 0.016 元 | 2.5 秒 | 1.4 | 39 | 1 | — |
+| b5 | + 查证必须能区分假设 | 47 | 0.012 元 | 2.0 秒 | 1.1 | 47 | 0 | 2 / 0 |
+| b6 | + 口径修正（V2.3.0） | 48 | 0.013 元 | 2.3 秒 | 1.1 | 45 | 0 | 3 / 3 |
+
+所有轮次都按同一份人工答案（最终版）打分。
+
+**怎么看这组数字**
+
+- **答案可靠，但分数偏乐观**：50 条答案是负责人亲自复核的，比生成的标准答案可靠；但审核口径也是看着这 50 条写的，相当于开卷考试。
+- **单次运行有波动**：同一版本跑两次结果会不同。S0038 相关口径没改过，b4、b5 判对，b6 又判错。50 条上差一两条，不能说明某个改动的好坏。
+- **还要用新考试集验证**：需要一批 B 没见过、经人工复核的新案件，才能说明 B 真实的正确率。
+- **深挖还很少起作用**：提假设、做查证只在 3 条搬运类案件上真正决定了结论；威胁、骚扰这类看语义的案件仍然靠快判。让查证能回答语义问题（例如判例检索）是下一步。
+- **B 仍然是影子运行**：A 决定案件去向，B 只记录结论做对比。
+
+报告和每案费用见 [`eval/agent-b/results/2026-12-10-pilot50/`](eval/agent-b/results/2026-12-10-pilot50/report.md)。
+
+### 早先：300 条，按生成的标准答案打分（V2.2.0 的旧 B）
+
+下面是 V2.2.0 发布时的结果，B 是改版前的旧 B。打分用的是生成器自带的标准答案，它和人工判断在那 50 条里有 17 条不一致，所以只作参考。
+
 
 **测试数据**：1000 条合成举报，每条是一个完整的小论坛现场（用户、帖子、评论、私信、编辑历史、历史处罚）加标准答案，覆盖 11 类违规（含“无违规”和“规则没写到”）、三档难度、23 种陷阱（反讽玩笑、恶意举报、举报场景选错、证据不足、提示词注入等）。数据、生成器和检查脚本在 [`eval/agent-b/`](eval/agent-b/README.md)，可以重新生成。全部是编造的，不含真实用户信息。
 
@@ -87,7 +138,7 @@ flowchart TD
 - **贵、慢**：每案费用约 A 的 3 倍（高峰价 0.110 元比 0.036 元，闲时半价），模型耗时约 2 倍，调用 7.3 次比 4.6 次。
 - **提议重复多**：模型 3645 次提议被程序拒掉，大多是重复的任务和假设。
 
-**结论**：B 在“宁可交人工也不误判”上更好，难案更强，但还没到能替换 A 的标准，暂时保持影子运行。合成数据只说明两个 Agent 在这套题上的相对表现，不代表线上效果。完整报告、每案费用、复现命令见 [eval/agent-b/README.md](eval/agent-b/README.md)。
+**当时的结论**：旧 B 在“宁可交人工也不误判”上更好，难案更强，但还没到能替换 A 的标准，暂时保持影子运行。合成数据只说明两个 Agent 在这套题上的相对表现，不代表线上效果。完整报告、每案费用、复现命令见 [eval/agent-b/README.md](eval/agent-b/README.md)。
 
 ## 能力与验证状态
 
@@ -97,7 +148,7 @@ flowchart TD
 | 平台身份、租户隔离、标准事件接口（V2.1） | 生效 | 自动化测试 | 和真实第三方平台联调 |
 | 平台实时回查（V2.2） | 生效（需配置） | 自动化测试，模拟平台 | 真实平台接口 |
 | 平台已有规则引擎 / 判例库（V2.2） | 默认影子 | 自动化测试，模拟引擎 | 真实引擎 |
-| B 调查 Agent | 影子 | 48 项专项测试 + 9 项接入测试；300 条合成案件真实模型对比 | 真实业务数据；最新格式修复未经真实模型重跑 |
+| B 调查 Agent | 影子 | 专项测试 + 接入测试；300 条合成案件真实模型对比（旧 B）；50 条人工复核案件 48/50（新 B） | B 没见过的新考试集；真实业务数据 |
 | Windows 安装包 | 发布 | 开发机隔离沙箱端到端检查 | 全新 Windows 虚拟机、SmartScreen / 杀毒软件 |
 | Docker | 有配置 | — | 实际构建和运行 |
 
@@ -122,7 +173,7 @@ flowchart TD
 | [下载与启动说明](distribution/README.md) | 三个下载包的环境要求和启动命令 |
 | [安装、升级与卸载](docs/INSTALL.md) | Windows 安装包、Docker、源码部署和数据升级 |
 | [业务平台接入指南](docs/INTEGRATION.md) | 标准事件接口、平台创建、实时回查、外部引擎 |
-| [A/B 对比评测](eval/agent-b/README.md) | 测试数据、生成器、300 条结果、复现命令 |
+| [A/B 对比评测](eval/agent-b/README.md) | 测试数据、生成器、人工复核的 50 条和 300 条结果、复现命令 |
 | [Agent 开发交接入口](docs/AGENT_ENTRYPOINT.md) | 不可变更约束、阅读顺序、代码入口、已否决方案 |
 | [V2.1 平台实现与验证边界](docs/V21_PLATFORM.md) | 平台接入逐项清单 |
 | [更新日志](CHANGELOG.md) | 版本变更记录 |
@@ -144,7 +195,7 @@ flowchart TD
 
 ### 交接文档（接手开发请从这里开始）
 
-当前版本为 V2.2.0（见 [CHANGELOG.md](CHANGELOG.md)）。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
+当前版本为 V2.3.0（见 [CHANGELOG.md](CHANGELOG.md)）。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](docs/AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
 
 | 文档 | 用途 |
 |---|---|
@@ -158,7 +209,7 @@ flowchart TD
 
 ### 快速体验（方案 A）
 
-- **Windows 安装包**：普通 Windows 用户优先使用 [v2.2.0 Release](https://github.com/y6661/complaint-agent/releases/tag/v2.2.0)，无需另装 Python。安装与首次配置见 [安装说明](docs/INSTALL.md)。
+- **Windows 安装包**：普通 Windows 用户优先使用 [v2.3.0 Release](https://github.com/y6661/complaint-agent/releases/tag/v2.3.0)，无需另装 Python。安装与首次配置见 [安装说明](docs/INSTALL.md)。
 - **源码免 Key 演示**：Windows 在仓库根目录双击 `demo.bat`。首次运行需要本机 Python 和联网安装依赖；脚本使用独立演示数据目录，不调用模型。后台地址与演示账号会在控制台显示。
 - **源码正式服务**：按 [安装说明](docs/INSTALL.md) 配置后运行 `start.bat`。需要模型研判时再配置模型凭据；不要把密钥提交到仓库。
 
