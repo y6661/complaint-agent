@@ -1701,7 +1701,7 @@ async function onboardingView() {
       用户、帖子和私信原文。令牌只保存在本机，不给模型、不进审计。平台需要实现的只读接口见 docs/INTEGRATION.md。</p>
       ${d.platforms.length ? `<table><tr><th>平台</th><th>已接入</th><th>规则引擎 / 向量库</th><th>令牌</th></tr>${d.platforms.map(p =>
         `<tr><td>${esc(p.name)}（${esc(p.id)}）</td><td>${esc(p.resources.map(r => OB_RES[r] || r).join("、") || "未接入")}</td>
-         <td>${p.external_mode ? (p.external_mode === "active" ? "生效：参与分流，B 可查" : "影子：只记录对比") : "-"}</td><td>${p.token_set ? "已保存" : '<span class="bad">缺少</span>'}</td></tr>`).join("")}</table>` : ""}
+         <td>${p.external_mode ? (p.external_mode === "active" ? "生效：参与分流，B 可查" : "影子：只记录对比") : "-"}</td><td>${!p.resources.length ? "-" : p.token_set ? "已保存" : '<span class="bad">缺少</span>'}</td></tr>`).join("")}</table>` : ""}
       ${mg ? `<div class="row"><input id="obId" placeholder="平台 ID，如 shop（小写字母开头）" style="width:220px"><input id="obName" placeholder="平台名称" style="width:160px"></div>
         <div class="row"><input id="obUrl" placeholder="只读接口地址 https://…" style="width:320px"><input id="obTok" type="password" autocomplete="off" placeholder="只读令牌（已保存过可留空）" style="width:220px"></div>
         <div class="row">${Object.entries(OB_RES).map(([k, v]) => `<label><input type="checkbox" class="obRes" value="${k}" ${k !== "users" ? "checked" : ""}> ${esc(v)}</label>`).join(" ")}</div>
