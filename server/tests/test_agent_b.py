@@ -203,6 +203,17 @@ class AgentBCase(unittest.TestCase):
         self.assertEqual(len(report["hypotheses"]), len(rounds) - 2)  # 最后两轮只收结论
         self.assertIsNone(report["conclusion"])
 
+    def test_follow_up_suggestions_kept(self):
+        def plan(ctx):
+            ref = next(r for r, e in ctx["evidence"].items() if e["tool"] == "read_target")
+            return {"actions": [{"action": "conclude", "decision": "no_violation", "rule": "", "reason": "疑似借钱诈骗，现阶段不违规",
+                                 "hypotheses": [], "support": [ref], "counter": [], "quotes": [],
+                                 "follow_up": ["watch_accused", "warn_reporter", "ban_now"]}]}
+        case = rules.get_case(self.new_case()["id"])
+        report = agent_b.investigate(case, plan)
+        self.assertEqual(report["conclusion"]["follow_up"], ("watch_accused", "warn_reporter"))  # 不认识的建议丢掉
+        self.assertEqual(agent_b.to_verdict(case, report)["follow_up"], ["watch_accused", "warn_reporter"])
+
     def test_admin_api(self):
         client = TestClient(app)
         res = client.get("/admin/api/agent-b/shadow", headers={"X-Admin-Token": "test-admin-token"})
