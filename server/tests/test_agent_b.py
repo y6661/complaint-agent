@@ -280,6 +280,18 @@ class AgentBCase(unittest.TestCase):
         self.assertEqual(report["conclusion"]["decision"], "no_violation")
         self.assertEqual(report["conclusion"]["dropped_quotes"], 1)
 
+    def test_yes_no_signal_compares_with_numbers(self):
+        def plan(ctx):
+            if not ctx["hypotheses"]:
+                return {"actions": [self._hyp("内容还在", "keeps"), self._hyp("内容已被删除", "deleted"),
+                                    {"action": "task", "tool": "read_target", "arguments": {}, "checks": [
+                                        {"hypothesis": "H1", "signal": "found", "op": "ge", "expected": 1, "explains": []},
+                                        {"hypothesis": "H2", "signal": "found", "op": "eq", "expected": 0, "explains": []}]}]}
+            return {"actions": [self._conclude(ctx, ["H1"])]}
+        report = agent_b.investigate(rules.get_case(self.new_case()["id"]), plan)
+        status = {h["id"]: h["status"] for h in report["hypotheses"]}
+        self.assertEqual(status, {"H1": "supported", "H2": "contradicted"})
+
     def test_admin_api(self):
         client = TestClient(app)
         res = client.get("/admin/api/agent-b/shadow", headers={"X-Admin-Token": "test-admin-token"})

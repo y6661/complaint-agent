@@ -607,6 +607,8 @@ class CognitiveInvestigation:
         self.assessed.clear()
         for key, signal, operator, expected, explains in task.checks:
             observed = entry["signals"].get(signal)
+            if type(observed) is bool and type(expected) in (int, float):
+                observed = int(observed)  # 是/否 信号按 1/0 比较（S0248：earlier_by_other 是布尔，预测写成 ≥1）
             numeric = type(observed) in (int, float) and type(expected) in (int, float)
             comparable = observed is not None and (numeric or (operator == "eq" and type(observed) is type(expected)))
             if not comparable:
