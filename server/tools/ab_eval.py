@@ -21,6 +21,7 @@ import datetime as dt
 import json
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -53,6 +54,7 @@ if ARGS:
     os.environ["DATA_DIR"] = str(OUT / "db")
     os.environ["SCHEDULER_ENABLED"] = "0"
     os.environ["AGENT_B_SHADOW"] = "1"
+    os.environ.setdefault("LLM_TRACE", "1")  # 评测库里逐步记下模型输入输出（llm_traces 表），正式环境默认不记
     if ARGS.offline:
         os.environ.setdefault("LLM_API_KEY", "offline")
     sys.path.insert(0, str(SERVER))
@@ -60,6 +62,7 @@ if ARGS:
 from app import agent_b, community as cm, db, investigator, platforms, rules  # noqa: E402
 
 LOCK = threading.Lock()
+TRANSIENT = re.compile(r"^(APITimeoutError|APIConnectionError|RateLimitError|InternalServerError)")
 
 
 # ---------- 读数据 ----------
@@ -206,7 +209,8 @@ def run_one(c: dict) -> dict:
                         "rejections": [f"{x.get('action', '?')}｜{x.get('detail') or x.get('reason')}" for x in rep.get("rejections") or []]}
         row["tokens"] = {"a": tokens_for(case["no"], "investigate"), "b": tokens_for(case["no"], "investigate_b")}
         # 模型调用失败（余额不足、限流、网络）会被流程接住转人工，这里单独标成出错，续跑时会重做
-        bad = db.q("SELECT error FROM llm_calls WHERE ref=? AND ok=0 AND purpose IN ('investigate','investigate_b')", (case["no"],))
+        bad = [x for x in db.q("SELECT error FROM llm_calls WHERE ref=? AND ok=0 AND purpose IN ('investigate','investigate_b')",
+                               (case["no"],)) if not TRANSIENT.search(x["error"] or "")]  # 重试后成功的临时错误不算
         if bad:
             row["error"] = f"模型调用失败 {len(bad)} 次：{(bad[0]['error'] or '')[:160]}"
     except Exception as e:  # noqa: BLE001

@@ -76,6 +76,35 @@ def _log(kind, model, usage, ms, ok, cached=0, retries=0, err=""):
          (p, str(ref)[:60], model, kind, usage.get("prompt", 0), usage.get("completion", 0), ms, int(ok), cached, retries, err[:300], db.now()))
 
 
+TRACE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS llm_traces (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, purpose TEXT, ref TEXT, kind TEXT, step INTEGER,
+  input TEXT, output TEXT, created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_llm_traces ON llm_traces(ref, id);
+"""
+
+
+def _trace(kind: str, messages: list, output) -> None:
+    """LLM_TRACE=1 时逐次记下模型的输入（最后一条消息）和完整输出，用于评测时逐步回看。默认关闭：正式环境不留原文。"""
+    if config.env("LLM_TRACE", "0") != "1":
+        return
+    try:
+        p, ref = PURPOSE.get()
+        last = messages[-1] if messages else {}
+        content = last.get("content") if isinstance(last, dict) else last
+        with db._lock:
+            db._db.executescript(TRACE_SCHEMA)
+        n = db.one("SELECT COUNT(*) n FROM llm_traces WHERE ref=? AND purpose=?", (str(ref)[:60], p))["n"]
+        db.x("INSERT INTO llm_traces(purpose,ref,kind,step,input,output,created_at) VALUES(?,?,?,?,?,?,?)",
+             (p, str(ref)[:60], kind, n + 1,
+              json.dumps({"role": last.get("role") if isinstance(last, dict) else "", "content": content,
+                          "messages": len(messages)}, ensure_ascii=False, default=str)[:60_000],
+              json.dumps(output, ensure_ascii=False, default=str)[:60_000], db.now()))
+    except Exception:  # noqa: BLE001  记录失败不影响研判
+        pass
+
+
 _cache: dict = {}
 _cache_lock = threading.Lock()
 
@@ -133,6 +162,7 @@ class LLM:
         msg = resp.choices[0].message
         calls = [{"id": c.id, "name": c.function.name, "arguments": c.function.arguments or "{}"}
                  for c in (msg.tool_calls or [])]
+        _trace("chat", messages, {"content": msg.content or "", "tool_calls": calls})
         return LLMReply(content=msg.content or "", tool_calls=calls, usage=usage)
 
     def json(self, system: str, user: str) -> dict:
@@ -186,7 +216,9 @@ class LLM:
         _log("plan_b", self.model, {"prompt": getattr(usage, "prompt_tokens", 0) or 0,
                                     "completion": getattr(usage, "completion_tokens", 0) or 0},
              int((time.monotonic() - start) * 1000), True)
-        return json.loads(response.choices[0].message.content or "{}")
+        text = response.choices[0].message.content or "{}"
+        _trace("plan_b", kw["messages"], text)
+        return json.loads(text)
 
 
 def cost_stats(days: int = 30) -> list[dict]:
