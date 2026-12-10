@@ -40,10 +40,13 @@ class Watch(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.real_a = investigator.investigate
+        cls.real_llm = watch.llm_check  # 不调真实模型：没单独设定的测试一律当“拿不准”
+        watch.llm_check = lambda orig, item: {"decision": "uncertain", "reason": "测试", "quote": ""}
 
     @classmethod
     def tearDownClass(cls):
         investigator.investigate = cls.real_a
+        watch.llm_check = cls.real_llm
 
     def new_case(self, accused):
         Watch.N += 1
@@ -208,6 +211,72 @@ class Watch(unittest.TestCase):
         watch.start(rules.get_case(case["id"]), "B 建议", "agent_b", approve=False)
         self._post("scan_user_d", "加我 13812345678", at=watch._later(minutes=5))
         self.assertEqual(watch.scan(now=watch._later(minutes=10))["actions"], 0)
+
+    def test_check_log_keeps_reason_for_passed_items(self):
+        case, _ = self.new_case("scan_user_e")
+        watch.start(rules.get_case(case["id"]), "证据不足", "staff:x")
+        real = watch.llm_check
+        watch.llm_check = lambda orig, item: {"decision": "no_violation", "reason": "普通分享，没有针对任何人", "quote": ""}
+        try:
+            self._post("scan_user_e", "周末去拍了日落", at=watch._later(minutes=5))
+            out = watch.scan(now=watch._later(minutes=10))
+        finally:
+            watch.llm_check = real
+        self.assertEqual(out["reported"], 0)
+        checks = watch.active("scan_user_e")[0]["checks"]
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0]["result"], "passed")          # 放过的也留下判断和理由，之后可以回查
+        self.assertEqual(checks[0]["reason"], "普通分享，没有针对任何人")
+        self.assertEqual(checks[0]["layer"], "llm")
+
+    def test_llm_failure_goes_to_human_instead_of_slipping_through(self):
+        case, _ = self.new_case("scan_user_f")
+        watch.start(rules.get_case(case["id"]), "证据不足", "staff:x")
+        real = watch.llm_check
+        watch.llm_check = lambda orig, item: {"decision": "uncertain", "reason": "模型调用失败", "quote": "", "error": True}
+        try:
+            self._dm("scan_user_f", "lu_xiaolu", "你等着", at=watch._later(minutes=5))
+            out = watch.scan(now=watch._later(minutes=10))
+        finally:
+            watch.llm_check = real
+        self.assertEqual(out["errors"], 1)
+        evs = self._events("scan_user_f")
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0]["severity"], "normal")
+        self.assertIn("需人工查看", evs[0]["evidence"])
+        self.assertIn("监测需人工查看", self.actions(case))
+        self.assertEqual(watch.active("scan_user_f")[0]["checks"][0]["result"], "needs_human")
+
+    def test_late_arriving_data_is_still_checked(self):
+        case, _ = self.new_case("scan_user_g")
+        watch.start(rules.get_case(case["id"]), "证据不足", "staff:x")
+        watch.scan(now=watch._later(minutes=30))                  # 先扫一次，什么都没有
+        # 平台推送延迟：这条私信 10 分钟时发的，30 分钟扫完之后才推过来
+        self._dm("scan_user_g", "lu_xiaolu", "加我微信 13812345678 私聊", at=watch._later(minutes=10))
+        out = watch.scan(now=watch._later(minutes=35))
+        self.assertEqual(out["actions"], 1)
+        self.assertIn("13812345678", " ".join(e["evidence"] for e in self._events("scan_user_g")))
+        self.assertEqual(watch.scan(now=watch._later(minutes=40))["actions"], 0)  # 不重复扫
+
+    def test_content_before_watch_started_is_ignored(self):
+        case, _ = self.new_case("scan_user_h")
+        self._post("scan_user_h", "加我 13812345678", at="2000-01-01 00:00:00")
+        watch.start(rules.get_case(case["id"]), "证据不足", "staff:x")
+        self.assertEqual(watch.scan(now=watch._later(minutes=10))["actions"], 0)
+
+    def test_monitor_prompt_shares_policy_and_does_not_trust_report(self):
+        from app import agent_b, config
+        from app.policy import JUDGE_POLICY
+        self.assertIn(JUDGE_POLICY, watch.LLM_PROMPT)
+        self.assertIn(JUDGE_POLICY, agent_b.PROMPT.format(community=config.COMMUNITY_NAME))
+        self.assertIn("十天后你就知道了", watch.LLM_PROMPT)        # 含糊话不算威胁（S0169）
+        self.assertIn("没有被证实", watch.LLM_PROMPT)
+
+    def test_audit_says_who_chose_to_watch(self):
+        case, _ = self.new_case("watch_user_f")
+        watch.apply_follow_up(rules.get_case(case["id"]), ["watch_accused"], "staff:x")
+        row = db.one("SELECT * FROM audit WHERE case_id=? AND action='持续监测被举报人'", (case["id"],))
+        self.assertIn("审核员", str(row))
 
 
 if __name__ == "__main__":
