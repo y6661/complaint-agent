@@ -19,6 +19,7 @@ import datetime as dt
 import json
 import os
 import re
+import secrets
 import threading
 
 from . import config, db
@@ -183,7 +184,7 @@ def import_precedents(text: str, actor: str, platform: str = "default") -> dict:
         raise ValueError("没有内容")
     if len(lines) > PRECEDENT_MAX:
         raise ValueError(f"一次最多导入 {PRECEDENT_MAX} 条")
-    batch = "imp-" + dt.datetime.now().strftime("%Y%m%d%H%M%S")
+    batch = "imp-" + dt.datetime.now().strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3)
     ok, errors = 0, []
     for i, ln in enumerate(lines, 1):
         try:

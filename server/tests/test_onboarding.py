@@ -105,7 +105,8 @@ class Onboarding(unittest.TestCase):
         ])
         r = self.c.post("/admin/api/onboarding/precedents", headers=H, json={"text": text}).json()
         self.assertEqual((r["imported"], r["failed"]), (2, 2))
-        self.assertFalse(agent_b.precedents_available({"platform_id": "default"}))   # 待确认，B 还用不到
+        st = [x["status"] for x in db.q("SELECT status FROM vec_items WHERE json_extract(meta,'$.batch')=?", (r["batch"],))]
+        self.assertEqual(st, ["pending", "pending"])                                  # 待确认，B 还用不到
         ok = self.c.post(f"/admin/api/onboarding/precedents/{r['batch']}/approve", headers=H2)  # 另一人确认
         self.assertEqual(ok.json()["approved"], 2)
         self.assertFalse(ok.json()["self_approved"])
