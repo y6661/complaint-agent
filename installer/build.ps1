@@ -72,6 +72,10 @@ $pb = Join-Path $App 'research\plan_b'
 New-Item -ItemType Directory -Force $pb | Out-Null
 Get-ChildItem (Join-Path $Root 'research\plan_b') -Filter '*.py' | Where-Object { $_.Name -notlike 'test_*' } |
     ForEach-Object { Copy-Item $_.FullName $pb }
+# B investigation kernel (b_core, imported by server\app\agent_b.py from the install root).
+$bc = Join-Path $App 'b_core'
+New-Item -ItemType Directory -Force $bc | Out-Null
+Get-ChildItem (Join-Path $Root 'b_core') -Filter '*.py' | ForEach-Object { Copy-Item $_.FullName $bc }
 if ($Edition -eq 'b') {
     '{"edition": "b", "data": "ComplaintAgentB", "port": 8796}' | Set-Content -Encoding ascii (Join-Path $App 'edition.json')
 }
@@ -88,7 +92,7 @@ foreach ($k in @('PYTHONHOME', 'PYTHONPATH', 'DATA_DIR', 'CA_PACKAGED', 'APP_ENV
 }
 try {
     $env:DATA_DIR = $smoke; $env:CA_PACKAGED = '1'; $env:SCHEDULER_ENABLED = '0'
-    & $pyexe -c "import sys; sys.path.insert(0, r'$dst'); import app.main as m; from app import agent_b; import research.plan_b.cognition; from app.version import VERSION; assert VERSION == '$Version', VERSION; print('smoke ok', sys.version.split()[0], VERSION, len(m.app.routes), 'routes')"
+    & $pyexe -c "import sys; sys.path.insert(0, r'$dst'); import app.main as m; from app import agent_b; import research.plan_b.cognition; import b_core; b_core.engine.Tool; from app.version import VERSION; assert VERSION == '$Version', VERSION; print('smoke ok', sys.version.split()[0], VERSION, len(m.app.routes), 'routes')"
     if ($LASTEXITCODE) { throw "smoke test failed" }
 } finally {
     foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
