@@ -106,13 +106,24 @@ class Onboarding(unittest.TestCase):
         r = self.c.post("/admin/api/onboarding/precedents", headers=H, json={"text": text}).json()
         self.assertEqual((r["imported"], r["failed"]), (2, 2))
         self.assertFalse(agent_b.precedents_available({"platform_id": "default"}))   # 待确认，B 还用不到
-        self.assertEqual(self.c.post(f"/admin/api/onboarding/precedents/{r['batch']}/approve", headers=H).status_code, 400)
-        ok = self.c.post(f"/admin/api/onboarding/precedents/{r['batch']}/approve", headers=H2)
+        ok = self.c.post(f"/admin/api/onboarding/precedents/{r['batch']}/approve", headers=H2)  # 另一人确认
         self.assertEqual(ok.json()["approved"], 2)
+        self.assertFalse(ok.json()["self_approved"])
         self.assertTrue(agent_b.precedents_available({"platform_id": "default"}))
         refs = [x["label"] for x in agent_b.precedents({"id": 0, "platform_id": "default", "target_kind": "user",
                                                        "reason": "你这种人也配玩摄影"})]
         self.assertIn("violation", refs)
+
+    def test_admin_can_self_approve_but_others_cannot(self):
+        line = json.dumps({"text": "加我微信私聊，带你赚钱", "decision": "violation", "rule": "R-SPAM", "reason": "引流"})
+        r = self.c.post("/admin/api/onboarding/precedents", headers=H, json={"text": line}).json()
+        with self.assertRaises(ValueError):
+            onboarding.approve_batch(r["batch"], "staff:admin", "rule_manager")   # 非管理员不能自己确认
+        ok = self.c.post(f"/admin/api/onboarding/precedents/{r['batch']}/approve", headers=H).json()
+        self.assertEqual((ok["approved"], ok["self_approved"]), (1, True))
+        self.assertTrue(db.one("SELECT 1 FROM audit WHERE action='接入引导：管理员自行确认导入的判例'"))
+        row = db.one("SELECT status, json_extract(meta,'$.self_approved') s FROM vec_items WHERE json_extract(meta,'$.batch')=?", (r["batch"],))
+        self.assertEqual((row["status"], row["s"]), ("active", 1))
 
 
 if __name__ == "__main__":

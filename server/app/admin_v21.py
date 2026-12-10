@@ -142,4 +142,4 @@ def onboarding_precedents(body: PrecedentsIn, staff: dict = Depends(perm("kb.edi
 @router.post("/onboarding/precedents/{batch}/approve")
 def onboarding_precedents_approve(batch: str, staff: dict = Depends(perm("kb.edit"))):
     from . import onboarding
-    return _call(onboarding.approve_batch, batch, actor(staff))
+    return _call(onboarding.approve_batch, batch, actor(staff), staff.get("role", ""))

@@ -5,7 +5,8 @@
 2. AI 模型：有没有配置（Key 不回显）。
 3. 规则库：社区规范文档（知识库页可编辑）和规则中心里的规则条数。
 4. 判例库：人工定过的案件会自动进入（违规 / 不违规 / 疑难），B 每次开查前先查相似判例；
-   也可以导入历史判例（JSONL）。导入的条目按知识库治理规则先进“待审核”，由另一位有知识库权限的人员确认后生效。
+   也可以导入历史判例（JSONL）。导入的条目先进“待确认”，确认后 B 才会用到：一般由另一位有知识库权限的人员确认；
+   负责人 2026-12-10 定：管理员可以自己确认自己导入的批次（单管理员装机时不会卡住），审计里记为“管理员自行确认”。
 5. 业务平台接入：平台已有的规则引擎、向量库 / 相似案例库、只读数据接口（用户 / 内容 / 私信）。
    一张表单建平台 + 配回查；令牌只存在本机 config.local.json（文件权限 600），回查配置里只写环境变量名，
    不进数据库、不进审计、不交给模型，也不再回显。
@@ -209,18 +210,25 @@ def import_precedents(text: str, actor: str, platform: str = "default") -> dict:
     return {"batch": batch, "imported": ok, "failed": len(lines) - ok, "errors": errors}
 
 
-def approve_batch(batch: str, actor: str) -> dict:
-    """另一位人员确认一批导入的判例（不能确认自己导入的）。"""
+def approve_batch(batch: str, actor: str, role: str = "") -> dict:
+    """确认一批导入的判例。非管理员不能确认自己导入的；管理员可以自行确认（审计里单独记明）。"""
     from . import rules, vectors
     rows = db.q("SELECT id, added_by FROM vec_items WHERE status='pending' AND json_extract(meta,'$.batch')=?", (batch,))
     if not rows:
         raise ValueError("这一批没有待确认的判例")
-    if any(r["added_by"] == actor for r in rows):
-        raise ValueError("不能确认自己导入的判例（需要另一人复核）")
+    own = any(r["added_by"] == actor for r in rows)
+    if own and role != "admin":
+        raise ValueError("不能确认自己导入的判例（需要另一人复核；管理员可以自行确认）")
     for r in rows:
-        vectors.set_status(r["id"], "active", actor)
-    rules.audit(0, actor, "接入引导：确认导入的判例", {"batch": batch, "approved": len(rows)})
-    return {"approved": len(rows)}
+        if r["added_by"] == actor:
+            db.x("UPDATE vec_items SET status='active', meta=json_set(meta,'$.status_by',?,'$.self_approved',1) WHERE id=?",
+                 (actor, r["id"]))
+        else:
+            vectors.set_status(r["id"], "active", actor)
+    vectors._cache.clear()
+    rules.audit(0, actor, "接入引导：管理员自行确认导入的判例" if own else "接入引导：确认导入的判例",
+                {"batch": batch, "approved": len(rows)})
+    return {"approved": len(rows), "self_approved": own}
 
 
 def pending_batches() -> list[dict]:

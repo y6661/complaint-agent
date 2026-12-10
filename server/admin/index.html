@@ -1691,7 +1691,7 @@ async function onboardingView() {
     ${step("precedents", `<p>判例库 = 人工定过的案件。现有生效判例：违规 ${pr.active.violation} 条、不违规 ${pr.active.normal} 条、疑难 ${pr.active.hard} 条；待确认 ${pr.pending} 条。</p>
       <p class="muted">审核员每次人工定案，案件会自动进入判例库；B 开查前先找相似判例，按判例的结论和口径判，情节不同要说明差在哪。
       也可以导入历史判例：每行一个 JSON，如 {"text": "被举报的原文", "decision": "violation", "rule": "R-HARASS", "reason": "当时的理由"}。
-      导入的判例要另一位有知识库权限的人员确认后才生效。</p>
+      导入后点「确认生效」才会被 B 用到（管理员可以自己确认，审计里会记下）。</p>
       ${kbe ? `<textarea id="obPrec" rows="5" style="width:100%" placeholder='{"text": "...", "decision": "no_violation", "reason": "..."}'></textarea>
         <div class="row"><button class="btn" onclick="obPrecedents()">导入</button><span id="obPrecMsg" class="muted"></span></div>` : ""}
       ${(d.pending_batches || []).length ? `<table><tr><th>待确认批次</th><th>导入人</th><th>条数</th><th>时间</th><th></th></tr>${d.pending_batches.map(b =>
@@ -1707,7 +1707,7 @@ async function onboardingView() {
         <div class="row">${Object.entries(OB_RES).map(([k, v]) => `<label><input type="checkbox" class="obRes" value="${k}" ${k !== "users" ? "checked" : ""}> ${esc(v)}</label>`).join(" ")}</div>
         <div class="row"><label>平台规则引擎 / 向量库：<select id="obMode"><option value="shadow">先影子运行（只记录，和人工结论对比）</option>
           <option value="active">直接生效（参与分流，B 可查相似案例）</option></select></label></div>
-        <textarea id="obMap" rows="3" style="width:100%" placeholder="平台标签=本系统规则编号，一行一条（可空），如&#10;abuse=R-HARASS&#10;spam=R-AD"></textarea>
+        <textarea id="obMap" rows="3" style="width:100%" placeholder="平台标签=本系统规则编号，一行一条（可空），如&#10;abuse=R-HARASS&#10;spam=R-SPAM"></textarea>
         <div class="row"><button class="btn" onclick="obConnect()">保存接入</button><span id="obMsg" class="muted"></span></div><div id="obKeys"></div>` : ""}`)}`);
 }
 async function obAgent(v) {
