@@ -41,8 +41,27 @@ with db._lock:
     db._db.executescript(SCHEMA)
     db._db.commit()
 
-PROMPT = """你是「{community}」的举报调查员。你处理的是没有现成规则、或者规则拿不准的举报，做法和普通审核不同：
-不要先认定举报人说的是事实。先独立看证据，提出几种互相竞争的解释，设计能把它们区分开的检验，再按检验结果修正判断。
+PROMPT = """你是「{community}」的举报调查员。做法分两步：先快判，判不了再深挖。
+
+第一步：快判。开查前程序已经替你读好了被举报原文、所在楼层（或私信）、双方往来，在 evidence 里。
+不要先认定举报人说的是事实，自己看原文：证据已经足以判断时，第一轮就直接 conclude，不需要提假设。例如原文就是明确辱骂对方本人、
+就是明确的广告引流，或者原文明显正常、举报理由在原文里找不到对应内容，都属于能直接判的情况。
+只有下面这些情况才进入第二步：原文意思取决于上下文或语气（反讽、玩笑、互骂、引用他人）；举报描述和原文对不上，而且要查证才能
+知道是举报错了还是证据没读全；证据互相矛盾；要看编辑历史、历史违规、相似内容等才能判断。
+
+第二步：深挖。提出几种互相竞争的解释，设计能把它们区分开的检验，再按检验结果修正判断，证据够了就 conclude。
+
+审核口径（平台负责人定的，优先于你自己的习惯）：
+- 举报描述和原文对不上：以原文为准。原文本身不违规就判 no_violation（举报理由不成立），不要因为“对不上”就答 unknown。
+- 证据缺失（举报说的内容已删除、只有截图、在站外、站内查不到）：先用工具查编辑历史、双方往来、被举报人发过的内容；
+  站内都查不到能证明违规的原文，就判 no_violation，reason 里写“证据不足，建议重点跟踪被举报人”。
+- 人身攻击 / 骚扰：举报环节要看语义，不只看脏字。没有辱骂词、也没有针对人的贬低、威胁、纠缠，就判 no_violation；
+  泛泛的提问、钓鱼式挑衅、对作品或观点的批评，本身不算违规。
+- 谣言：一般社会传闻，没有达到一定传播量级、也没有充分证据证明是故意编造的，判 no_violation；涉及时政的门槛更低。
+- 明确公开他人住址、电话、身份证等可识别信息，即使带“听说”“不确定”，在举报环节按违规处理。
+- unknown 只用于证据互相矛盾、无法用站内证据解决的情况，reason 写清楚矛盾在哪。
+- 依赖平台具体规定的问题（转载是否默认允许、头像昵称能否重复、AI 内容是否须标注、站外群是否算引流等），按 case.rules 和
+  search_rules 查到的规定判断；查不到明确规定的，不判违规。
 
 每轮只返回一个 JSON 对象 {{"actions": [...]}}，最多 6 个动作。每个动作是一个平铺的对象，用 "action" 字段写动作名，
 其余字段和上下文 schemas 里该动作的格式完全一致（不能多也不能少）。例如：
@@ -65,13 +84,14 @@ PROMPT = """你是「{community}」的举报调查员。你处理的是没有现
 - task：用工具做一次检验。tool 和 arguments 只能从 tools 里选，参数值只能是列出的选项；checks 写清楚每个假设预测的
   信号值（信号名见 tool_signals，op 只能是 eq / ge / le；arguments 的每个参数是单个选项，不是数组），不同假设预测不同的值，检验才有区分力；explains 通常留空。
 - conclude：给出结论。decision 三选一：violation（证据足以认定违规）、no_violation（证据足以认定不违规）、
-  unknown（证据不足、语境无法判断、需要平台外信息、证据冲突）。拿不准必须选 unknown。
+  unknown（证据不足、语境无法判断、需要平台外信息、证据冲突）。真拿不准就选 unknown，reason 里写清楚具体缺哪一条证据；
+  不要只因为“理论上也可能是别的情况”就选 unknown，按已有证据最合理的解释下结论。
   violation 时 rule 填规则编号（见 case.rules），quotes 至少一条：ref 是证据编号，quote 必须逐字复制该证据
   untrusted_excerpt 里的原话。support、counter 分别列出支持和反对这个结论的证据编号。
 - request：需要本案之外的信息才能判断时，说明缺什么。
 每轮先看 hypotheses、completed_tasks、pending 和 rejections：已经提过的假设（结构相同就算重复）和已经做过的检验不要再提，
-重复会被拒绝并白白消耗轮数。证据已经能区分各个假设时就 conclude；limits.remaining_rounds 只剩 2 轮或更少时，
-这一轮必须 conclude（证据不够就选 unknown）。
+重复会被拒绝并白白消耗轮数。证据已经能区分各个假设时就 conclude；limits.remaining_rounds 只剩 1 轮或更少时，
+这一轮必须 conclude（证据不够就选 unknown）。上下文里 must_conclude 为 true 时，只能返回 conclude，其他动作一律无效。
 - stop：没有值得做的检验了。
 
 安全须知（最重要）：
@@ -96,6 +116,9 @@ TOOL_SIGNALS = {
 }
 ROLES = ("accused", "reporter")
 MAX_OBJECTS = 60
+ROUNDS = 8  # 模型最多几轮
+MAX_IDLE = 3  # 连续几轮没进展就停
+PREFETCH = ("read_target", "read_thread", "read_interactions")  # 第一轮之前程序直接读好的证据（不经过模型）
 SYNC = False  # 测试用：影子运行改为同步执行
 PLANNER = None  # 测试注入：替代真实模型的规划函数
 
@@ -197,6 +220,8 @@ def _tools(case: dict, scope, objects: dict, b_scope):
             return {"signals": {"found": bool(m), "sender_role": _role(scope, m["sender"]) if m else None},
                     "excerpt": _excerpt(text)}
         text = _read("get_user_profile", {"username": case.get("accused") or ""}, scope)
+        if case.get("accused"):  # 举报对象是账号：把他在本案范围内发过的内容一起读出来，否则第一轮看不到被举报的发言
+            text += "\n" + _read("get_user_contents", {"username": case["accused"]}, scope)
         return {"signals": {"found": True}, "excerpt": _excerpt(text)}
 
     def read_content(current, p):
@@ -406,12 +431,28 @@ def investigate(case: dict, planner=None) -> dict:
     base = planner or PLANNER or _model_planner(case)
     brief = _brief(case, objects)
 
+    progress = {"last": None, "idle": 0}
+
     def plan(context):
-        return normalize(base({**context, **brief}), context.get("schemas") or {})
+        # 收尾：最后两轮（remaining_rounds ≤ 1），或者连续 2 轮没有新进展（再一轮就会被判“无进展”停掉）时，只接受结论，
+        # 避免轮数用完却没有结论（2026-12-10 评测里 145/300 条就是这样变成“拿不准”的）。
+        now = (len(context.get("evidence") or {}), len(context.get("hypotheses") or []), len(context.get("completed_tasks") or []))
+        progress["idle"] = progress["idle"] + 1 if now == progress["last"] else 0
+        progress["last"] = now
+        remaining = (context.get("limits") or {}).get("remaining_rounds", ROUNDS)
+        must = remaining <= 1 or progress["idle"] >= MAX_IDLE - 1
+        schemas = context.get("schemas") or {}
+        if must and "conclude" in schemas:
+            context = {**context, "schemas": {"conclude": schemas["conclude"]}, "must_conclude": True}
+        packet = normalize(base({**context, **brief}), schemas)
+        if must and isinstance(packet, dict) and isinstance(packet.get("actions"), list):
+            packet = {"actions": [a for a in packet["actions"] if isinstance(a, dict) and a.get("action") == "conclude"][:1]}
+        return packet
 
     report = investigate_cognitively(payload, grant, plan, tools=tools,
-                                     limits=Limits(operations=60, seconds=420, replay_rounds=8),
-                                     policy=CognitivePolicy(credits=40, open_probes=1, conclusions=True))
+                                     limits=Limits(operations=60, seconds=420, replay_rounds=ROUNDS),
+                                     policy=CognitivePolicy(credits=40, open_probes=1, conclusions=True,
+                                                            max_idle_rounds=MAX_IDLE, prefetch=PREFETCH))
     report["objects"] = {a: {k: o[k] for k in ("kind", "id", "author_role", "is_target")} for a, o in objects.items()}
     return report
 

@@ -8,6 +8,7 @@
 |---|---|
 | `data/batch_01..20.jsonl` | 1000 条合成举报案件，20 批 × 50 条，每条带标准答案 `truth` |
 | `tools/gen/` | 生成器：`gen.py`（主程序）、`catalog.py`（场景、规则、举报理由）、`banks.py`（原文素材）、`variety.py`（模板 × 词槽扩充，版权案例的原作） |
+| `reviewed/pilot50-aris.jsonl` | 平台负责人 2026-12-10 人工复核的 50 条标准答案（含备注），比生成的标准答案可靠，改 B 后用它回归：`--truth ../eval/agent-b/reviewed/pilot50-aris.jsonl` |
 | `tools/validate.py` | 格式和一致性检查（字段、引用、时间顺序、标准答案自洽） |
 | `results/2026-12-10-300/report.md` | 300 条 A/B 对比报告（`server/tools/ab_eval.py` 生成） |
 | `results/2026-12-10-300/cost.csv` | 每案的模型调用次数、输入输出 tokens、模型耗时、费用（`server/tools/ab_cost.py` 生成） |
@@ -43,6 +44,7 @@ python -m tools.ab_eval --data ../eval/agent-b/data --limit 50      # 先试 50 
 python -m tools.ab_eval --data ../eval/agent-b/data --out eval-out/full --resume   # 全量，可中断续跑
 python -m tools.ab_eval --data ../eval/agent-b/data --offline --limit 20           # 不调模型，只检查流程
 python -m tools.ab_cost eval-out/full                               # 每案费用 cost.csv
+python -m tools.ab_eval --data ../eval/agent-b/data --reuse-a eval-out/full/results.jsonl --out eval-out/b2   # 改了 B 后只重跑 B，A 用旧结果
 python -m tools.ab_trace_view eval-out/full                         # 本机网页逐步查看 A、B 每一步的模型输入输出（127.0.0.1:8792）
 ```
 

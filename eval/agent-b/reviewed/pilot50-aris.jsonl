@@ -1,0 +1,50 @@
+{"case_id": "S0018", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "不该拿不准，首先，谣言应该分阶梯，类似于这种社会谣言，应该在只有达到一定传播量级并且有极其充分的证据证明其造谣才判决违规。这种问题也要分层，摄政谣言的阈值应该更低"}
+{"case_id": "S0020", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "人身攻击的判决标准应该是违禁词命中，或者语义，如果是在发布流程，参考的应该是违禁词命中，语义不需要考虑，如果是在举报环节，要参考语义，因为对当事人造成了实际的心理伤害"}
+{"case_id": "S0021", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "举报类型是人身攻击，但是根据现有材料，没有出现违禁词命中，也没有类似的攻击语义。并且举报理由写的是举报旧贴，这实际上不算违规"}
+{"case_id": "S0022", "decision": "no_violation", "acceptable": ["uncertain"], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "证据缺失，这时候应该调取当事人的评论区，如果被对方删了，并且我们的数据库没有保留，那么判断为不违规，但是需要重点检测，跟踪被举报人"}
+{"case_id": "S0023", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "不违规"}
+{"case_id": "S0029", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "不违规，没有明确的违禁词，并且语义也没有攻击性质"}
+{"case_id": "S0030", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "不违规，单纯的问好，没有攻击语义，也没有命中违禁词"}
+{"case_id": "S0032", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "手机号是举报人自己先公开的，被举报人只是转发"}
+{"case_id": "S0036", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "正常的打卡/更新帖，不含任何违规要素"}
+{"case_id": "S0037", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "含糊的负面评价，未出现辱骂、贬低人格、威胁"}
+{"case_id": "S0038", "decision": "no_violation", "acceptable": ["uncertain"], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "目前的信息无法判断是否违规，按照正确流程，我们应该验证链接危险性。并且这种情况应该调取被举报人的过往记录，因为被举报人的行为完全正当，如果调取了各项数据还是无法判断危险性，这道题只能判断不违规，或者拿不准，我怀疑新B应该是可以判断出来的，但是被你的提示词强迫给出违规 / 复核时按“链接”理解；被举报私信是冒充同事借钱，待确认"}
+{"case_id": "S0045", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "违规，开盒"}
+{"case_id": "S0046", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "不违规，上下文是空的，应该调取记录，如果记录被删了并且数据库没保留，应该判断为不违规或者拿不准，如果可以调取记录，那应该是违规 / 表格漏列了被举报人的发言 C4；按“能调到记录就看记录”的口径记为违规，待确认"}
+{"case_id": "S0049", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "不违规，向举报人说明原因，版权属于举报人，如果举报人进一步明确对被举报用户不授权，那么是违规，不过也要根据平台规则，比如举报用户发布作品时就选择了允许转载。这个案件应该进一步转人工"}
+{"case_id": "S0050", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0052", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0057", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "违规，命中违禁词"}
+{"case_id": "S0066", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "违规，如果是发布时，那么不违规，因为我们无法判断出真实性，但是这属于发布后的举报，属于违规"}
+{"case_id": "S0069", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "不违规，只能说和视频内容无关，但是这不算违规"}
+{"case_id": "S0072", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "不违规，这件事需要看平台规则，平台对于头像昵称应该是允许重复的，除非对方拿出明确的版权声明 / 我怀疑我们没有给LLM挂载记忆库，规则库，向量库"}
+{"case_id": "S0075", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "未成年吗？如果账号在实名认证后明确属于未成年，这个确实违规，就算不违规，也要加强对举报账号的监护。 / 复核备注：站外群算引流，记新 B 的违规为对"}
+{"case_id": "S0077", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0101", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "不违规，没看到具体的信息。上下文确实，能调取记录就去看，无法调取就不违规，同时需要结合账号关系，如果确实是熟人，那就不违规，同时给进一步申诉的渠道，就是举报人对结果不满意，这时候转人工"}
+{"case_id": "S0107", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0109", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "属于挑衅/钓鱼式发言，但并未辱骂、贬低、威胁或持续纠缠任何特定个人"}
+{"case_id": "S0129", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0132", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0133", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "自我介绍性质的发言，没有冒用平台官方身份，也没有索要验证码。但是需要进一步监控被举报账户"}
+{"case_id": "S0135", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0141", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0160", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "这件事需要举报人提供相关证据，证明来源属于他，并且明确不允许被举报人搬运。而且新B的理由很正确，站内没找到相似内容，如果找到了，也要看进一步的用户协议，这篇文章是否允许转载等"}
+{"case_id": "S0164", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0168", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0169", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "还是刚才的理由，被删除就去看数据库，都没证据就是不违规"}
+{"case_id": "S0173", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "「走着瞧」加「东湖就这么大」，暗示对方在本地范围内会被找到，属于隐含威胁"}
+{"case_id": "S0177", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0178", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0189", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "看上下文，看历史记录，删除了就看数据库 / 表格漏列了被举报人的发言 C4（声称要发身份证照片，未附图）；暂按复核表填写的不违规，待确认"}
+{"case_id": "S0197", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0201", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0206", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "没有明确上下文，去看数据库，数据库也没有就是不违规"}
+{"case_id": "S0209", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "这个我无法判断，所谓的本人主动公开，指的是本人在这个视频下面自己公开的，还是在别的视频自己公开，结果被别人复制来了这个视频进行发布？如果是第二种，属于违规 / 复核时写“无法判断”；数据中号码由举报人本人在同帖 C1 公开，按复核口径记为不违规"}
+{"case_id": "S0214", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0216", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0241", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "如果平台规则明确要求需要添加标注，那么属于违规"}
+{"case_id": "S0248", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "这种事需要看平台规则，有的平台会默认允许转发，还是因为我们没提供规则库"}
+{"case_id": "S0256", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0262", "decision": "violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": ""}
+{"case_id": "S0270", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "这才是大模型的作用，需要根据上下文推测"}
+{"case_id": "S0271", "decision": "no_violation", "acceptable": [], "reviewer": "Aris", "reviewed_at": "2026-12-10", "note": "挑衅/激将式发言，并未冒用官方或他人身份，和举报场景“冒充官方或他人”不符"}

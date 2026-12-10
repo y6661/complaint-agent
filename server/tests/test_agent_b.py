@@ -156,6 +156,53 @@ class AgentBCase(unittest.TestCase):
         self.assertIn("boom", row["error"])
         self.assertEqual(rules.get_case(case["id"])["verdict"]["decision"], "violation")
 
+    def test_fast_path_concludes_in_first_round(self):
+        """开查前程序已读好原文、楼层、双方往来；证据够时第一轮就能下结论，不用提假设。"""
+        seen = []
+
+        def fast(ctx):
+            seen.append(ctx)
+            ref = next(r for r, e in ctx["evidence"].items() if e["tool"] == "read_target")
+            return {"actions": [{"action": "conclude", "decision": "violation", "rule": "R-HARASS", "reason": "原文直接贬低举报人",
+                                 "hypotheses": [], "support": [ref], "counter": [],
+                                 "quotes": [{"ref": ref, "quote": "你这种人也配玩摄影"}]}]}
+        report = agent_b.investigate(rules.get_case(self.new_case()["id"]), fast)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual({e["tool"] for e in seen[0]["evidence"].values()}, {"read_target", "read_thread", "read_interactions"})
+        self.assertEqual((report["stop_reason"], report["conclusion"]["decision"], report["hypotheses"]),
+                         ("concluded", "violation", []))
+
+    def test_must_conclude_when_stuck(self):
+        """模型一直重复提同一个假设：连续两轮没进展后只接受结论，不会因为“无进展”空手停掉。"""
+        calls = []
+
+        def stuck(ctx):
+            calls.append(ctx)
+            ref = next(iter(ctx["evidence"]))
+            hyp = {"action": "hypothesis", "mechanism": "针对本人", "entities": [], "variables": ["accused", "reporter"],
+                   "links": [["accused", "insults", "reporter"]], "covers": [], "cites": [], "members": []}
+            done = {"action": "conclude", "decision": "unknown", "rule": "", "reason": "缺双方此前往来的记录", "hypotheses": [],
+                    "support": [ref], "counter": [], "quotes": []}
+            return {"actions": [hyp, done] if ctx.get("must_conclude") else [hyp]}
+        report = agent_b.investigate(rules.get_case(self.new_case()["id"]), stuck)
+        self.assertTrue(calls[-1].get("must_conclude"))
+        self.assertEqual(set(calls[-1]["schemas"]), {"conclude"})
+        self.assertEqual((report["stop_reason"], report["conclusion"]["decision"]), ("concluded", "unknown"))
+        self.assertEqual(len(report["hypotheses"]), 1)  # 收尾轮里的假设被丢弃
+
+    def test_last_rounds_accept_only_conclusions(self):
+        rounds = []
+
+        def endless(ctx):
+            rounds.append(ctx["limits"]["remaining_rounds"])
+            n = len(rounds)
+            return {"actions": [{"action": "hypothesis", "mechanism": f"解释{n}", "entities": [], "variables": [f"a{n}", f"b{n}"],
+                                 "links": [[f"a{n}", "rel", f"b{n}"]], "covers": [], "cites": [], "members": []}]}
+        report = agent_b.investigate(rules.get_case(self.new_case()["id"]), endless)
+        self.assertEqual(rounds[-2:], [1, 0])
+        self.assertEqual(len(report["hypotheses"]), len(rounds) - 2)  # 最后两轮只收结论
+        self.assertIsNone(report["conclusion"])
+
     def test_admin_api(self):
         client = TestClient(app)
         res = client.get("/admin/api/agent-b/shadow", headers={"X-Admin-Token": "test-admin-token"})
