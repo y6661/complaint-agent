@@ -42,7 +42,8 @@ the same program, packaged as a separate product (own AppId, install folder, `%L
 default port 8796) so it installs side by side with the standard edition. It ships `edition.json`, which makes the
 launcher set `CA_EDITION=b`: the B investigation agent decides cases, falls back to A on errors, and can be switched back
 to A on the admin "接入引导" page. Both editions now bundle the B engine (`research/plan_b`, tests excluded).
-`verify_install.py` picks the edition from the installer file name.
+`verify_install.py` picks the edition from the installer file name. It re-packages the staging dir `build\win\app` for
+its upgrade test, so verify each edition right after building it (it refuses to run when the staged edition differs).
 
 Runs install -> first-run setup -> upgrade while running -> V2.0 data migration -> downgrade refusal -> uninstall while
 running (data kept) -> reinstall in a scrubbed sandbox (no Python on PATH, sandboxed LOCALAPPDATA, port 8795) and

@@ -189,6 +189,13 @@ def make_v20_data(sb: Sandbox) -> Path:
 def main(argv):
     new = Path(argv[0]).resolve()
     iscc = Path(os.environ.get("ISCC") or Path.home() / "ca-build" / "inno" / "ISCC.exe")
+    # The upgrade test re-packages build\win\app as an "older" installer, so the staging dir must hold the same
+    # edition as the installer under test (building the other edition afterwards overwrites it).
+    staged_b = (ROOT / "build" / "win" / "app" / "edition.json").exists()
+    if staged_b != (EDITION == "b"):
+        print(f"build\\win\\app holds the {'b' if staged_b else 'standard'} edition but the installer under test is {EDITION}: "
+              f"rebuild with installer\\build.ps1{' -Edition b' if EDITION == 'b' else ''} right before verifying it.")
+        return 2
     sb = Sandbox()
     print("sandbox:", sb.root)
     procs = []
