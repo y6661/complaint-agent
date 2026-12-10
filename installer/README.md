@@ -31,7 +31,7 @@ precompile -> ISCC. Staging goes to `build\win` and output to `dist\` (both git-
 ## Verify
 
 ```powershell
-server\.venv\Scripts\python -I installer\verify_install.py dist\ComplaintAgent-Setup-2.1.0-x64.exe
+server\.venv\Scripts\python -I installer\verify_install.py dist\ComplaintAgent-Setup-2.2.0-x64.exe
 ```
 
 Runs install -> first-run setup -> upgrade while running -> V2.0 data migration -> downgrade refusal -> uninstall while

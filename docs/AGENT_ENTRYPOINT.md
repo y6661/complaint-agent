@@ -37,7 +37,15 @@
 
 ## 2. 当前代码版本与接手检查
 
-- 版本：`main` 上是 **V1.1** + 交接文档（合并 `541e527`），仓库 https://github.com/y6661/complaint-agent
+- 版本：`main` 当前是 **V2.2.0**（2026-12-10，`server/app/version.py`：`VERSION="2.2.0"`、`SCHEMA=22`），仓库 https://github.com/y6661/complaint-agent
+- **V2.2.0**（PR #15–#21 及本版维护）：
+  - 管理端 C 方案改版 + 深色模式 + 精简菜单（只改 `server/admin/index.html` 外壳与样式）；
+  - 平台实时回查 `app/lookup.py`：研判时按需只读调用业务平台接口，令牌只从环境变量读，不给模型；
+  - 接入平台已有规则引擎 / 判例库（`rules_engine`、`similar_cases`，默认影子）；
+  - A 研判 Agent 隔离到 `app/investigator.py` + `app/investigator_tools.py`；
+  - B 调查 Agent（`research/plan_b` + `app/agent_b.py`）以影子方式进入主线，`AGENT_B_SHADOW=1` 开启；
+  - A/B 对比评测工具 `server/tools/ab_eval.py` / `ab_cost.py` / `ab_trace_view.py`，测试数据和 300 条结果在 `eval/agent-b/`。
+  - Aris 的方向（2026-12-09）：B 将分三步替换 A——①影子（当前）②难判案件走 B、A 用开关关 ③默认 B；**A 可以被替代但不要删除**。2026-12-10 的 300 条评测后 Aris 认为 B 未达标准，暂停修改 B 的判断逻辑，等 Aris 发话。
 - **V2.1.0**（2026-12-06）：通用平台接入、租户隔离、免 Key 演示、首次配置向导、Docker、Windows 安装包。见 [V21_PLATFORM.md](V21_PLATFORM.md)，其中列出了哪些已实现、哪些已测试、哪些还需要真实环境验证。
 - V2.0 开发（Aris 授权，2026-12-05；产品设计 16 项决策全部选 C，Aris 授权按批次在测试通过后合并到 `main`）：
   - **Batch 1 安全加固**（已合并，PR #1，Codex 开发）：会话登录、对象级授权、GET 权限矩阵、闸门与急停、执行补偿事务、模型生效资格。见 [BATCH1_SECURITY.md](BATCH1_SECURITY.md)。
@@ -87,6 +95,10 @@ Batch 1 起 `APP_ENV` 默认是 `production`：生产要求至少 16 位的 `ADM
 | HTTP 接口 | `server/app/main.py`、`server/app/admin_v1.py`、`server/app/admin_v2.py`（Batch 2）、`admin_v3.py`（Batch 3）、`admin_v4.py`（Batch 4）、`admin_v5.py`（Batch 5）、`admin_v6.py`（Batch 6）、`admin_v7.py`（Batch 7）；接口清单 [API.md](API.md) |
 | 后台登录与权限（Batch 1） | `server/app/staff_access.py`（会话、对象分配）、`server/app/rbac.py`（权限点）、`main.perm()` |
 | 真实数据链路（Batch 2） | `server/app/ingest.py` → `privacy.py` → `sample_labels.py` → `datasets.py` → `evaluation.py`，`quality.py`；命令行 `server/tools/data_batch2.py` |
+| A 研判 Agent | `server/app/investigator.py`（本体：场景、提示词、工具说明、循环）、`server/app/investigator_tools.py`（数据访问、范围检查） |
+| B 调查 Agent | `research/plan_b/cognition.py`（调查引擎本体）、`server/app/agent_b.py`（接到案件上的适配层、影子表 `agent_b_shadow`、`normalize`） |
+| 平台实时回查 / 外部引擎 | `server/app/lookup.py`；配置说明 [INTEGRATION.md](INTEGRATION.md)「实时回查」 |
+| A/B 评测 | `server/tools/ab_eval.py`、`ab_cost.py`、`ab_trace_view.py`；数据与结果 `eval/agent-b/`（见其 README） |
 | 测试 | `server/tests/test_pipeline.py`（端到端）、`test_v1.py`、`test_rules_v02.py`、`test_flow.py`、`test_batch1_security.py`、`test_batch2_data.py`、`test_batch3_governance.py`、`test_batch4_strategy.py`、`test_batch5_models.py`、`test_batch6_execution.py` |
 
 ## 5. 绝对不能随意重构的代码
@@ -144,6 +156,8 @@ Batch 1 起 `APP_ENV` 默认是 `production`：生产要求至少 16 位的 `ADM
 2. 论坛接口是模拟的（P0-2）。Batch 2 定义了只读接口约定并实现了只读连接器；论坛侧还没提供接口和凭据。处罚执行仍是模拟的。
 3. 时间外验证（P0-3）：Batch 2 的数据集带时间外推划分、评测按 oot 出数，但还没有真实数据可评。LLM 侧指标未测（P0-4）。
 4. 后台鉴权（P0-5）：Batch 1 改为会话登录 + 对象级授权，尚未合并。定时调度、微信登录未按生产配置（P0-6、P0-7）。
+
+5. B 调查 Agent 还没达到替换 A 的标准（2026-12-10，300 条合成数据：B 74% / A 75%，B 一半答“拿不准”，每案费用约 A 的 3 倍）。数组参数被拒的修复（`agent_b.normalize`）还没用真实模型验证。见 `eval/agent-b/README.md`。
 
 完整清单与验收标准见 [05_KNOWN_ISSUES_AND_ROADMAP.md](05_KNOWN_ISSUES_AND_ROADMAP.md)。
 

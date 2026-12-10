@@ -1,5 +1,7 @@
 # 02 系统架构（与 V1.1 代码逐一对应）
 
+> **V2.2.0 更新（2026-12-10）**：本文主体写于 V1.1 交接时，之后的变化按版本记录在 [CHANGELOG.md](../CHANGELOG.md)，最新状态先看 [AGENT_ENTRYPOINT.md](AGENT_ENTRYPOINT.md) 第 2、4、8 节。V2.2 新增的链路：①研判时经 `app/lookup.py` 按需只读回查业务平台（**生效**，可配置）；②平台规则引擎 / 判例库结论（默认**影子**，`external.mode=active` 后生效）；③A 研判完成后 B 调查 Agent 再查一遍（**影子**，`AGENT_B_SHADOW=1`，只写 `agent_b_shadow`）；④`LLM_TRACE=1` 时记录每次模型调用的输入输出（`llm_traces`，**离线**）。新增数据表：`lookup_calls`、`agent_b_shadow`、`llm_traces`，`SCHEMA=22`。
+
 > 本文只描述 `main` 上真实存在的代码。每节标明：代码文件、输入、输出、依赖、**状态**。
 > 状态只有三种：
 > - **生效**：接入主流程，会改变案件结果；

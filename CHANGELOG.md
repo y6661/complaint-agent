@@ -1,13 +1,33 @@
 # 更新日志
 
-## 未发布 · V2.2.1 接入平台已有的规则引擎和判例库
+## V2.2.0 平台回查、外部引擎、管理端改版、B 调查 Agent 影子运行（2026-12-10）
+
+这一版把 12 月 6 日之后合并到 `main` 的改动（PR #15–#21）合成一个发布版本。数据结构版本 `SCHEMA` 21 → 22（新增 `lookup_calls`、`agent_b_shadow`、`llm_traces` 等表），旧数据第一次启动时自动备份到 `DATA_DIR/backups/pre-upgrade-schema21-to22-*.db` 再迁移。
+
+安全开关不变：人工确认全部处罚、自动处罚关闭、外部写关闭。
+
+- **研判 Agent 隔离（PR #19）**：`app/investigator.py` 只放 A 研判 Agent 本体（场景、提示词、工具说明、循环），数据访问搬到 `app/investigator_tools.py`；`validate_verdict` / `verify` 仍在 `rules.py`。行为不变。
+- **B 调查 Agent 影子运行（PR #20）**：`research/plan_b`（含 `conclude` 动作、原文摘录校验）进入主线；`app/agent_b.py` 把 B 接到举报案件上。`AGENT_B_SHADOW=1`（或用 `start-ab.bat` 启动）时，A 研判完后再让 B 调查同一案件，结论只写 `agent_b_shadow` 表，不影响去向；后台接口 `GET /admin/api/agent-b/shadow`。A 保留，可随时切换。
+- **A/B 对比评测（PR #21）**：
+  - `server/tools/ab_eval.py`：把合成案件逐条导入独立测试库，走真实流程，和标准答案对比，出分组报告；支持分层抽样、续跑、离线检查。
+  - `server/tools/ab_cost.py`：每案调用次数、tokens、耗时、费用。
+  - `server/tools/ab_trace_view.py`：本机网页逐步查看 A、B 每一步的模型输入输出。
+  - `LLM_TRACE=1` 时 `app/llm.py` 把每次调用的输入输出记到 `llm_traces` 表。
+  - B 的模型输出先经 `agent_b.normalize` 整理（拆包、补缺字段、数组参数拆成单值、动作数上限），提示词加了格式示例和“快没轮数就下结论”。
+- **测试数据和结果入库（本版）**：`eval/agent-b/` 放 1000 条合成举报（带标准答案）、生成器、检查脚本和 2026-12-10 的 300 条结果。A 75% / B 74%；B 不漏判、错判 2（A 漏 2、错 5）、难案 83%（A 72%），但一半答“拿不准”，每案费用约 A 的 3 倍。详见 `eval/agent-b/README.md`。
+- **下载包（本版）**：`distribution/build.py` 从提交内容打完整源码包和 B 独立版源码包（附 SHA-256）；B 独立版的 README 和 `run-b.bat` 放在 `distribution/plan-b/`。新增 `start-ab.bat`。
+- **安装包校验**：`installer/verify_install.py` 期望的版本号和数据结构版本改为从 `server/app/version.py` 读取，不再写死。
+
+以下三节是本版包含的、此前单独记录的改动。
+
+### 接入平台已有的规则引擎和判例库（PR #18）
 
 - 回查配置新增两种资源：`rules_engine`（平台的规则引擎 / 审核模型）和 `similar_cases`（平台的历史判例库 / 向量库），以及 `external` 配置块（模式、标签 → 规则对照、确定违规 / 确定正常的分数线）。
 - 初筛判为「需要研判」时询问平台引擎，结论写入 `prescreen.external` 并留痕。默认影子模式，只记录，不改变去向，也不给大模型看。
 - 转正（`active`）后：确定违规直接转人工确认（不调用大模型、不自动处罚）；确定正常要过复核和统一闸门才驳回；拿不准交给大模型，大模型能看到引擎结论（参考）并能查平台判例。
 - 后台：案件详情「规则初筛」显示平台引擎结论；「业务平台」页显示平台引擎与人工结论的一致率。新增测试 `tests/test_v221_external.py`。
 
-## 未发布 · V2.2 平台实时回查
+### 平台实时回查（PR #17）
 
 - 新增 `app/lookup.py`：业务平台可以只推 `report.created`，研判时由大模型按需调用平台的只读接口，查用户资料、内容和上下文、私信、平台历史处罚。
 - 一个平台可以配置多个数据源（用户中心、内容服务、私信服务等），每个数据源用自己的令牌。令牌只从环境变量读取，不落库，不进审计，也不交给大模型。
@@ -15,7 +35,7 @@
 - 平台的历史处罚只作为研判参考，不计入本系统的处罚次数。
 - 后台「业务平台」页新增「回查配置」按钮和回查记录；新增测试 `tests/test_v22_lookup.py`；接入说明见 `docs/INTEGRATION.md`「实时回查」一节。
 
-## 未发布 · 管理端界面改版（C 方案）
+### 管理端界面改版（C 方案，PR #15、#16）
 
 - 布局改成「顶栏 + 图标导轨（7 个一级分组）+ 二级菜单 + 主区」，二级菜单只显示当前分组；顶栏显示当前位置面包屑。
 - 颜色全部收进语义变量（`--bg`、`--surface`、`--line`、`--text`、`--muted`、`--primary`、`--danger`、`--warn`、`--success` 等），旧变量名保留为别名。
