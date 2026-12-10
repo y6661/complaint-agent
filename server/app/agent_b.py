@@ -529,6 +529,12 @@ def shadow(case: dict, a_verdict: dict) -> dict | None:
                    report="{}", error=f"{type(e).__name__}: {e}"[:300])
     cols = ",".join(row)
     db.x(f"INSERT INTO agent_b_shadow({cols}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+    if row.get("b_decision") == "no_violation" and "watch_accused" in (v.get("follow_up") or []):
+        try:  # 影子：B 的监测建议只进候选（风险资产 → 观察名单，待审核），人工审核后才生效
+            from . import watch
+            watch.start(case, "B 调查建议：证据不足或现阶段不违规，持续监测", "agent_b", approve=False)
+        except Exception:  # noqa: BLE001
+            log.exception("agent B watch suggestion failed for case %s", case.get("id"))
     return row
 
 

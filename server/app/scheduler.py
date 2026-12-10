@@ -4,6 +4,7 @@
   dr_offsite 已配置好时接着写异地加密副本。默认关闭（模型目录较大，开不开由管理员决定）。
 - sla_sweep：每 5 分钟扫一次待审队列，超时的案件写「SLA 超时升级」审计。只告警和升级，不处罚、不改状态。
 - alerts：每 5 分钟比较一次告警状态，按通道配置外发（默认不启用，不发任何请求）。
+- watch_scan：每 5 分钟扫一次监测中的被举报人（证据不足结案后）：前 3 小时新动作交模型判断，7 天内用规则检查，发现问题生成风险事件。
 每次执行记录在 scheduler_runs。环境变量 SCHEDULER_ENABLED=0 可整体关闭（测试环境用）。
 """
 from __future__ import annotations
@@ -27,7 +28,7 @@ with db._lock:
 
 log = logging.getLogger("scheduler")
 _started = threading.Event()
-EVERY = {"sla_sweep": 5, "alerts": 5, "outbox": 1}
+EVERY = {"sla_sweep": 5, "alerts": 5, "outbox": 1, "watch_scan": 5}
 
 
 def _last(task: str):
@@ -79,6 +80,9 @@ def tick() -> list[dict]:
     if _due("outbox", EVERY.get("outbox", 1)):  # V2.1：回推队列（只投到平台自己配置的回调地址）
         from . import outbox
         done.append(_run("outbox", outbox.deliver_due))
+    if _due("watch_scan", EVERY["watch_scan"]):  # V2.3.1：证据不足案件的被举报人分层监测
+        from . import watch
+        done.append(_run("watch_scan", watch.scan))
     from . import adapters
     for pid in adapters.due():  # V2.1：只读拉取适配器（poll_minutes>0 的平台；默认不开启）
         done.append(_run(f"adapter:{pid}", lambda pid=pid: adapters.sync(pid)))

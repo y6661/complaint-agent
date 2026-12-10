@@ -611,6 +611,8 @@ async function openCase(id) {
     <h4>人工决定</h4>
     <div class="row">规则 <select id="dRule">${opts(CM.rules, c.final_rule)}</select> 处罚 <select id="dPen">${opts(CM.penalties, c.final_penalty)}</select></div>
     <input id="dReason" placeholder="理由（会写入审计日志；驳回时发给举报人）" style="width:100%">
+    <div class="row muted">驳回时：<label><input type="checkbox" id="dWatch" ${(v.follow_up||[]).includes("watch_accused")?"checked":""}> 证据不足，持续监测被举报人</label>
+      <label><input type="checkbox" id="dWarn" ${(v.follow_up||[]).includes("warn_reporter")?"checked":""}> 给举报人发风险提示</label></div>
     <div class="row"><button class="btn" onclick="decide(${c.id},'approve')">执行处罚</button>
       <button class="btn gray" onclick="decide(${c.id},'dismiss')">驳回</button>
       <button class="btn gray" onclick="decide(${c.id},'dismiss',true)">驳回并标记恶意举报</button>
@@ -628,6 +630,7 @@ async function openCase(id) {
   $("#detail").innerHTML = `
     <h3>${c.no} <span class="tag">${CM.status[c.status]||c.status}</span></h3>
     <div class="muted">举报人 ${esc(c.reporter)}（信用分 ${d.reporter?.credibility ?? "-"}） → 被举报人 ${esc(c.accused)}（状态 ${d.accused?.status ?? "-"}，历史违规 ${d.accused_violations.filter(x=>!x.revoked).length} 次）</div>
+    ${(d.watch||[]).length ? `<div class="bad">⚠ 被举报人在监测期（到 ${esc(d.watch.map(w=>w.expires_at||"不过期").sort().pop())}），此前证据不足的案件：${esc([...new Set(d.watch.flatMap(w=>w.cases))].filter(n=>n!==c.no).join("、")||"-")}</div>` : ""}
     ${orig}
     <div class="summary" style="margin-top:8px"><b>举报描述（仅作线索）</b>\n${esc(c.reason)}${(c.attachments||[]).length?"\n附件说明："+esc(c.attachments.join("；")):""}</div>
     ${d.merged.length?`<div class="muted">合并的重复举报：${d.merged.map(m=>m.no+"("+esc(m.reporter)+")").join("、")}</div>`:""}
@@ -671,6 +674,7 @@ ${pre.context.accused_other.slice(0,8).map(x=>esc(x.id+"："+x.content.slice(0,1
 }
 async function decide(id, act, malicious) {
   const body = {reason: $("#dReason")?.value || "", rule: $("#dRule")?.value, penalty: $("#dPen")?.value, malicious: !!malicious};
+  if (act === "dismiss" && $("#dWatch")) { body.watch_accused = $("#dWatch").checked; body.warn_reporter = $("#dWarn").checked; }
   if (act === "approve" && !confirm(`确认执行：${CM.penalties[body.penalty]}？`)) return;
   await api(`/admin/api/cases/${id}/${act}`, {method:"POST", body: JSON.stringify(body)});
   show(TAB);

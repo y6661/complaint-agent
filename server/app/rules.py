@@ -720,6 +720,10 @@ def validate_verdict(raw, cfg: dict) -> tuple[dict, list[str]]:
     v["evidence"] = ev
     for f, n in (("summary", 200), ("reasoning", 3000), ("conflicts", 1000), ("caveats", 1000)):
         v[f] = str(raw.get(f) or "")[:n]
+    fu = raw.get("follow_up") or []
+    # 后续建议只对“不违规”有意义（违规已交处罚流程）；不认识的值丢掉
+    v["follow_up"] = [x for x in dict.fromkeys(fu) if x in ("watch_accused", "warn_reporter")] \
+        if isinstance(fu, list) and d == "no_violation" else []
     return v, errs
 
 
@@ -1170,7 +1174,8 @@ def _release_protection(case: dict, *, human_confirmed: bool = False) -> bool:
 
 
 def dismiss(cid: int, actor: str, reason: str, malicious: bool = False,
-            from_status: tuple = ("pending_review", "investigating", "screening")) -> bool:
+            from_status: tuple = ("pending_review", "investigating", "screening"), follow_up: list | None = None) -> bool:
+    """follow_up：结案后的后续建议（watch_accused / warn_reporter）。None 表示照研判结论里的建议办。"""
     from . import review
     with _auto_lock:
         case = get_case(cid)
@@ -1197,6 +1202,13 @@ def dismiss(cid: int, actor: str, reason: str, malicious: bool = False,
         cm.adjust_credibility(case["reporter"], d.get("malicious" if malicious else "dismissed", -3), valid=False, case_id=case["id"])
     _notify_reporter(case, f"你的举报（案件 {case['no']}）经核实未发现违规：{reason}。如有新的证据，可以在工单里补充说明。",
                      "rejected", f"未发现违规：{reason}")
+    if not malicious:
+        try:  # V2.3.1：证据不足结案 → 持续监测被举报人；熟人借钱类 → 给举报人风险提示
+            from . import watch
+            fu = follow_up if follow_up is not None else (case.get("verdict") or {}).get("follow_up")
+            watch.apply_follow_up(get_case(cid), fu, actor)
+        except Exception:  # noqa: BLE001
+            log.exception("follow-up failed for case %s", cid)
     return True
 
 
@@ -1295,6 +1307,12 @@ def process(cid: int):
     cfg = load_cfg()
     try:
         pre = prescreen(case)
+        try:  # V2.3.1：被举报人在监测期 → 提级、写明关联案件；研判判不违规也不自动驳回
+            from . import watch
+            watched = bool(watch.on_new_case(get_case(cid)))
+        except Exception:  # noqa: BLE001
+            log.exception("watch check failed for case %s", cid)
+            watched = False
         ext = _external_signal(cid, case, pre)
         # V1.1：融合决策接入主流程。decide() 给出唯一的执行路径 enforced_path：
         # fusion.shadow_signals=true（默认）时它等于规则层路径，模型/检索只记影子；关闭影子后 M09–M11 才可能改变路径。
@@ -1419,6 +1437,8 @@ def process(cid: int):
 
         # ④ 分流
         action, why = route(case, verdict, ver)
+        if action == "dismiss" and watched:
+            action, why = "human", "被举报人在监测期（此前有证据不足的案件），不自动驳回，转人工"
         if action in ("execute", "dismiss"):
             from . import review as rv
             gate = rv.gate(case, verdict, ver, action, ver.get("penalty"))
