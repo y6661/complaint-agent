@@ -14,7 +14,7 @@
 
 ## 交接文档（接手开发请从这里开始）
 
-当前版本为 V2.3.0（见 [CHANGELOG.md](../CHANGELOG.md)）。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
+当前版本为 V2.4.0（见 [CHANGELOG.md](../CHANGELOG.md)）。新接手的开发者或 AI 先读 **[docs/AGENT_ENTRYPOINT.md](AGENT_ENTRYPOINT.md)**（不可变更约束、阅读顺序、代码入口、已否决方案），再按顺序读：
 
 | 文档 | 用途 |
 |---|---|
@@ -28,7 +28,7 @@
 
 ## 快速体验（方案 A）
 
-- **Windows 安装包**：普通 Windows 用户优先使用 [v2.3.0 Release](https://github.com/y6661/complaint-agent/releases/tag/v2.3.0)，无需另装 Python。安装与首次配置见 [安装说明](INSTALL.md)。
+- **Windows 安装包**：普通 Windows 用户优先使用 [v2.4.0 Release](https://github.com/y6661/complaint-agent/releases/tag/v2.4.0)，无需另装 Python。安装与首次配置见 [安装说明](INSTALL.md)。
 - **源码免 Key 演示**：Windows 在仓库根目录双击 `demo.bat`。首次运行需要本机 Python 和联网安装依赖；脚本使用独立演示数据目录，不调用模型。后台地址与演示账号会在控制台显示。
 - **源码正式服务**：按 [安装说明](INSTALL.md) 配置后运行 `start.bat`。需要模型研判时再配置模型凭据；不要把密钥提交到仓库。
 

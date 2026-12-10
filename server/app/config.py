@@ -35,11 +35,21 @@ DB_PATH = DATA_DIR / "complaint.db"
 # 环境变量 / server/.env 永远优先，所以 Docker、手工部署的做法不受影响。
 LOCAL_CONFIG = DATA_DIR / "config.local.json"
 LOCAL_KEYS = ("APP_ENV", "ADMIN_TOKEN", "COMMUNITY_NAME", "SERVICE_CONTACT", "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
-              "WX_APPID", "WX_SECRET", "CORS_ORIGINS")
+              "WX_APPID", "WX_SECRET", "CORS_ORIGINS", "AGENT_PRIMARY")
+LOCAL_TOKEN_PREFIX = "LOOKUP_TOKEN_"  # V2.4：接入引导里填的平台只读接口令牌（只存本机，配置里只写变量名）
+# 启动时已经由真实环境变量 / server/.env 决定的项：后台不能改（改了也不生效），接入引导里显示为“由环境变量决定”
+ENV_LOCKED = {k for k in (*LOCAL_KEYS, "AGENT_B_SHADOW") if os.environ.get(k, "").strip()}
+
+
+def local_key_ok(k: str) -> bool:
+    import re as _re
+    return k in LOCAL_KEYS or bool(_re.match(r"^LOOKUP_TOKEN_[A-Z0-9_]{1,40}$", k))
+
+
 if LOCAL_CONFIG.exists() and not DEMO_MODE:
     import json as _json
     for _k, _v in (_json.loads(LOCAL_CONFIG.read_text(encoding="utf-8")).get("env") or {}).items():
-        if _k in LOCAL_KEYS and isinstance(_v, str) and _v and not os.environ.get(_k, "").strip():
+        if local_key_ok(_k) and isinstance(_v, str) and _v and not os.environ.get(_k, "").strip():
             os.environ[_k] = _v
 
 

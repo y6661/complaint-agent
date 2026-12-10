@@ -8,6 +8,10 @@ Installed layout ({app} = install dir, read-only for the program):
 Data never lives in {app}: DATA_DIR defaults to %LOCALAPPDATA%\\ComplaintAgent\\data, so upgrades and
 uninstalls do not touch it. Environment variables (DATA_DIR, CA_PORT, ...) still win.
 
+V2.4 editions: the B edition installer ships {app}\\edition.json ({"edition": "b", "data": "ComplaintAgentB", "port": 8796}).
+It installs side by side with the standard edition: own data folder, own default port, and CA_EDITION=b so the
+B investigation agent decides cases by default (switchable back to A in the admin "接入引导" page).
+
     python.exe launcher.py               start on 127.0.0.1:8790 and open the admin page
     python.exe launcher.py --no-browser  start without opening a browser
     python.exe launcher.py --stop        stop the server started from THIS install (pid + exe path checked)
@@ -30,15 +34,26 @@ PY = Path(sys.executable).resolve()
 HOST = "127.0.0.1"
 
 
+def edition() -> dict:
+    try:
+        e = json.loads((HERE / "edition.json").read_text(encoding="utf-8"))
+        return e if isinstance(e, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def data_dir() -> Path:
     if os.environ.get("DATA_DIR", "").strip():
         return Path(os.environ["DATA_DIR"].strip())
     base = os.environ.get("LOCALAPPDATA", "").strip() or str(Path.home() / "AppData" / "Local")
-    return Path(base) / "ComplaintAgent" / "data"
+    name = str(edition().get("data") or "ComplaintAgent")
+    if not name.isalnum():
+        name = "ComplaintAgent"
+    return Path(base) / name / "data"
 
 
 def port() -> int:
-    p = int(os.environ.get("CA_PORT", "").strip() or 8790)
+    p = int(os.environ.get("CA_PORT", "").strip() or edition().get("port") or 8790)
     if not 1024 <= p <= 65535:
         raise SystemExit("CA_PORT must be 1024-65535")
     return p
@@ -51,6 +66,8 @@ def pid_file() -> Path:
 def prepare_env() -> None:
     os.environ["DATA_DIR"] = str(data_dir())
     os.environ["CA_PACKAGED"] = "1"
+    if edition().get("edition") == "b":
+        os.environ.setdefault("CA_EDITION", "b")
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     sys.dont_write_bytecode = True
     if str(SERVER) not in sys.path:

@@ -86,7 +86,9 @@ PROMPT = """你是「{community}」的举报调查员。做法分两步：先快
   信号值（信号名见 tool_signals，op 只能是 eq / ge / le；arguments 的每个参数是单个选项，不是数组）；explains 通常留空。
   同一个 task 检验两个以上假设时，至少有一个信号上它们的预测必须不同，否则会被拒收——两个假设都预测“能找到这条内容”，
   无论结果如何都分不出谁对，这种检验没有意义。先想清楚：如果假设一对、假设二错，查回来会有什么不同？
-  search_rules、search_platform_cases 是背景资料：可以读（checks 留空），但“搜到几条”不能拿来检验假设。
+  search_rules、search_platform_cases、find_precedents 是背景资料：可以读（checks 留空），但“搜到几条”不能拿来检验假设。
+  find_precedents 是本平台人工定过的相似案件（判例库）：情节相近时按判例的结论和口径判，情节不同要在 reason 里说明差在哪；
+  判例只说明“以前类似的事怎么判”，不能当成本案的证据，也不能引用为 quotes。
   被举报人没有历史违规、发帖少，不能说明这句话不违规；历史违规只能说明这个人过去的情况。
 - conclude：给出结论。decision 三选一：violation（证据足以认定违规）、no_violation（证据足以认定不违规）、
   unknown（证据不足、语境无法判断、需要平台外信息、证据冲突）。真拿不准就选 unknown，reason 里写清楚具体缺哪一条证据；
@@ -122,13 +124,14 @@ TOOL_SIGNALS = {
     "find_similar": "found, matches, earlier_by_other",
     "search_rules": "found, matches",
     "search_platform_cases": "found, cases",
+    "find_precedents": "found, cases",
 }
 ROLES = ("accused", "reporter")
 MAX_OBJECTS = 60
 ROUNDS = 8  # 模型最多几轮
 MAX_IDLE = 3  # 连续几轮没进展就停
-PREFETCH = ("read_target", "read_thread", "read_interactions")  # 第一轮之前程序直接读好的证据（不经过模型）
-BACKGROUND = ("search_rules", "search_platform_cases")  # 背景资料：只读，不能用来检验假设（“搜到几条”分不出任何假设）
+PREFETCH = ("read_target", "read_thread", "read_interactions", "find_precedents")  # 第一轮之前程序直接读好的证据（不经过模型）
+BACKGROUND = ("search_rules", "search_platform_cases", "find_precedents")  # 背景资料：只读，不能用来检验假设（“搜到几条”分不出任何假设）
 SYNC = False  # 测试用：影子运行改为同步执行
 PLANNER = None  # 测试注入：替代真实模型的规划函数
 
@@ -304,6 +307,17 @@ def _tools(case: dict, scope, objects: dict, b_scope):
         text = _read("search_platform_cases", {}, scope)
         return {"signals": {"found": "查不到" not in text, "cases": text.count('"excerpt"')}, "excerpt": _excerpt(text)}
 
+    def find_precedents(current, _p):
+        guard(current)
+        rows = precedents(case)
+        lines = [f"【判例 {i}】人工结论：{'违规' if r['label'] == 'violation' else '不违规'}"
+                 + (f"（{r['rule_id']}）" if r.get("rule_id") else "") + f"，相似度 {r['cosine']:.2f}"
+                 + ("，导入的历史判例" if r["data_source"] == "imported" else "") + f"\n{r['text']}"
+                 + (f"\n当时的理由：{r['reason']}" if r.get("reason") else "")
+                 for i, r in enumerate(rows, 1)]
+        return {"signals": {"found": bool(rows), "cases": len(rows)},
+                "excerpt": _excerpt("\n\n".join(lines) or "判例库里没有相似案件")}
+
     src = b_scope.source_id
     spec = [
         Tool("read_target", src, "v1", "读取被举报对象原文（帖子、评论、私信或用户资料）", (), read_target,
@@ -335,9 +349,77 @@ def _tools(case: dict, scope, objects: dict, b_scope):
     if tools_impl.platform_cases_enabled(scope, case):
         spec.append(Tool("search_platform_cases", src, "v1", "查业务平台历史判例库里的相似案例（只作参考，不是证据）", (),
                          search_cases, strength=1, family="platform-cases"))
+    if precedents_available(case):
+        spec.append(Tool("find_precedents", src, "v1", "查判例库：本平台人工定过的相似案件和当时的结论（只作参考，不是证据）", (),
+                         find_precedents, strength=1, family="precedents"))
     if not (case.get("accused") and case.get("reporter")):
         spec = [t for t in spec if t.name != "read_interactions"]
     return tuple(spec)
+
+
+# ---------------- 判例库（V2.4）----------------
+# 复用向量知识库里人工定过的案件：violation（违规）/ normal（不违规）/ hard（人工和系统意见不一致、申诉改判）。
+# 只用人工定案、人工标注和负责人导入的历史判例；合成数据、模型推断的不用。排除本案自己。按平台隔离。
+PRECEDENT_KBS = ("violation", "normal", "hard")
+PRECEDENT_SOURCES = ("staff_decided", "human_labeled", "imported")
+PRECEDENT_MIN_COS = 0.3
+PRECEDENT_K = 4
+
+
+def precedents_available(case: dict) -> bool:
+    pid = case.get("platform_id") or "default"
+    return bool(db.one(f"""SELECT 1 FROM vec_items WHERE kb IN ({",".join("?" * len(PRECEDENT_KBS))}) AND status='active'
+                           AND platform_id=? AND data_source IN ({",".join("?" * len(PRECEDENT_SOURCES))}) LIMIT 1""",
+                       (*PRECEDENT_KBS, pid, *PRECEDENT_SOURCES)))
+
+
+def precedents(case: dict) -> list[dict]:
+    from . import vectors
+    from .rules import _content_texts
+    text = "\n".join(_content_texts(case))[:2000] or (case.get("reason") or "")
+    if not text.strip():
+        return []
+    rows = vectors.search(text, PRECEDENT_KBS, k=PRECEDENT_K * 2, mode="hybrid", exclude_case=case.get("id"),
+                          sources=PRECEDENT_SOURCES, platform=case.get("platform_id") or "default")
+    out, seen = [], set()
+    for r in rows:
+        key = r["source_case"] or r["ref"]
+        if r["cosine"] < PRECEDENT_MIN_COS or key in seen or r["label"] not in ("violation", "no_violation"):
+            continue
+        seen.add(key)
+        meta = db.one("SELECT meta FROM vec_items WHERE id=?", (r["id"],)) or {}
+        try:
+            reason = (json.loads(meta.get("meta") or "{}").get("reason") or "")[:200]
+        except ValueError:
+            reason = ""
+        out.append({**r, "reason": reason})
+    return out[:PRECEDENT_K]
+
+
+# ---------------- B 决定案件去向（V2.4，替换 A 的第 ③ 步）----------------
+# AGENT_PRIMARY=b：由 B 研判、出结论，再走同一套复核（validate_verdict / verify）、分流和安全闸门；处罚仍要人工确认。
+# B 出错时退回 A，A 保留不删；AGENT_PRIMARY=a（默认）时行为和以前一样（B 只在 AGENT_B_SHADOW=1 时影子运行）。
+def primary() -> str:
+    """当前由谁决定案件去向。B 版安装包（CA_EDITION=b）默认 B；AGENT_PRIMARY 明确写了就以它为准（后台接入引导里可切换）。"""
+    default = "b" if config.env("CA_EDITION").lower() == "b" else "a"
+    return "b" if (config.env("AGENT_PRIMARY") or default).lower() == "b" else "a"
+
+
+def decide(case: dict) -> dict:
+    """B 作为主研判：返回 A 格式的研判意见（交给 rules.validate_verdict）。同时把 B 的完整报告记进 agent_b_shadow 备查。"""
+    report = investigate(case)
+    v = to_verdict(case, report, primary=True)
+    con = report.get("conclusion") or {}
+    row = {"case_id": case["id"], "case_no": case["no"], "platform_id": case.get("platform_id") or "default",
+           "scenario": case.get("scenario") or "", "a_decision": "", "a_rule": "", "created_at": db.now(),
+           "b_decision": v["decision"], "b_rule": v.get("rule_id") or "", "agree": None, "quotes_verified": 0,
+           "stop_reason": report.get("stop_reason"), "rounds": report.get("usage", {}).get("proposal", 0),
+           "tool_calls": report.get("usage", {}).get("tool_credits", 0),
+           "report": json.dumps({"primary": True, "conclusion": con, "hypotheses": report.get("hypotheses"),
+                                 "rejections": report.get("rejections"), "trace": report.get("trace")},
+                                ensure_ascii=False, default=str)[:200_000], "error": ""}
+    db.x(f"INSERT INTO agent_b_shadow({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+    return v
 
 
 def _brief(case: dict, objects: dict) -> dict:
@@ -474,8 +556,10 @@ def investigate(case: dict, planner=None) -> dict:
     return report
 
 
-def to_verdict(case: dict, report: dict) -> dict:
-    """把 B 的结论换成 A 的意见格式，方便用同一套 validate_verdict / verify 核对和对比。"""
+def to_verdict(case: dict, report: dict, primary: bool = False) -> dict:
+    """把 B 的结论换成 A 的意见格式，方便用同一套 validate_verdict / verify 核对和对比。
+    primary=True（B 决定去向）时：B 自己给出结论、没有丢弃引文的，置信度记 0.9（可以走自动驳回等分流）；
+    被引擎强制收尾、或有引文被丢弃的记 0.7（转人工）。B 没有自评置信度，这是按“结论是否完整”给的档位。"""
     con = report.get("conclusion") or {}
     decision = {"violation": "violation", "no_violation": "no_violation"}.get(con.get("decision"), "uncertain")
     evidence = []
@@ -490,8 +574,13 @@ def to_verdict(case: dict, report: dict) -> dict:
                 evidence.append({"source": kind, "id": oid, "quote": q["quote"],
                                  "role": "violation" if author == case.get("accused") else "context"})
                 break
-    return {"decision": decision, "rule_id": con.get("rule") or None, "evidence": evidence,
-            "confidence": 0.5 if decision == "uncertain" else 0.8, "summary": "B 调查结论（影子）",
+    conf = 0.5 if decision == "uncertain" else 0.8
+    if primary and decision != "uncertain":
+        clean = report.get("stop_reason") == "concluded" and not con.get("dropped_quotes")
+        conf = 0.9 if clean else 0.7
+    trace = [{"tool": t, "target": case.get("target_id")} for t in PREFETCH if t != "find_precedents"]
+    return {"decision": decision, "rule_id": con.get("rule") or None, "evidence": evidence, "trace": trace,
+            "confidence": conf, "summary": "B 调查结论" if primary else "B 调查结论（影子）",
             "reasoning": con.get("reason") or "", "conflicts": "" if con else "B 未给出结论",
             "follow_up": list(con.get("follow_up") or []),
             "scenario": case.get("scenario")}

@@ -31,8 +31,18 @@ precompile -> ISCC. Staging goes to `build\win` and output to `dist\` (both git-
 ## Verify
 
 ```powershell
-server\.venv\Scripts\python -I installer\verify_install.py dist\ComplaintAgent-Setup-2.3.0-x64.exe
+server\.venv\Scripts\python -I installer\verify_install.py dist\ComplaintAgent-Setup-2.4.0-x64.exe
+server\.venv\Scripts\python -I installer\verify_install.py dist\ComplaintAgent-B-Setup-2.4.0-x64.exe
 ```
+
+### B edition (V2.4)
+
+`powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Edition b` builds `dist\ComplaintAgent-B-Setup-<version>-x64.exe`:
+the same program, packaged as a separate product (own AppId, install folder, `%LOCALAPPDATA%\ComplaintAgentB\data`,
+default port 8796) so it installs side by side with the standard edition. It ships `edition.json`, which makes the
+launcher set `CA_EDITION=b`: the B investigation agent decides cases, falls back to A on errors, and can be switched back
+to A on the admin "接入引导" page. Both editions now bundle the B engine (`research/plan_b`, tests excluded).
+`verify_install.py` picks the edition from the installer file name.
 
 Runs install -> first-run setup -> upgrade while running -> V2.0 data migration -> downgrade refusal -> uninstall while
 running (data kept) -> reinstall in a scrubbed sandbox (no Python on PATH, sandboxed LOCALAPPDATA, port 8795) and

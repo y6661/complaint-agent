@@ -34,7 +34,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PORT = 8795
-APP_ID = "{4F7C2B9E-6A1D-4C3E-9B58-2E0D7A61C0F5}_is1"
+# V2.4: the B edition (ComplaintAgent-B-Setup-*.exe) is a separate product; picked from the installer's file name.
+EDITION = "b" if any("ComplaintAgent-B-Setup" in a for a in sys.argv[1:]) else "standard"
+APP_ID = ("{9B3E51D7-2C84-4A6F-8E1B-7D05C9A3F462}_is1" if EDITION == "b" else "{4F7C2B9E-6A1D-4C3E-9B58-2E0D7A61C0F5}_is1")
+DATA_NAME = "ComplaintAgentB" if EDITION == "b" else "ComplaintAgent"
 RESULTS: list[tuple[str, bool, str]] = []
 # Expected product / schema version come from the code being shipped, so the check never goes stale.
 _VER_SRC = (ROOT / "server" / "app" / "version.py").read_text(encoding="utf-8")
@@ -53,7 +56,7 @@ class Sandbox:
         self.root = Path(tempfile.gettempdir()) / ("ca-verify-" + uuid.uuid4().hex[:10])
         self.app = self.root / "app"
         self.lad = self.root / "localappdata"
-        self.data = self.lad / "ComplaintAgent" / "data"
+        self.data = self.lad / DATA_NAME / "data"
         self.lad.mkdir(parents=True)
         win = os.environ.get("SystemRoot", r"C:\Windows")
         keep = ("SystemRoot", "windir", "SystemDrive", "TEMP", "TMP", "USERPROFILE", "USERNAME", "USERDOMAIN", "HOMEDRIVE",
@@ -201,14 +204,16 @@ def main(argv):
 
         # 1. an "older" installer from the same staging dir (only the version differs) to exercise installer upgrade
         r = subprocess.run([str(iscc), "/Q", "/DAppVersion=2.0.99-verify", "/DVersionNum=2.0.99", f"/DBuildDir={ROOT / 'build' / 'win' / 'app'}",
-                            f"/DOutDir={sb.root}", str(ROOT / "installer" / "ComplaintAgent.iss")], capture_output=True, text=True)
-        old = sb.root / "ComplaintAgent-Setup-2.0.99-verify-x64.exe"
+                            f"/DOutDir={sb.root}", f"/DEdition={EDITION}", str(ROOT / "installer" / "ComplaintAgent.iss")],
+                           capture_output=True, text=True)
+        old = sb.root / ("ComplaintAgent-B-Setup-2.0.99-verify-x64.exe" if EDITION == "b" else "ComplaintAgent-Setup-2.0.99-verify-x64.exe")
         check("build older installer for upgrade test", r.returncode == 0 and old.exists(), r.stderr[-300:])
 
         # 2. fresh install
         check("install (old) exit 0", install(sb, old, "old") == 0)
         check("installed files", all((sb.app / p).exists() for p in ("python/python.exe", "launcher.py", "server/app/main.py",
-                                                                     "server/knowledge", "LICENSE")))
+                                                                     "server/knowledge", "LICENSE", "research/plan_b/cognition.py")))
+        check("edition marker", (sb.app / "edition.json").exists() == (EDITION == "b"), EDITION)
         check("no data / secrets in program dir", not any(n.endswith((".db", "secret.key", "config.local.json", ".env"))
                                                           for n in tree(sb.app)))
         check("uninstall entry version", reg_version() == "2.0.99-verify", str(reg_version()))
@@ -237,6 +242,13 @@ def main(argv):
         check("admin login", http("POST", "/admin/api/login", {"password": pw}, jar)[0] == 200)
         s, _ = http("POST", "/admin/api/platforms", {"id": "verify-shop", "name": "Verify Shop"}, jar)
         check("create platform", s == 200, str(s))
+        s, d = http("GET", "/admin/api/onboarding", None, jar)
+        want = "b" if EDITION == "b" else "a"
+        check(f"onboarding page: {want.upper()} decides cases", s == 200 and (d or {}).get("agent", {}).get("primary") == want,
+              str((d or {}).get("agent")))
+        s, d = http("POST", "/admin/api/onboarding/agent", {"primary": "a" if want == "b" else "b"}, jar)
+        check("switch agent from onboarding page", s == 200 and (d or {}).get("primary") != want, str(d))
+        http("POST", "/admin/api/onboarding/agent", {"primary": want}, jar)
         check("program dir unchanged while running", tree(sb.app) == before)
 
         # 4. installer upgrade while the server is running

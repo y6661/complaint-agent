@@ -93,3 +93,53 @@ def platform_lookup(pid: str, body: LookupIn, staff: dict = Depends(perm("platfo
 @router.get("/platforms/lookup-calls")
 def platform_lookup_calls(platform: str = "", staff: dict = Depends(perm("platform.read"))):
     return {"items": lookup.recent_calls(platform, 200), "stats": lookup.stats(), "agreement": lookup.agreement(platform)}
+
+
+# ---------------- V2.4 接入引导 ----------------
+class PrimaryIn(BaseModel):
+    primary: str
+
+
+class ConnectIn(BaseModel):
+    id: str
+    name: str = ""
+    base_url: str
+    token: str = ""
+    resources: list[str]
+    external_mode: str = "shadow"
+    label_map: str = ""
+
+
+class PrecedentsIn(BaseModel):
+    text: str
+    platform: str = "default"
+
+
+@router.get("/onboarding")
+def onboarding_status(staff: dict = Depends(perm("platform.read"))):
+    from . import onboarding
+    return {**onboarding.status(), "pending_batches": onboarding.pending_batches()}
+
+
+@router.post("/onboarding/agent")
+def onboarding_agent(body: PrimaryIn, staff: dict = Depends(perm("platform.manage"))):
+    from . import onboarding
+    return _call(onboarding.set_primary, body.primary, actor(staff))
+
+
+@router.post("/onboarding/platform")
+def onboarding_platform(body: ConnectIn, staff: dict = Depends(perm("platform.manage"))):
+    from . import onboarding
+    return _call(onboarding.connect_platform, body.model_dump(), actor(staff))
+
+
+@router.post("/onboarding/precedents")
+def onboarding_precedents(body: PrecedentsIn, staff: dict = Depends(perm("kb.edit"))):
+    from . import onboarding
+    return _call(onboarding.import_precedents, body.text, actor(staff), body.platform)
+
+
+@router.post("/onboarding/precedents/{batch}/approve")
+def onboarding_precedents_approve(batch: str, staff: dict = Depends(perm("kb.edit"))):
+    from . import onboarding
+    return _call(onboarding.approve_batch, batch, actor(staff), staff.get("role", ""))
