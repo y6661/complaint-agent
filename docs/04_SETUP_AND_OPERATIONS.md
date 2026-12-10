@@ -1,6 +1,6 @@
 # 04 安装、运行与运维
 
-> **V2.2.0 更新（2026-12-10）**：本文主体写于 V1.1 交接时，之后的变化按版本记录在 [CHANGELOG.md](../CHANGELOG.md)，最新状态先看 [AGENT_ENTRYPOINT.md](AGENT_ENTRYPOINT.md) 第 2、4、8 节。V2.1 起有 Windows 安装包和首次配置向导，安装 / 升级见 [INSTALL.md](INSTALL.md)。V2.2 新增的开关：`AGENT_B_SHADOW=1`（或用 `start-ab.bat` 启动）开 B 影子运行，会多花模型费用；`LLM_TRACE=1` 记录每次模型调用的输入输出（含案件原文，注意数据保护）。平台回查的数据源令牌只放环境变量。A/B 评测命令见 `eval/agent-b/README.md`。测试套件以 `test.bat` 为准，V2.2 新增 `test_v22_lookup`、`test_v221_external`、`test_agent_b`。
+> **V2.2.0 / V2.3.0 更新（2026-12-10）**：本文主体写于 V1.1 交接时，之后的变化按版本记录在 [CHANGELOG.md](../CHANGELOG.md)，最新状态先看 [AGENT_ENTRYPOINT.md](AGENT_ENTRYPOINT.md) 第 2、4、8 节。V2.1 起有 Windows 安装包和首次配置向导，安装 / 升级见 [INSTALL.md](INSTALL.md)。V2.2 新增的开关：`AGENT_B_SHADOW=1`（或用 `start-ab.bat` 启动）开 B 影子运行，会多花模型费用；`LLM_TRACE=1` 记录每次模型调用的输入输出（含案件原文，注意数据保护）。平台回查的数据源令牌只放环境变量。A/B 评测命令见 `eval/agent-b/README.md`。测试套件以 `test.bat` 为准，V2.2 新增 `test_v22_lookup`、`test_v221_external`、`test_agent_b`。
 
 > 目标：一个没有任何上下文的接手者，从一台空机器开始，完成依赖安装、模型下载、数据库初始化、向量索引重建和测试。
 > 下面的步骤在 2026-12-05 交接前实际跑过：从 GitHub 全新克隆 → 新建 venv → 只装必需依赖 → 四套测试全过；再装可选 ML 依赖 → 下载句向量模型 → 建库 → 重建索引 → 测试。结果见第 12 节。

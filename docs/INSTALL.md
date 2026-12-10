@@ -1,4 +1,4 @@
-# 安装、升级与卸载（V2.2）
+# 安装、升级与卸载（V2.3）
 
 有三种部署方式，任选一种：
 
@@ -19,7 +19,7 @@
 文件名：`ComplaintAgent-Setup-<版本>-x64.exe`，支持 Windows 10 / 11 64 位。旁边的 `.sha256` 文件可以用来核对安装包是否完整：
 
 ```powershell
-Get-FileHash .\ComplaintAgent-Setup-2.2.0-x64.exe -Algorithm SHA256
+Get-FileHash .\ComplaintAgent-Setup-2.3.0-x64.exe -Algorithm SHA256
 ```
 
 **安装包没有代码签名。** 从网上下载后双击，Windows 可能提示「Windows 已保护你的电脑 / 未知发布者」。请先核对 SHA-256，然后点「更多信息 → 仍要运行」。

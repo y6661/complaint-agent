@@ -1,7 +1,7 @@
 """从已提交的 Git 内容打下载用的源码包（不打包工作区里的临时文件）。
 
     python distribution/build.py                 # 用 HEAD，输出到 dist/
-    python distribution/build.py --ref v2.2.0 --output dist
+    python distribution/build.py --ref v2.3.0 --output dist
 
 产出两个 ZIP，文件名带产品版本（提交号打印在输出里，写进 Release 说明）：
 - ComplaintAgent-Source-<版本>.zip：完整服务源码（方案 A；用 start-ab.bat 启动就是 A+B，B 影子运行）。
