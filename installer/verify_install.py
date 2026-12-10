@@ -173,7 +173,9 @@ def make_v20_data(sb: Sandbox) -> Path:
     env.pop("DEMO_MODE", None)
     code = ("import app.main\nfrom app import rules, db\nrules.audit(0, 'v20-verify', '后台登录', {'n': 1})\n"
             "print(db.one('select count(*) n from audit')['n'])")
-    r = subprocess.run([str(ROOT / "server" / ".venv" / "Scripts" / "python.exe"), "-c", code], cwd=str(src / "server"),
+    # The V2.0 code runs on the interpreter running this check (the dev venv, which has the server dependencies),
+    # so the check also works from a separate build worktree that has no .venv of its own.
+    r = subprocess.run([sys.executable, "-c", code], cwd=str(src / "server"),
                        env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     if r.returncode:
         print(r.stdout[-2000:], r.stderr[-2000:])

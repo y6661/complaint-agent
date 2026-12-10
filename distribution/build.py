@@ -8,6 +8,7 @@
 - ComplaintAgent-Plan-B-Source-<版本>.zip：方案 B 独立版，只有 research/plan_b + LICENSE +
   distribution/plan-b 下的 README.md、run-b.bat，只用 Python 标准库。
 每个 ZIP 旁边写一个 .sha256。
+文件名、内容、时间和属性都固定；压缩字节取决于 zlib 版本，不同机器的 Python 自带 zlib 不同时校验码仍可能不同。
 """
 from __future__ import annotations
 
@@ -45,8 +46,9 @@ def write_zip(target: Path, entries: list[tuple[str, bytes]]) -> str:
         for name, data in sorted(entries):
             info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))  # 固定时间，同一提交打出同样的包
             info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3  # 固定为 Unix，否则 Windows 上默认是 0，同一提交在两边打出的包校验码不同
             info.external_attr = 0o644 << 16
-            z.writestr(info, data)
+            z.writestr(info, data, compresslevel=6)
     target.write_bytes(buf.getvalue())
     digest = hashlib.sha256(buf.getvalue()).hexdigest()
     target.with_name(target.name + ".sha256").write_text(f"{digest}  {target.name}\n", encoding="ascii")
