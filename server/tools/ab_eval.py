@@ -236,6 +236,12 @@ def run_one(c: dict) -> dict:
                         "stop_reason": b["stop_reason"], "rounds": b["rounds"], "tool_calls": b["tool_calls"],
                         "evidence": _ev_ids(pid, bv.get("evidence")), "error": b["error"] or "",
                         "reason": ((rep.get("conclusion") or {}).get("reason") or "")[:300],
+                        "follow_up": list((rep.get("conclusion") or {}).get("follow_up") or []),
+                        # 深挖：有假设真的被检验过；backed：结论依据的假设全部被检验支持（检验确实参与了判断）
+                        "deep": any(h.get("tests") for h in rep.get("hypotheses") or []),
+                        "backed": bool((rep.get("conclusion") or {}).get("hypotheses")) and all(
+                            h.get("status") == "supported" for h in rep.get("hypotheses") or []
+                            if h.get("id") in ((rep.get("conclusion") or {}).get("hypotheses") or [])),
                         "rejections": [f"{x.get('action', '?')}｜{x.get('detail') or x.get('reason')}" for x in rep.get("rejections") or []]}
         row["tokens"] = {"a": tokens_for(case["no"], "investigate"), "b": tokens_for(case["no"], "investigate_b")}
         if REUSE_A is not None:  # 只重跑 B：A 换成旧结果
@@ -355,6 +361,13 @@ def summarize(rows: list[dict]) -> str:
         L.append(f"- 每案耗时中位数 {secs[len(secs) // 2]} 秒，最长 {secs[-1]} 秒")
     stops = collections.Counter(r["b"]["stop_reason"] for r in rows if r.get("b"))
     L.append("- B 停止原因：" + "，".join(f"{k} {v}" for k, v in stops.most_common()))
+
+    deep = [r for r in rows if (r.get("b") or {}).get("deep")]
+    if deep:
+        L.append(f"- B 深挖（有假设被检验）{len(deep)} 条，其中结论依据的假设被检验支持 {sum(r['b'].get('backed', False) for r in deep)} 条")
+    fu = collections.Counter(x for r in rows for x in (r.get("b") or {}).get("follow_up") or [])
+    if fu:
+        L.append("- B 后续建议：" + "，".join(f"{k} {v}" for k, v in fu.most_common()))
 
     def lst(title, pred):
         hits = [r for r in both if pred(r)]

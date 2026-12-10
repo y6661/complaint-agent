@@ -214,6 +214,72 @@ class AgentBCase(unittest.TestCase):
         self.assertEqual(report["conclusion"]["follow_up"], ("watch_accused", "warn_reporter"))  # 不认识的建议丢掉
         self.assertEqual(agent_b.to_verdict(case, report)["follow_up"], ["watch_accused", "warn_reporter"])
 
+    @staticmethod
+    def _hyp(text, rel):
+        return {"action": "hypothesis", "mechanism": text, "entities": ["accused"], "variables": ["accused", "post"],
+                "links": [["accused", rel, "post"]], "covers": [], "cites": [], "members": []}
+
+    def _conclude(self, ctx, hypotheses=(), counter=(), quotes=(), decision="no_violation"):
+        ref = next(r for r, e in ctx["evidence"].items() if e["tool"] == "read_target")
+        return {"action": "conclude", "decision": decision, "rule": "", "reason": "原文正常", "hypotheses": list(hypotheses),
+                "support": [ref], "counter": list(counter), "quotes": list(quotes), "follow_up": []}
+
+    def test_checks_must_distinguish_hypotheses(self):
+        def plan(ctx):
+            if not ctx["hypotheses"]:
+                return {"actions": [self._hyp("侵权搬运", "copies"), self._hyp("合规转载", "credits"),
+                                    {"action": "task", "tool": "read_target", "arguments": {}, "checks": [
+                                        {"hypothesis": "H1", "signal": "found", "op": "eq", "expected": True, "explains": []},
+                                        {"hypothesis": "H2", "signal": "found", "op": "eq", "expected": True, "explains": []}]}]}
+            return {"actions": [self._conclude(ctx)]}
+        report = agent_b.investigate(rules.get_case(self.new_case()["id"]), plan)
+        self.assertTrue(any("do not distinguish" in r.get("detail", "") for r in report["rejections"]))
+        self.assertFalse(report["tasks"])
+
+    def test_rule_search_is_background_and_tool_name_action_is_read(self):
+        topic = next(iter(agent_b.investigator.SCENARIOS))
+        def plan(ctx):
+            if not any(e["tool"] == "search_rules" for e in ctx["evidence"].values()):
+                return {"actions": [self._hyp("威胁", "threatens"), self._hyp("玩笑", "jokes"),
+                                    {"action": "search_rules", "topic": topic, "checks": [
+                                        {"hypothesis": "H1", "signal": "matches", "op": "ge", "expected": 1, "explains": []},
+                                        {"hypothesis": "H2", "signal": "matches", "op": "eq", "expected": 0, "explains": []}]}]}
+            return {"actions": [self._conclude(ctx)]}
+        report = agent_b.investigate(rules.get_case(self.new_case()["id"]), plan)
+        self.assertEqual(report["conclusion"]["decision"], "no_violation")
+        self.assertEqual([t["tool"] for t in report["tasks"]], ["search_rules"])
+        self.assertEqual(report["tasks"][0]["checks"], ())  # 规则检索不算检验
+        self.assertTrue(all(h["status"] == "untested" for h in report["hypotheses"]))
+
+    def test_conclusion_must_acknowledge_contradicting_evidence(self):
+        seen = []
+        def plan(ctx):
+            if not ctx["hypotheses"]:
+                return {"actions": [self._hyp("内容已被删除", "deleted"), self._hyp("内容还在", "keeps"),
+                                    {"action": "task", "tool": "read_target", "arguments": {}, "checks": [
+                                        {"hypothesis": "H1", "signal": "found", "op": "eq", "expected": False, "explains": []},
+                                        {"hypothesis": "H2", "signal": "found", "op": "eq", "expected": True, "explains": []}]}]}
+            seen.append(1)
+            ref = next(r for r, e in ctx["evidence"].items() if e["tool"] == "read_target")
+            if len(seen) == 1:
+                return {"actions": [self._conclude(ctx, ["H1"])]}  # 依据被推翻的假设，却不承认反证
+            if len(seen) == 2:
+                return {"actions": [self._conclude(ctx, [])]}  # 做过检验却不写依据哪个假设
+            return {"actions": [self._conclude(ctx, ["H1"], [ref])]}
+        report = agent_b.investigate(rules.get_case(self.new_case()["id"]), plan)
+        details = " ".join(r.get("detail", "") for r in report["rejections"])
+        self.assertIn("contradicting evidence", details)
+        self.assertIn("rests on", details)
+        self.assertEqual(report["conclusion"]["hypotheses"], ("H1",))
+
+    def test_bad_quote_does_not_block_no_violation(self):
+        def plan(ctx):
+            ref = next(r for r, e in ctx["evidence"].items() if e["tool"] == "read_target")
+            return {"actions": [self._conclude(ctx, quotes=[{"ref": ref, "quote": "原文里根本没有这句话"}])]}
+        report = agent_b.investigate(rules.get_case(self.new_case()["id"]), plan)
+        self.assertEqual(report["conclusion"]["decision"], "no_violation")
+        self.assertEqual(report["conclusion"]["dropped_quotes"], 1)
+
     def test_admin_api(self):
         client = TestClient(app)
         res = client.get("/admin/api/agent-b/shadow", headers={"X-Admin-Token": "test-admin-token"})

@@ -24,6 +24,13 @@ class CognitivePolicy:
     conclusions: bool = False
     # 第一轮之前由程序直接执行的无参数工具（不经过模型）：先把最基本的证据摆出来，模型可以第一轮就下结论。
     prefetch: tuple = ()
+    # 只当背景资料读、不能拿来检验假设的工具（如规则检索：永远搜得到几条，“搜到几条”不能区分任何假设）。
+    # 用这些工具的 task 只读取，checks 一律不计。
+    background_tools: tuple = ()
+    # 严格检验（案件调查用）：① 一次 task 检验两个以上假设时，至少在一个信号上给出不同预测，否则拒收（分不出高下的检验没有意义）；
+    # ② 结论引用的假设如果有被检验推翻的证据，这些证据必须列进 counter（承认并解释），否则退回；
+    # ③ 已经做过检验时，结论必须写明依据哪个假设。
+    strict_tests: bool = False
 
     def __post_init__(self):
         integer(self.credits, 1, 200)
@@ -31,6 +38,8 @@ class CognitivePolicy:
         integer(self.max_idle_rounds, 1, 10)
         if not isinstance(self.prefetch, tuple) or len(self.prefetch) > 6:
             raise ValueError("prefetch must be a short tuple of tool names")
+        if not isinstance(self.background_tools, tuple) or len(self.background_tools) > 12:
+            raise ValueError("background_tools must be a short tuple of tool names")
 
 
 SCHEMAS = {
@@ -85,6 +94,16 @@ def _scalar(value):
     if isinstance(value, str):
         return code(value)
     return number(value)
+
+
+def _discriminating(checks):
+    """有几个信号上，不同假设给出了不同预测（只有这样，检验结果才能分出高下）。"""
+    expectations = {}
+    for key, signal, op, expected, _ in checks:
+        expectations.setdefault(signal, set()).add((key, op, type(expected).__name__, expected))
+    return sum(len({key for key, _, _, _ in options}) > 1
+               and len({(op, kind, value) for _, op, kind, value in options}) > 1
+               for options in expectations.values())
 
 
 @dataclass
@@ -230,7 +249,7 @@ class CognitiveInvestigation:
         support, counter = self._cite(action["support"]), self._cite(action["counter"])
         if not isinstance(action["quotes"], list) or len(action["quotes"]) > 10:
             raise ValueError("invalid quote list")
-        quotes = []
+        quotes, dropped = [], 0
         for item in action["quotes"]:
             if not isinstance(item, dict) or set(item) != {"ref", "quote"}:
                 raise ValueError("invalid quote")
@@ -238,17 +257,32 @@ class CognitiveInvestigation:
             excerpt = self.evidence.get(ref, {}).get("excerpt") if isinstance(ref, str) else None
             if (not isinstance(quote, str) or not 2 <= len(_squash(quote)) <= 300 or not excerpt
                     or _squash(quote) not in _squash(excerpt)):
-                raise ValueError("quote is not verbatim text from the cited evidence")
+                if decision != "violation":
+                    # 不违规 / 拿不准的结论不靠引文成立：对不上的引文丢掉，不让整个结论被拒（2026-12-10 S0022 判对了却被拦三次）
+                    dropped += 1
+                    continue
+                raise ValueError(f"quote for {str(ref)[:40]} is not verbatim: copy the exact words from "
+                                 "evidence[ref].untrusted_excerpt")
             quotes.append({"ref": ref, "quote": quote.strip()})
         if decision == "violation" and (not rule or not quotes):
             raise ValueError("a violation needs a rule and at least one verbatim quote")
+        if self.policy.strict_tests:
+            tested = [h for h in self._active().values() if h["tests"]]
+            if tested and not hypotheses:
+                raise ValueError("hypotheses were tested: list in hypotheses the one(s) this conclusion rests on")
+            for key in hypotheses:
+                against = sorted({t["reference"] for t in self.hypotheses[key]["tests"]
+                                  if t["result"] == "mismatch" and t["strength"] > 0} - set(counter))
+                if against:
+                    raise ValueError(f"{key} has contradicting evidence {', '.join(against)}: put it in counter "
+                                     "and explain in reason why the conclusion still holds, or rest on another hypothesis")
         follow_up = tuple(x for x in _codes(action.get("follow_up") or [], maximum=4) if x in FOLLOW_UPS)
         reason = action["reason"]
         if not isinstance(reason, str) or not 0 < len(reason.strip()) <= 1000:
             raise ValueError("expected bounded reason")
         self.conclusion = {"decision": decision, "rule": rule, "reason": reason.strip(), "hypotheses": hypotheses,
                            "support": support, "counter": counter, "quotes": quotes, "round": self.round,
-                           "follow_up": follow_up,
+                           "follow_up": follow_up, "dropped_quotes": dropped,
                            "revision": self.frame["id"]}
         self.planner_stop = "concluded"
 
@@ -315,6 +349,11 @@ class CognitiveInvestigation:
             if operator != "eq" and type(expected) not in (int, float):
                 raise ValueError("numeric comparison requires a number")
             checks.append((identifier, code(check["signal"]), operator, expected, explains))
+        if tool in self.policy.background_tools:
+            checks = []  # 背景资料：只读取，不算检验
+        elif self.policy.strict_tests and len({c[0] for c in checks}) > 1 and not _discriminating(checks):
+            raise ValueError("checks do not distinguish the hypotheses: give competing hypotheses different "
+                             "expected values for the same signal")
         signature = digest([self.frame["id"], tool, params, sorted(set(checks), key=repr)])
         if signature in self.task_keys or len(self.tasks) >= 120:
             raise ValueError("repeated task or queue limit")
@@ -540,12 +579,7 @@ class CognitiveInvestigation:
             tested.add(key)
             topics.update(explains)
         # Count a discriminating query only when two different hypotheses predict different outcomes.
-        expectations = {}
-        for key, signal, op, expected, _ in task.checks:
-            expectations.setdefault(signal, set()).add((key, op, type(expected).__name__, expected))
-        discriminating = sum(len({key for key, _, _, _ in options}) > 1
-                             and len({(op, kind, value) for _, op, kind, value in options}) > 1
-                             for options in expectations.values())
+        discriminating = _discriminating(task.checks)
         novelty = int((task.tool, task.arguments) not in self.catalog.calls)
         cost = spec.cost if novelty else 1
         value = 1 + novelty + spec.strength + 3 * len(topics & uncovered) + 2 * discriminating + len(tested)
