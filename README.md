@@ -239,6 +239,7 @@ server/
   app/investigator.py  研判 Agent 本体：场景、提示词、工具说明、研判循环（改 Agent 主要改这里）
   app/investigator_tools.py  研判 Agent 的只读工具执行与案件范围 Scope（查本地数据 / 平台回查 / 规则检索）
   app/agent_b.py       B 调查 Agent 的案件接入：包装上面的只读工具，影子运行并与 A 对比（AGENT_B_SHADOW=1）
+  tools/ab_eval.py     A/B 对比评测：导入合成举报到独立测试库，跑规则+A+B，按标准答案出报告（--offline 不调模型）
   app/binding.py       论坛账号验证码绑定
   app/community.py     社区数据接口（现在是模拟数据，接真实论坛时替换这里）
   app/kb.py            知识库检索（中文二元组 BM25，纠错答案加权优先）

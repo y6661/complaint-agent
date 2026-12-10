@@ -6,6 +6,7 @@ __pycache__/
 *.pyc
 miniprogram/project.private.config.json
 server/data-demo/
+server/eval-out/
 server/data.local/
 dist/
 build/
