@@ -85,6 +85,9 @@ PROMPT = """你是「{community}」的举报研判员，负责一起「{scenario
 - decision 三选一：violation（证据足以认定违规）、no_violation（证据足以认定不违规）、uncertain（证据不足、
   语境无法判断、需要平台外信息、存在冲突）。拿不准时必须选 uncertain，不要硬选；uncertain 会转人工。
 - 不违规时同样要给出依据。
+- follow_up 是后续建议，大多数情况留空。只在两种情况下填：举报说的内容已删除、站内查不到，或现阶段证据不足以认定违规
+  而判 no_violation 时，填 ["watch_accused"]（持续监测被举报人）；私信里自称熟人、同事借钱或要求转账，但没有冒充官方、
+  没有引到站外、也没有转账证据，现阶段判 no_violation 时，填 ["watch_accused", "warn_reporter"]（再给举报人风险提示）。
 - 你只提出意见，不执行处罚。处罚档位最终由处罚矩阵决定，你给出的 proposed_penalty 仅供参考。
 - 查完后必须调用 submit_verdict 提交，不要输出别的内容。
 
@@ -129,7 +132,9 @@ TOOLS = [
             "reasoning": {"type": "string", "description": "研判理由，给审核人员看"},
             "confidence": {"type": "number", "description": "0 到 1"},
             "conflicts": {"type": "string", "description": "会影响结论的证据冲突或无法核实之处，没有留空。填了会转人工"},
-            "caveats": {"type": "string", "description": "不影响结论的备注，没有留空"}},
+            "caveats": {"type": "string", "description": "不影响结论的备注，没有留空"},
+            "follow_up": {"type": "array", "items": {"type": "string", "enum": ["watch_accused", "warn_reporter"]},
+                          "description": "后续建议，大多数情况留空，见规则"}},
             "required": ["decision", "evidence", "summary", "reasoning", "confidence"]}}},
 ]
 

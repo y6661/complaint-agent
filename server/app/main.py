@@ -21,7 +21,7 @@ from . import config
 config.validate_http_config()
 
 from . import agent, community, db, rbac, reviewops, rules, ruleset, staff_access  # noqa: E402
-from . import platforms  # noqa: E402
+from . import platforms, watch  # noqa: E402
 from .auth_deps import SECRET, actor, admin_only, perm, require_admin  # noqa: E402
 from .kb import INDEX  # noqa: E402
 
@@ -490,7 +490,8 @@ def case_detail(cid: int, staff: dict = Depends(perm("case.read"))):
     return {"case": c, "audit": audit_rows, "platform": platform, "merged": merged,
             "reporter": community.get_user(c["reporter"]) if c["reporter"] else None,
             "accused": community.get_user(c["accused"]) if c["accused"] else None,
-            "accused_violations": community.violations(c["accused"], include_revoked=True) if c["accused"] else [], **extra}
+            "accused_violations": community.violations(c["accused"], include_revoked=True) if c["accused"] else [],
+            "watch": watch.active(c["accused"], c.get("platform_id") or "default") if c["accused"] else [], **extra}
 
 
 class Assignment(BaseModel):
@@ -519,6 +520,9 @@ class Decision(BaseModel):
     malicious: bool = False
     accept: bool = False
     outcome: str = ""   # V2 No.013 申诉：uphold / partial / revoke / need_evidence
+    # V2.3.1 驳回时的后续动作：None = 照研判结论里的建议办；True/False = 审核员明确选择
+    watch_accused: bool | None = None
+    warn_reporter: bool | None = None
 
 
 def _case_or_404(cid):
@@ -578,7 +582,13 @@ def case_dismiss(cid: int, body: Decision, staff: dict = Depends(perm("case.revi
         raise HTTPException(403, str(e))
     except ValueError as e:
         raise HTTPException(409, str(e))
-    if not rules.dismiss(cid, actor(staff), body.reason or "经人工复核未发现违规", body.malicious, from_status=("pending_review", "needs_evidence")):
+    follow_up = None
+    if body.watch_accused is not None or body.warn_reporter is not None:
+        suggested = (c.get("verdict") or {}).get("follow_up") or []
+        follow_up = [k for k, chosen in (("watch_accused", body.watch_accused), ("warn_reporter", body.warn_reporter))
+                     if chosen or (chosen is None and k in suggested)]
+    if not rules.dismiss(cid, actor(staff), body.reason or "经人工复核未发现违规", body.malicious,
+                         from_status=("pending_review", "needs_evidence"), follow_up=follow_up):
         raise HTTPException(409, "案件不在待审核状态，请刷新")
     return {"ok": True}
 
