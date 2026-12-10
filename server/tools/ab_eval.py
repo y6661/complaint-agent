@@ -99,13 +99,16 @@ def pid_of(case_id: str) -> str:
     return "e" + "".join(ch for ch in case_id.lower() if ch.isalnum())[:30]
 
 
-def import_case(c: dict) -> int:
-    """把一条合成案件导入成独立平台，返回系统内案件 id。"""
-    pid = pid_of(c["case_id"])
+def import_case(c: dict) -> tuple[int, str]:
+    """把一条合成案件导入成独立平台，返回（系统内案件 id, 平台编号）。续跑重做的案件换一个新平台，避免和上次的案件合并。"""
+    base = pid = pid_of(c["case_id"])
     ns = lambda x: platforms.ns(pid, x)  # noqa: E731
     with LOCK:
-        if not platforms.get(pid):
-            platforms.create(pid, f"评测 {c['case_id']}", "ab_eval")
+        n = 1
+        while platforms.get(pid):
+            n += 1
+            pid = f"{base}-r{n}"
+        platforms.create(pid, f"评测 {c['case_id']}", "ab_eval")
     for u in c.get("users", []):
         db.x("""INSERT OR REPLACE INTO c_users(username,nickname,joined,level,status,credibility,reports_total,reports_valid,platform_id)
                 VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -130,7 +133,7 @@ def import_case(c: dict) -> int:
                              r.get("attachments") or [], platform=pid, target_kind=t.get("kind", "content"), external_id=c["case_id"])
     if r.get("reported_at"):  # 证据时间窗按举报时间算，而不是导入时间
         db.x("UPDATE cases SET created_at=? WHERE id=?", (r["reported_at"], case["id"]))
-    return case["id"]
+    return case["id"], pid
 
 
 # ---------- 占位模型（--offline） ----------
@@ -166,11 +169,10 @@ def tokens_for(ref_like: str, purpose: str) -> int:
 
 def run_one(c: dict) -> dict:
     t0 = time.time()
-    pid = pid_of(c["case_id"])
     row = {"case_id": c["case_id"], "category": c.get("category"), "difficulty": c.get("difficulty"),
            "rule_coverage": c.get("rule_coverage"), "traps": c.get("traps", []), "truth": c.get("truth", {})}
     try:
-        cid = import_case(c)
+        cid, pid = import_case(c)
         row["cid"] = cid
         rules.process(cid)
         case = rules.get_case(cid)
@@ -203,6 +205,10 @@ def run_one(c: dict) -> dict:
                         "reason": ((rep.get("conclusion") or {}).get("reason") or "")[:300],
                         "rejections": [f"{x.get('action', '?')}｜{x.get('detail') or x.get('reason')}" for x in rep.get("rejections") or []]}
         row["tokens"] = {"a": tokens_for(case["no"], "investigate"), "b": tokens_for(case["no"], "investigate_b")}
+        # 模型调用失败（余额不足、限流、网络）会被流程接住转人工，这里单独标成出错，续跑时会重做
+        bad = db.q("SELECT error FROM llm_calls WHERE ref=? AND ok=0 AND purpose IN ('investigate','investigate_b')", (case["no"],))
+        if bad:
+            row["error"] = f"模型调用失败 {len(bad)} 次：{(bad[0]['error'] or '')[:160]}"
     except Exception as e:  # noqa: BLE001
         row["error"] = f"{type(e).__name__}: {e}"
         row["traceback"] = traceback.format_exc()[-1500:]
@@ -331,6 +337,12 @@ def summarize(rows: list[dict]) -> str:
     return "\n".join(L) + "\n"
 
 
+def needs_redo(r: dict) -> bool:
+    """旧版结果里没标出错、但模型其实没跑成的案件：A、B 都没有结论，或 B 因模型不可用而停。"""
+    return (not r.get("a") and not r.get("b") and r.get("rules_next") == "investigate") or \
+        (r.get("b") or {}).get("stop_reason") == "planner_unavailable"
+
+
 # ---------- 主程序 ----------
 
 def main():
@@ -349,7 +361,7 @@ def main():
     if ARGS.resume and res_path.exists():
         for line in res_path.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
-            if "error" not in r:
+            if "error" not in r and not needs_redo(r):
                 done[r["case_id"]] = r
     todo = [c for c in cases if c["case_id"] not in done]
     print(f"共 {len(cases)} 条，待跑 {len(todo)} 条，输出 {OUT}", flush=True)
@@ -367,6 +379,7 @@ def main():
                   f"{r['seconds']}s {('错误 ' + r['error']) if r.get('error') else ''}", flush=True)
     if ARGS.resume:  # 续跑时同一案件可能有旧的出错记录，只留最新
         rows = list({r["case_id"]: r for r in rows}.values())
+    rows = [r for r in rows if not needs_redo(r)] + [r for r in rows if needs_redo(r) and "error" in r]
     (OUT / "report.md").write_text(summarize(rows), encoding="utf-8")
     bad = sum(1 for r in rows if r.get("error"))
     print(f"完成，用时 {time.time() - t0:.0f} 秒，出错 {bad} 条。报告：{OUT / 'report.md'}")
