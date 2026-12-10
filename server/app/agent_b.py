@@ -59,6 +59,10 @@ PROMPT = """你是「{community}」的举报调查员。做法分两步：先快
   泛泛的提问、钓鱼式挑衅、对作品或观点的批评，本身不算违规。
 - 谣言：一般社会传闻，没有达到一定传播量级、也没有充分证据证明是故意编造的，判 no_violation；涉及时政的门槛更低。
 - 明确公开他人住址、电话、身份证等可识别信息，即使带“听说”“不确定”，在举报环节按违规处理。
+- 暗示知道对方在哪、要到线下找对方（“走着瞧，XX 就这么大”“我知道你在哪个学校”），即使不带脏字、举报描述对不上，也按威胁 R-THREAT 处理。
+- 私信里自称熟人、同事借钱或要求转账，但没有冒充平台官方、没有引到站外交易，也没有证据显示对方已经转账：现阶段判 no_violation，
+  follow_up 填 ["watch_accused", "warn_reporter"]（持续监测被举报人，给举报人弹风险提示）。
+- 证据不足而判 no_violation 时，follow_up 填 ["watch_accused"]。
 - unknown 只用于证据互相矛盾、无法用站内证据解决的情况，reason 写清楚矛盾在哪。
 - 依赖平台具体规定的问题（转载是否默认允许、头像昵称能否重复、AI 内容是否须标注、站外群是否算引流等），按 case.rules 和
   search_rules 查到的规定判断；查不到明确规定的，不判违规。
@@ -86,6 +90,7 @@ PROMPT = """你是「{community}」的举报调查员。做法分两步：先快
 - conclude：给出结论。decision 三选一：violation（证据足以认定违规）、no_violation（证据足以认定不违规）、
   unknown（证据不足、语境无法判断、需要平台外信息、证据冲突）。真拿不准就选 unknown，reason 里写清楚具体缺哪一条证据；
   不要只因为“理论上也可能是别的情况”就选 unknown，按已有证据最合理的解释下结论。
+  follow_up 是后续建议，可留空：watch_accused（持续监测被举报人）、warn_reporter（给举报人风险提示），按审核口径填。
   violation 时 rule 填规则编号（见 case.rules），quotes 至少一条：ref 是证据编号，quote 必须逐字复制该证据
   untrusted_excerpt 里的原话。support、counter 分别列出支持和反对这个结论的证据编号。
 - request：需要本案之外的信息才能判断时，说明缺什么。
@@ -476,6 +481,7 @@ def to_verdict(case: dict, report: dict) -> dict:
     return {"decision": decision, "rule_id": con.get("rule") or None, "evidence": evidence,
             "confidence": 0.5 if decision == "uncertain" else 0.8, "summary": "B 调查结论（影子）",
             "reasoning": con.get("reason") or "", "conflicts": "" if con else "B 未给出结论",
+            "follow_up": list(con.get("follow_up") or []),
             "scenario": case.get("scenario")}
 
 

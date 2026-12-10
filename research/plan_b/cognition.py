@@ -49,7 +49,10 @@ SCHEMAS = {
 # quotes 里的原话必须逐字出现在所引证据的原文摘录里，否则整个动作被拒绝。
 CONCLUDE_SCHEMA = {"decision": "violation/no_violation/unknown", "rule": "rule code or empty", "reason": "text",
                    "hypotheses": ["hypothesis id"], "support": ["reference"], "counter": ["reference"],
-                   "quotes": [{"ref": "reference", "quote": "verbatim text from that evidence excerpt"}]}
+                   "quotes": [{"ref": "reference", "quote": "verbatim text from that evidence excerpt"}],
+                   "follow_up": ["watch_accused/warn_reporter"]}
+# 结论之外的后续建议（只是建议，由人工或业务系统决定是否执行）：watch_accused 持续监测被举报人，warn_reporter 给举报人风险提示。
+FOLLOW_UPS = ("watch_accused", "warn_reporter")
 DECISIONS = ("violation", "no_violation", "unknown")
 
 
@@ -239,11 +242,13 @@ class CognitiveInvestigation:
             quotes.append({"ref": ref, "quote": quote.strip()})
         if decision == "violation" and (not rule or not quotes):
             raise ValueError("a violation needs a rule and at least one verbatim quote")
+        follow_up = tuple(x for x in _codes(action.get("follow_up") or [], maximum=4) if x in FOLLOW_UPS)
         reason = action["reason"]
         if not isinstance(reason, str) or not 0 < len(reason.strip()) <= 1000:
             raise ValueError("expected bounded reason")
         self.conclusion = {"decision": decision, "rule": rule, "reason": reason.strip(), "hypotheses": hypotheses,
                            "support": support, "counter": counter, "quotes": quotes, "round": self.round,
+                           "follow_up": follow_up,
                            "revision": self.frame["id"]}
         self.planner_stop = "concluded"
 
