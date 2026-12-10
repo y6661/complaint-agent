@@ -630,7 +630,8 @@ async function openCase(id) {
   $("#detail").innerHTML = `
     <h3>${c.no} <span class="tag">${CM.status[c.status]||c.status}</span></h3>
     <div class="muted">举报人 ${esc(c.reporter)}（信用分 ${d.reporter?.credibility ?? "-"}） → 被举报人 ${esc(c.accused)}（状态 ${d.accused?.status ?? "-"}，历史违规 ${d.accused_violations.filter(x=>!x.revoked).length} 次）</div>
-    ${(d.watch||[]).length ? `<div class="bad">⚠ 被举报人在监测期（到 ${esc(d.watch.map(w=>w.expires_at||"不过期").sort().pop())}），此前证据不足的案件：${esc([...new Set(d.watch.flatMap(w=>w.cases))].filter(n=>n!==c.no).join("、")||"-")}</div>` : ""}
+    ${(d.watch||[]).length ? `<div class="bad">⚠ 被举报人在监测期（到 ${esc(d.watch.map(w=>w.expires_at||"不过期").sort().pop())}），此前证据不足的案件：${esc([...new Set(d.watch.flatMap(w=>w.cases))].filter(n=>n!==c.no).join("、")||"-")}</div>
+    <details class="muted"><summary>监测检查记录（${d.watch.reduce((n,w)=>n+(w.checks||[]).length,0)} 条）</summary>${d.watch.flatMap(w=>w.checks||[]).slice(-20).reverse().map(k=>`<div>${esc(k.at)} ${k.kind==="message"?"私信":"内容"}「${esc(k.text)}」→ ${{reported:"已上报",needs_human:"需人工查看",passed:"放过"}[k.result]||esc(k.result)}（${k.layer==="llm"?"模型":"规则"}${k.reason?"："+esc(k.reason):""}${(k.rule_hits||[]).length?"；命中 "+esc(k.rule_hits.join("、")):""}）</div>`).join("")||"暂无"}</details>` : ""}
     ${orig}
     <div class="summary" style="margin-top:8px"><b>举报描述（仅作线索）</b>\n${esc(c.reason)}${(c.attachments||[]).length?"\n附件说明："+esc(c.attachments.join("；")):""}</div>
     ${d.merged.length?`<div class="muted">合并的重复举报：${d.merged.map(m=>m.no+"("+esc(m.reporter)+")").join("、")}</div>`:""}

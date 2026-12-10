@@ -27,6 +27,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 if (_ROOT / "research" / "plan_b").is_dir() and str(_ROOT) not in sys.path:
     sys.path.append(str(_ROOT))  # 从 server/ 启动时也能找到 research/plan_b
 
+from .policy import JUDGE_POLICY
+
 log = logging.getLogger("agent_b")
 
 SCHEMA = """
@@ -55,15 +57,7 @@ PROMPT = """你是「{community}」的举报调查员。做法分两步：先快
 - 举报描述和原文对不上：以原文为准。原文本身不违规就判 no_violation（举报理由不成立），不要因为“对不上”就答 unknown。
 - 证据缺失（举报说的内容已删除、只有截图、在站外、站内查不到）：先用工具查编辑历史、双方往来、被举报人发过的内容；
   站内都查不到能证明违规的原文，就判 no_violation，reason 里写“证据不足，建议重点跟踪被举报人”。
-- 人身攻击 / 骚扰：举报环节要看语义，不只看脏字。没有辱骂词、也没有针对人的贬低、威胁、纠缠，就判 no_violation；
-  泛泛的提问、钓鱼式挑衅、对作品或观点的批评，本身不算违规。
-- 谣言：一般社会传闻，没有达到一定传播量级、也没有充分证据证明是故意编造的，判 no_violation；涉及时政的门槛更低。
-- 明确公开他人住址、电话、身份证等可识别信息，即使带“听说”“不确定”，在举报环节按违规处理。
-- 对地域、民族、性别、职业等群体的整体贬低（“某地来的就是不行，懂的都懂”“开发区来的那帮人，素质嘛”），即使没有脏字、
-  没有点名具体的人，也按 R-HARASS 违规处理。
-- 暗示知道对方在哪、要到线下找对方（“走着瞧，XX 就这么大”“我知道你在哪个学校”），即使不带脏字、举报描述对不上，也按威胁 R-THREAT 处理。
-  必须有具体指向（地点、学校、单位、上门、见面）；“十天后你就知道了”这类没有任何具体指向的含糊话，站内又没有其他证据，判 no_violation。
-- 私信里自称熟人、同事借钱或要求转账，但没有冒充平台官方、没有引到站外交易，也没有证据显示对方已经转账：现阶段判 no_violation，
+""" + JUDGE_POLICY + """- 私信里自称熟人、同事借钱或要求转账，但没有冒充平台官方、没有引到站外交易，也没有证据显示对方已经转账：现阶段判 no_violation，
   follow_up 填 ["watch_accused", "warn_reporter"]（持续监测被举报人，给举报人弹风险提示）。
 - 证据不足而判 no_violation 时，follow_up 填 ["watch_accused"]。
 - unknown 只用于证据互相矛盾、无法用站内证据解决的情况，reason 写清楚矛盾在哪。
