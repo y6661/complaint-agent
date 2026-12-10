@@ -63,7 +63,7 @@ PROMPT = """你是「{community}」的举报调查员。你处理的是没有现
   covers、members 通常留空。假设按提出顺序编号，下一个新假设的编号是上下文里的 next_hypothesis_id，同一轮里依次加一；
   被拒绝的假设不占编号，所以同一轮的 task 只引用已在 hypotheses 里的假设最稳妥。
 - task：用工具做一次检验。tool 和 arguments 只能从 tools 里选，参数值只能是列出的选项；checks 写清楚每个假设预测的
-  信号值（信号名见 tool_signals，op 只能是 eq / ge / le），不同假设预测不同的值，检验才有区分力；explains 通常留空。
+  信号值（信号名见 tool_signals，op 只能是 eq / ge / le；arguments 的每个参数是单个选项，不是数组），不同假设预测不同的值，检验才有区分力；explains 通常留空。
 - conclude：给出结论。decision 三选一：violation（证据足以认定违规）、no_violation（证据足以认定不违规）、
   unknown（证据不足、语境无法判断、需要平台外信息、证据冲突）。拿不准必须选 unknown。
   violation 时 rule 填规则编号（见 case.rules），quotes 至少一条：ref 是证据编号，quote 必须逐字复制该证据
@@ -354,8 +354,17 @@ def normalize(packet, schemas: dict):
             if a["action"] == "task" and isinstance(a.get("checks"), list):
                 a["checks"] = [{**c, "explains": [e for e in c.get("explains") or [] if isinstance(e, str) and _CODE.fullmatch(e)]}
                                if isinstance(c, dict) else c for c in a["checks"]]
+        if isinstance(a, dict) and a.get("action") == "task" and isinstance(a.get("arguments"), dict):
+            # 参数值只能是单个选项；模型常写成数组：一个元素就拆开，多个元素拆成几次检验
+            multi = [(k, v) for k, v in a["arguments"].items() if isinstance(v, list)]
+            if multi:
+                k, vals = multi[0]
+                args = {kk: (vv[0] if isinstance(vv, list) and len(vv) == 1 else vv) for kk, vv in a["arguments"].items()}
+                for v in (vals or [None])[:4]:
+                    out.append({**a, "arguments": {**args, k: v}})
+                continue
         out.append(a)
-    return {"actions": out}
+    return {"actions": out[:6]}
 
 
 def _model_planner(case: dict):

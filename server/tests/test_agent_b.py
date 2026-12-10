@@ -118,6 +118,12 @@ class AgentBCase(unittest.TestCase):
         self.assertEqual([h["id"] for h in report["hypotheses"]], ["H1", "H2"])
         self.assertEqual(report["conclusion"]["decision"], "violation")
 
+    def test_array_arguments_are_split(self):
+        packet = {"actions": [{"action": "task", "tool": "read_profile", "arguments": {"user": ["accused"]}, "checks": []},
+                              {"action": "task", "tool": "read_message", "arguments": {"object": ["m1", "m2"]}, "checks": []}]}
+        out = agent_b.normalize(packet, {"task": {"tool": "", "arguments": {}, "checks": []}})["actions"]
+        self.assertEqual([a["arguments"] for a in out], [{"user": "accused"}, {"object": "m1"}, {"object": "m2"}])
+
     def test_quote_not_in_evidence_is_rejected(self):
         report = agent_b.investigate(rules.get_case(self.new_case()["id"]), scripted(quote="你这种人去死吧"))
         self.assertIsNone(report["conclusion"])
