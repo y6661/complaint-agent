@@ -43,6 +43,7 @@ python -m tools.ab_eval --data ../eval/agent-b/data --limit 50      # 先试 50 
 python -m tools.ab_eval --data ../eval/agent-b/data --out eval-out/full --resume   # 全量，可中断续跑
 python -m tools.ab_eval --data ../eval/agent-b/data --offline --limit 20           # 不调模型，只检查流程
 python -m tools.ab_cost eval-out/full                               # 每案费用 cost.csv
+python -m tools.ab_eval --data ../eval/agent-b/data --reuse-a eval-out/full/results.jsonl --out eval-out/b2   # 改了 B 后只重跑 B，A 用旧结果
 python -m tools.ab_trace_view eval-out/full                         # 本机网页逐步查看 A、B 每一步的模型输入输出（127.0.0.1:8792）
 ```
 

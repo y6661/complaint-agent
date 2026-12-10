@@ -22,11 +22,15 @@ class CognitivePolicy:
     allow_reframe: bool = True
     max_idle_rounds: int = 3
     conclusions: bool = False
+    # 第一轮之前由程序直接执行的无参数工具（不经过模型）：先把最基本的证据摆出来，模型可以第一轮就下结论。
+    prefetch: tuple = ()
 
     def __post_init__(self):
         integer(self.credits, 1, 200)
         integer(self.open_probes, 0, 10)
         integer(self.max_idle_rounds, 1, 10)
+        if not isinstance(self.prefetch, tuple) or len(self.prefetch) > 6:
+            raise ValueError("prefetch must be a short tuple of tool names")
 
 
 SCHEMAS = {
@@ -132,6 +136,10 @@ class CognitiveInvestigation:
         if "metric" in self.catalog.tools:
             self.initial_metric = self._execute("metric", (("metric", self.original["metric"]),), "alert_verification")
             self.frame_metric = self.initial_metric
+        for name in self.policy.prefetch:
+            tool = self.catalog.tools.get(name)
+            if tool is not None and not tool.parameters:
+                self._execute(name, (), "prefetch")
         self._scout()
         idle = 0
         stop = "model_round_budget"
