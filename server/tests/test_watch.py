@@ -17,7 +17,7 @@ os.environ.pop("AGENT_B_SHADOW", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import agent_b, community, db, investigator, rules, watch  # noqa: E402
+from app import db, investigator, rules, watch  # noqa: E402
 from app.main import app  # noqa: E402
 
 H = {"X-Admin-Token": "test-admin-token"}
@@ -131,6 +131,83 @@ class Watch(unittest.TestCase):
         self.assertEqual(len(recs), 1)
         self.assertGreater(recs[0]["expires_at"], db.now())
         self.assertEqual(db.one("SELECT COUNT(*) n FROM risk_assets WHERE type='account' AND norm_value='watch_user_e'")["n"], 1)
+
+    def _post(self, author, text, at=None):
+        Watch.N += 1
+        pid = f"C39{Watch.N:02d}"
+        db.x("INSERT INTO c_posts(id,kind,parent_id,author,board,title,content,created_at) VALUES(?,?,?,?,?,?,?,?)",
+             (pid, "comment", "P1001", author, "摄影", "", text, at or db.now()))
+        return pid
+
+    def _dm(self, sender, receiver, text, at=None):
+        Watch.N += 1
+        mid = f"M39{Watch.N:02d}"
+        db.x("INSERT INTO c_messages(id,sender,receiver,content,created_at) VALUES(?,?,?,?,?)",
+             (mid, sender, receiver, text, at or db.now()))
+        return mid
+
+    def _events(self, account):
+        return [e for e in db.q("SELECT * FROM risk_events WHERE source='watch'") if account in (e["evidence"] or "")]
+
+    def test_llm_layer_checks_every_new_action_within_window(self):
+        case, _ = self.new_case("scan_user_a")
+        watch.start(rules.get_case(case["id"]), "证据不足", "staff:x")
+        seen = []
+        real = watch.llm_check
+        watch.llm_check = lambda orig, item: (seen.append(item["text"]) or
+                                              {"decision": "violation" if "十天" in item["text"] else "no_violation",
+                                               "reason": "延续威胁", "quote": ""})
+        try:
+            later = watch._later(minutes=5)
+            self._post("scan_user_a", "今天拍了几张照片", at=later)
+            self._dm("scan_user_a", "lu_xiaolu", "十天后你就知道了", at=later)
+            out = watch.scan(now=watch._later(minutes=10))
+        finally:
+            watch.llm_check = real
+        self.assertEqual(out["llm_checks"], 2)            # 每条新动作都交模型
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(out["reported"], 1)              # 只有判违规的那条上报
+        evs = self._events("scan_user_a")
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0]["severity"], "high")
+        self.assertIn("监测发现新线索", self.actions(case))
+        self.assertEqual(watch.scan(now=watch._later(minutes=11))["actions"], 0)  # 不重复扫
+
+    def test_rules_layer_after_llm_window_uses_rules_only(self):
+        case, _ = self.new_case("scan_user_b")
+        watch.start(rules.get_case(case["id"]), "证据不足", "staff:x")
+        calls = []
+        real = watch.llm_check
+        watch.llm_check = lambda orig, item: calls.append(1) or {"decision": "violation", "reason": "", "quote": ""}
+        try:
+            day2 = watch._later(days=2)
+            self._post("scan_user_b", "普通的一句话", at=day2)
+            self._post("scan_user_b", "加我联系 13812345678 详聊", at=day2)
+            for i in range(3):
+                self._dm("scan_user_b", "lu_xiaolu", f"在吗{i}", at=day2)
+            out = watch.scan(now=watch._later(days=2, minutes=5))
+        finally:
+            watch.llm_check = real
+        self.assertEqual(calls, [])                       # 超过 3 小时不再调模型
+        self.assertEqual(out["llm_checks"], 0)
+        texts = " ".join(e["evidence"] for e in self._events("scan_user_b"))
+        self.assertIn("13812345678", texts)              # 命中硬规则（手机号）
+        self.assertIn("私信", texts)                      # 24 小时内给举报人 3 条私信
+        self.assertNotIn("普通的一句话", texts)
+
+    def test_watch_ends_after_rules_window(self):
+        case, _ = self.new_case("scan_user_c")
+        watch.start(rules.get_case(case["id"]), "证据不足", "staff:x")
+        out = watch.scan(now=watch._later(days=8))
+        self.assertGreaterEqual(out["closed"], 1)           # 其他测试留下的监测也会一起到期
+        self.assertIn("监测期满，无异常", self.actions(case))
+        self.assertEqual(watch.scan(now=watch._later(days=9))["closed"], 0)
+
+    def test_pending_candidate_is_not_scanned(self):
+        case, _ = self.new_case("scan_user_d")
+        watch.start(rules.get_case(case["id"]), "B 建议", "agent_b", approve=False)
+        self._post("scan_user_d", "加我 13812345678", at=watch._later(minutes=5))
+        self.assertEqual(watch.scan(now=watch._later(minutes=10))["actions"], 0)
 
 
 if __name__ == "__main__":
