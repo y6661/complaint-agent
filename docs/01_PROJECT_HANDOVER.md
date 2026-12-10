@@ -1,5 +1,7 @@
 # 01 项目总交接（Complaint Agent）
 
+> **V2.2.0 更新（2026-12-10）**：本文主体写于 V1.1 交接时，之后的变化按版本记录在 [CHANGELOG.md](../CHANGELOG.md)，最新状态先看 [AGENT_ENTRYPOINT.md](AGENT_ENTRYPOINT.md) 第 2、4、8 节。当前定位已扩展为通用内容安全与平台治理引擎（V2.1），V2.2 增加了平台实时回查、外部规则引擎、管理端改版和 B 调查 Agent 影子运行。
+
 > 交接基准：`main` 分支。本文写作时代码版本为 **V1.1**，功能代码最后一次合并是 `b44ad5e`（Merge V1.1: ML backends + review fixes）。
 > 交接文档本身在其后的提交里，最终 SHA 见 [AGENT_ENTRYPOINT.md](AGENT_ENTRYPOINT.md) 和 `git log`。
 > 本文所有「已实现」都以仓库里的代码和实际跑过的测试为准，不以聊天记录或任务勾选为准。先读 [AGENT_ENTRYPOINT.md](AGENT_ENTRYPOINT.md)。

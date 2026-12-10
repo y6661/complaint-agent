@@ -1,7 +1,7 @@
 """End-to-end check of the Windows installer (V2.1 P8): install, start, first-run setup, installer upgrade,
 V2.0 -> V2.1 data upgrade, downgrade refusal, uninstall with data kept, reinstall reusing data.
 
-    server\\.venv\\Scripts\\python -I installer\\verify_install.py dist\\ComplaintAgent-Setup-2.1.0-x64.exe
+    server\\.venv\\Scripts\\python -I installer\\verify_install.py dist\\ComplaintAgent-Setup-<VERSION>-x64.exe
 
 Everything runs in a throw-away sandbox under %TEMP% with a scrubbed environment: PATH holds only Windows
 system folders (no Python), PYTHONHOME/PYTHONPATH are unset, LOCALAPPDATA points into the sandbox (so the
@@ -18,6 +18,7 @@ import hashlib
 from http.cookiejar import CookieJar
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -35,6 +36,10 @@ ROOT = Path(__file__).resolve().parent.parent
 PORT = 8795
 APP_ID = "{4F7C2B9E-6A1D-4C3E-9B58-2E0D7A61C0F5}_is1"
 RESULTS: list[tuple[str, bool, str]] = []
+# Expected product / schema version come from the code being shipped, so the check never goes stale.
+_VER_SRC = (ROOT / "server" / "app" / "version.py").read_text(encoding="utf-8")
+VERSION = re.search(r'^VERSION = "([^"]+)"', _VER_SRC, re.M).group(1)
+SCHEMA = int(re.search(r"^SCHEMA = (\d+)", _VER_SRC, re.M).group(1))
 
 
 def check(name: str, ok: bool, detail: str = "") -> bool:
@@ -235,7 +240,7 @@ def main(argv):
         # 4. installer upgrade while the server is running
         check("upgrade install exit 0", install(sb, new, "upgrade") == 0)
         check("upgrade stopped the running server", p.wait(timeout=30) is not None and wait_health(up=False, secs=10))
-        check("uninstall entry now 2.1.0", reg_version() == "2.1.0", str(reg_version()))
+        check(f"uninstall entry now {VERSION}", reg_version() == VERSION, str(reg_version()))
         check("data kept across upgrade", (sb.data / "config.local.json").exists() and (sb.data / "complaint.db").exists())
         procs.append(p := start(sb))
         h = wait_health()
@@ -262,10 +267,10 @@ def main(argv):
         procs.append(p := start(sb, v20))
         h = wait_health(secs=90)
         check("opens V2.0 data", bool(h))
-        backups = list((v20 / "backups").glob("pre-upgrade-schema0-to21-*.db"))
+        backups = list((v20 / "backups").glob(f"pre-upgrade-schema0-to{SCHEMA}-*.db"))
         check("pre-upgrade backup created", len(backups) == 1, ", ".join(b.name for b in backups))
         marker = json.loads((v20 / "version.json").read_text(encoding="utf-8")) if (v20 / "version.json").exists() else {}
-        check("version marker written", marker.get("schema") == 21, str(marker))
+        check("version marker written", marker.get("schema") == SCHEMA, str(marker))
         launcher(sb, "--stop", data_dir=v20)
         p.wait(timeout=15)
         con = sqlite3.connect(v20 / "complaint.db")
