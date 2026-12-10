@@ -20,16 +20,32 @@
 #ifndef OutDir
   #define OutDir "..\dist"
 #endif
+; V2.4: /DEdition=b builds the B edition: a separate product (own AppId, folders, data dir, default port 8796) that
+; installs side by side with the standard edition. build.ps1 -Edition b also ships {app}\edition.json for the launcher.
+#ifndef Edition
+  #define Edition "standard"
+#endif
+#if Edition == "b"
+  #define ProdName "Complaint Agent B"
+  #define ProdDir "ComplaintAgentB"
+  #define ProdId "{{9B3E51D7-2C84-4A6F-8E1B-7D05C9A3F462}"
+  #define OutName "ComplaintAgent-B-Setup-" + AppVersion + "-x64"
+#else
+  #define ProdName "Complaint Agent"
+  #define ProdDir "ComplaintAgent"
+  #define ProdId "{{4F7C2B9E-6A1D-4C3E-9B58-2E0D7A61C0F5}"
+  #define OutName "ComplaintAgent-Setup-" + AppVersion + "-x64"
+#endif
 
 [Setup]
-AppId={{4F7C2B9E-6A1D-4C3E-9B58-2E0D7A61C0F5}
-AppName=Complaint Agent
+AppId={#ProdId}
+AppName={#ProdName}
 AppVersion={#AppVersion}
-AppVerName=Complaint Agent {#AppVersion}
+AppVerName={#ProdName} {#AppVersion}
 AppPublisher=Complaint Agent
 VersionInfoVersion={#VersionNum}
-DefaultDirName={autopf}\ComplaintAgent
-DefaultGroupName=Complaint Agent
+DefaultDirName={autopf}\{#ProdDir}
+DefaultGroupName={#ProdName}
 DisableProgramGroupPage=yes
 UsePreviousAppDir=yes
 PrivilegesRequired=lowest
@@ -38,12 +54,12 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir={#OutDir}
-OutputBaseFilename=ComplaintAgent-Setup-{#AppVersion}-x64
+OutputBaseFilename={#OutName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 LicenseFile=..\LICENSE
-UninstallDisplayName=Complaint Agent
+UninstallDisplayName={#ProdName}
 UninstallDisplayIcon={app}\python\python.exe
 CloseApplications=yes
 RestartApplications=no
@@ -54,12 +70,12 @@ Name: "chinesesimp"; MessagesFile: "lang\ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-chinesesimp.LaunchNow=启动 Complaint Agent
-english.LaunchNow=Start Complaint Agent
-chinesesimp.StopApp=停止 Complaint Agent
-english.StopApp=Stop Complaint Agent
-chinesesimp.OpenData=Complaint Agent 数据目录
-english.OpenData=Complaint Agent data folder
+chinesesimp.LaunchNow=启动 {#ProdName}
+english.LaunchNow=Start {#ProdName}
+chinesesimp.StopApp=停止 {#ProdName}
+english.StopApp=Stop {#ProdName}
+chinesesimp.OpenData={#ProdName} 数据目录
+english.OpenData={#ProdName} data folder
 chinesesimp.DeleteData=是否同时删除数据目录？%n%n%1%n%n其中包含数据库、配置和升级备份，删除后无法恢复。%n建议选择“否”保留数据。
 english.DeleteData=Also delete the data folder?%n%n%1%n%nIt holds the database, settings and upgrade backups and cannot be recovered.%nChoose No to keep it.
 chinesesimp.DataKept=数据已保留在：%n%1%n%n重新安装后会继续使用这些数据。
@@ -78,11 +94,11 @@ Type: filesandordirs; Name: "{app}\server"
 Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Complaint Agent"; Filename: "{app}\python\python.exe"; Parameters: """{app}\launcher.py"""; WorkingDir: "{app}"
+Name: "{group}\{#ProdName}"; Filename: "{app}\python\python.exe"; Parameters: """{app}\launcher.py"""; WorkingDir: "{app}"
 Name: "{group}\{cm:StopApp}"; Filename: "{app}\python\python.exe"; Parameters: """{app}\launcher.py"" --stop"; WorkingDir: "{app}"
-Name: "{group}\{cm:OpenData}"; Filename: "{win}\explorer.exe"; Parameters: """{localappdata}\ComplaintAgent\data"""
-Name: "{group}\{cm:UninstallProgram,Complaint Agent}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Complaint Agent"; Filename: "{app}\python\python.exe"; Parameters: """{app}\launcher.py"""; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\{cm:OpenData}"; Filename: "{win}\explorer.exe"; Parameters: """{localappdata}\{#ProdDir}\data"""
+Name: "{group}\{cm:UninstallProgram,{#ProdName}}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#ProdName}"; Filename: "{app}\python\python.exe"; Parameters: """{app}\launcher.py"""; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\python\python.exe"; Parameters: """{app}\launcher.py"""; WorkingDir: "{app}"; Description: "{cm:LaunchNow}"; Flags: postinstall nowait skipifsilent
@@ -114,7 +130,7 @@ var
 begin
   if CurUninstallStep = usPostUninstall then
   begin
-    D := ExpandConstant('{localappdata}\ComplaintAgent');
+    D := ExpandConstant('{localappdata}\{#ProdDir}');
     if DirExists(D) and not UninstallSilent then
     begin
       if MsgBox(FmtMessage(CustomMessage('DeleteData'), [D]), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then

@@ -1419,15 +1419,25 @@ def process(cid: int):
         _notify_reporter(case, f"你的举报已受理（案件 {case['no']}），正在核查证据。", "processing")
         m = disp.get("model")
         # 没有登记过该层模型（内置默认）时按原方式调用；登记了才传入该层的模型名与步数上限
-        raw = investigator.investigate(get_case(cid), m) if m and m.get("version") else investigator.investigate(get_case(cid))
+        from . import agent_b
+        raw, by = None, "A"
+        if agent_b.primary() == "b":  # V2.4：B 决定案件去向；B 出错退回 A（A 保留不删）
+            try:
+                raw, by = agent_b.decide(get_case(cid)), "B"
+            except Exception as e:  # noqa: BLE001
+                log.exception("agent B failed for case %s, falling back to A", cid)
+                audit(cid, "agent", "B 调查失败，改由 A 研判", {"error": f"{type(e).__name__}: {e}"[:300]})
+        if raw is None:
+            raw = investigator.investigate(get_case(cid), m) if m and m.get("version") else investigator.investigate(get_case(cid))
         verdict, errs = validate_verdict(raw, cfg)
+        verdict["agent"] = by
         update_case(cid, verdict=verdict, scenario=verdict.get("scenario") or case["scenario"])
-        audit(cid, "agent", "研判意见", {**verdict, "format_errors": errs})
-        try:  # 替换 A 的第一步：B 调查 Agent 影子运行（AGENT_B_SHADOW=1 才跑，只记录对比，不影响去向）
-            from . import agent_b
-            agent_b.maybe_shadow(get_case(cid), verdict)
-        except Exception:  # noqa: BLE001
-            log.exception("agent B shadow failed to start for case %s", cid)
+        audit(cid, "agent", "研判意见" if by == "A" else "研判意见（B 调查）", {**verdict, "format_errors": errs})
+        if by == "A":
+            try:  # 替换 A 的第一步：B 调查 Agent 影子运行（AGENT_B_SHADOW=1 才跑，只记录对比，不影响去向）
+                agent_b.maybe_shadow(get_case(cid), verdict)
+            except Exception:  # noqa: BLE001
+                log.exception("agent B shadow failed to start for case %s", cid)
 
         # ③ 复核
         case = get_case(cid)

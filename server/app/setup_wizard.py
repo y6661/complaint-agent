@@ -170,7 +170,7 @@ def setup_complete(body: SetupIn, request: Request):
     rules.audit(0, "setup", "首次配置完成", {"set": sorted(k for k in env if k not in ("ADMIN_TOKEN", "LLM_API_KEY", "WX_SECRET")),
                                           "secrets_set": sorted(k for k in env if k in ("LLM_API_KEY", "WX_SECRET"))})
     restart = env.get("APP_ENV", "production") != config.APP_ENV
-    return {"ok": True, "admin": "/admin", "restart_required": restart,
+    return {"ok": True, "admin": "/admin", "next": "/admin#onboarding", "restart_required": restart,
             "note": "配置已保存到本机的 config.local.json。" + ("运行环境变更需要重启服务后生效。" if restart else "")}
 
 
@@ -206,6 +206,6 @@ fetch('/setup/api/status').then(r=>r.json()).then(d=>{document.getElementById('c
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();const m=document.getElementById('msg');
 const d=Object.fromEntries(new FormData(e.target));if(d.admin_password!==d.admin_password2){m.className='err';m.textContent='两次输入的口令不一致';return}
 delete d.admin_password2;const r=await fetch('/setup/api/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
-const j=await r.json();if(r.ok){m.className='ok';m.textContent='已保存。'+j.note+'\\n现在可以打开后台登录：';const a=document.createElement('a');a.href=j.admin;a.textContent='进入后台';m.appendChild(a);e.target.querySelector('button').disabled=true}
+const j=await r.json();if(r.ok){m.className='ok';m.textContent='已保存。'+j.note+'\\n下一步：登录后台，在「接入引导」里接入规则库、判例库和你们平台的规则引擎、向量库：';const a=document.createElement('a');a.href=j.next||j.admin;a.textContent='进入接入引导';m.appendChild(a);e.target.querySelector('button').disabled=true}
 else{m.className='err';m.textContent=j.detail||'保存失败'}};
 </script></body></html>"""

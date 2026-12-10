@@ -226,6 +226,7 @@
     </div>
     <div class="sec" data-grp="system">
       <div class="grp">系统</div>
+      <button data-tab="onboarding">接入引导</button>
       <button data-tab="platforms">业务平台</button>
       <button data-tab="ops">运维</button>
       <button data-tab="audit">审计日志</button>
@@ -269,7 +270,7 @@ const pagePermissions = {
   kb: "policy.read", registry: "rules.registry", sandbox: "rules.sandbox", features: "features.read",
   rules: "rules.read", exp: "experiment.read", llm: "llm.costs.read", ops: "ops.run",
   events: "event.read", release: "release.read", caps: "capability.read", grants: "grant.manage", ruleedit: "rules.read",
-  train: "model.read", kbgov: "kb.read", llmgov: "llm.costs.read",
+  train: "model.read", kbgov: "kb.read", llmgov: "llm.costs.read", onboarding: "platform.read",
   wf: "workflow.read", fusion: "fusion.read", penalty: "penalty.read",
   cockpit: "cockpit.read", revops: "review.queue", sexp: "experiment.read", drscope: "dr.read",
   platforms: "platform.read"
@@ -312,7 +313,7 @@ async function boot() {
   else single('<p class="muted">当前账号没有可访问的后台页面，请联系管理员核对授权。</p>');
 }
 // 精简模式：只显示日常运营最常用的几个页面，其余菜单收起；选择记在 localStorage，默认开启
-const SIMPLE_TABS = new Set(["dash", "review", "human", "audit"]);
+const SIMPLE_TABS = new Set(["dash", "review", "human", "audit", "onboarding"]);
 let SIMPLE = true;
 try { SIMPLE = localStorage.getItem("adminSimple") !== "0"; } catch (e) {}
 // 按角色/权限和精简模式决定菜单显示；当前页不可见时跳到首页
@@ -399,7 +400,8 @@ function show(tab) {
     models: modelsView, exp: expView, llm: llmView, ops: opsView, data: () => dataView(),
     events: () => eventsView(), release: () => releaseView(), caps: capsView, grants: grantsView, ruleedit: ruleEditView,
     train: trainView, kbgov: kbGovView, llmgov: llmGovView, wf: wfView, fusion: fusionView, penalty: penaltyView,
-    cockpit: cockpitView, revops: revOpsView, sexp: sexpView, drscope: drView, platforms: platformsView})[tab]();
+    cockpit: cockpitView, revops: revOpsView, sexp: sexpView, drscope: drView, platforms: platformsView,
+    onboarding: onboardingView})[tab]();
 }
 
 // ---------- 会话 ----------
@@ -1665,6 +1667,68 @@ async function scEdit(name) {
 
 // ---------- V2.1 业务平台（多租户接入） ----------
 const PSTATUS = {active: "启用", disabled: "停用"}, OBST = {pending: "待投递", failed: "重试中", sent: "已送达", dead: "已放弃"};
+// ---------- 接入引导（V2.4）----------
+const OB_RES = {users: "用户资料", contents: "帖子 / 评论", messages: "私信", rules_engine: "平台规则引擎 / 审核模型", similar_cases: "向量库 / 历史判例库"};
+async function onboardingView() {
+  const d = await api("/admin/api/onboarding");
+  const mg = ME.perms.includes("platform.manage"), kbe = ME.perms.includes("kb.edit");
+  const ag = d.agent, pr = d.precedents;
+  const step = (k, body) => { const s = d.steps.find(x => x.key === k);
+    return `<fieldset class="ob"><legend>${s.done ? '<span class="ok">✓</span>' : '<span class="muted">○</span>'} ${esc(s.title)}</legend>${body}</fieldset>`; };
+  single(`<h3>接入引导</h3><p class="muted">把 B 调查 Agent 要用的知识和数据接进来。每一步都可以先跳过，之后回到这里再改。
+      结论只是建议：处罚始终需要人工确认，自动处罚默认关闭。</p>
+    ${step("agent", `<p>当前由 <b>${ag.primary === "b" ? "B 调查 Agent" : "A 研判 Agent"}</b> 决定案件去向。
+      ${ag.primary === "b" ? "B 出错时自动退回 A。" : ag.shadow ? "B 正在影子运行，只记录结论做对比。" : ""}</p>
+      ${ag.locked ? '<p class="muted">由环境变量 AGENT_PRIMARY 决定，请在 server/.env 修改。</p>' : mg ?
+        `<button class="btn ${ag.primary === "b" ? "ghost" : ""}" onclick="obAgent('b')" ${ag.primary === "b" ? "disabled" : ""}>改由 B 决定</button>
+         <button class="btn ${ag.primary === "a" ? "ghost" : ""}" onclick="obAgent('a')" ${ag.primary === "a" ? "disabled" : ""}>切回 A</button>` : ""}`)}
+    ${step("model", d.model.configured ? `<p>已配置：${esc(d.model.model)}（${esc(d.model.base_url)}）。Key 不在页面显示。</p>`
+      : `<p class="bad">还没有配置模型 Key：研判和监测都不会调用模型，案件全部转人工。</p><p class="muted">在 server/.env 或数据目录的 config.local.json 里填写 LLM_API_KEY 后重启。</p>`)}
+    ${step("rules", `<p>社区规范 ${d.rules.documents} 篇、${d.rules.sections} 节；规则中心 ${d.rules.rules} 条规则、${d.rules.hard_rules} 条硬规则。
+      B 开查时按场景检索社区规范，结论必须对应到规则编号。</p>
+      <p class="muted">把你们平台自己的规范写进去，B 才会按你们的口径判：</p>
+      <button class="btn ghost" onclick="show('kb')">编辑社区规范</button> <button class="btn ghost" onclick="show('registry')">查看规则中心</button>`)}
+    ${step("precedents", `<p>判例库 = 人工定过的案件。现有生效判例：违规 ${pr.active.violation} 条、不违规 ${pr.active.normal} 条、疑难 ${pr.active.hard} 条；待确认 ${pr.pending} 条。</p>
+      <p class="muted">审核员每次人工定案，案件会自动进入判例库；B 开查前先找相似判例，按判例的结论和口径判，情节不同要说明差在哪。
+      也可以导入历史判例：每行一个 JSON，如 {"text": "被举报的原文", "decision": "violation", "rule": "R-HARASS", "reason": "当时的理由"}。
+      导入的判例要另一位有知识库权限的人员确认后才生效。</p>
+      ${kbe ? `<textarea id="obPrec" rows="5" style="width:100%" placeholder='{"text": "...", "decision": "no_violation", "reason": "..."}'></textarea>
+        <div class="row"><button class="btn" onclick="obPrecedents()">导入</button><span id="obPrecMsg" class="muted"></span></div>` : ""}
+      ${(d.pending_batches || []).length ? `<table><tr><th>待确认批次</th><th>导入人</th><th>条数</th><th>时间</th><th></th></tr>${d.pending_batches.map(b =>
+        `<tr><td>${esc(b.batch)}</td><td>${esc(b.added_by)}</td><td>${b.n}</td><td>${esc(b.created_at)}</td>
+         <td>${kbe ? `<button class="btn ghost" onclick="obApprove('${esc(b.batch)}')">确认生效</button>` : ""}</td></tr>`).join("")}</table>` : ""}`)}
+    ${step("platform", `<p class="muted">接入你们已有的系统，B 调查时按需只读查询，不全量同步：平台规则引擎 / 审核模型的结论、向量库里的相似历史案例、
+      用户、帖子和私信原文。令牌只保存在本机，不给模型、不进审计。平台需要实现的只读接口见 docs/INTEGRATION.md。</p>
+      ${d.platforms.length ? `<table><tr><th>平台</th><th>已接入</th><th>规则引擎 / 向量库</th><th>令牌</th></tr>${d.platforms.map(p =>
+        `<tr><td>${esc(p.name)}（${esc(p.id)}）</td><td>${esc(p.resources.map(r => OB_RES[r] || r).join("、") || "未接入")}</td>
+         <td>${p.external_mode ? (p.external_mode === "active" ? "生效：参与分流，B 可查" : "影子：只记录对比") : "-"}</td><td>${p.token_set ? "已保存" : '<span class="bad">缺少</span>'}</td></tr>`).join("")}</table>` : ""}
+      ${mg ? `<div class="row"><input id="obId" placeholder="平台 ID，如 shop（小写字母开头）" style="width:220px"><input id="obName" placeholder="平台名称" style="width:160px"></div>
+        <div class="row"><input id="obUrl" placeholder="只读接口地址 https://…" style="width:320px"><input id="obTok" type="password" autocomplete="off" placeholder="只读令牌（已保存过可留空）" style="width:220px"></div>
+        <div class="row">${Object.entries(OB_RES).map(([k, v]) => `<label><input type="checkbox" class="obRes" value="${k}" ${k !== "users" ? "checked" : ""}> ${esc(v)}</label>`).join(" ")}</div>
+        <div class="row"><label>平台规则引擎 / 向量库：<select id="obMode"><option value="shadow">先影子运行（只记录，和人工结论对比）</option>
+          <option value="active">直接生效（参与分流，B 可查相似案例）</option></select></label></div>
+        <textarea id="obMap" rows="3" style="width:100%" placeholder="平台标签=本系统规则编号，一行一条（可空），如&#10;abuse=R-HARASS&#10;spam=R-AD"></textarea>
+        <div class="row"><button class="btn" onclick="obConnect()">保存接入</button><span id="obMsg" class="muted"></span></div><div id="obKeys"></div>` : ""}`)}`);
+}
+async function obAgent(v) {
+  if (!confirm(v === "b" ? "改由 B 调查 Agent 决定案件去向？B 出错时自动退回 A。" : "切回 A 研判 Agent？")) return;
+  await api("/admin/api/onboarding/agent", {method: "POST", body: JSON.stringify({primary: v})}); onboardingView();
+}
+async function obPrecedents() {
+  const r = await api("/admin/api/onboarding/precedents", {method: "POST", body: JSON.stringify({text: $("#obPrec").value})});
+  $("#obPrecMsg").textContent = `导入 ${r.imported} 条，失败 ${r.failed} 条。${(r.errors || []).join("；")}`;
+  if (!r.failed) setTimeout(onboardingView, 1500);
+}
+async function obApprove(b) { await api(`/admin/api/onboarding/precedents/${encodeURIComponent(b)}/approve`, {method: "POST"}); onboardingView(); }
+async function obConnect() {
+  const body = {id: $("#obId").value.trim(), name: $("#obName").value.trim(), base_url: $("#obUrl").value.trim(), token: $("#obTok").value,
+    resources: [...document.querySelectorAll(".obRes:checked")].map(x => x.value), external_mode: $("#obMode").value, label_map: $("#obMap").value};
+  const r = await api("/admin/api/onboarding/platform", {method: "POST", body: JSON.stringify(body)});
+  $("#obTok").value = "";
+  $("#obMsg").textContent = "已保存。";
+  if (r.keys) $("#obKeys").innerHTML = `<p class="bad">平台推送事件用的密钥只显示这一次，请交给平台方保存：</p><pre>${esc(JSON.stringify(r.keys, null, 1))}</pre>`;
+  else setTimeout(onboardingView, 1200);
+}
 async function platformsView() {
   const d = await api("/admin/api/platforms"), ob = await api("/admin/api/platforms/outbox"), lc = await api("/admin/api/platforms/lookup-calls");
   const mg = ME.perms.includes("platform.manage");
