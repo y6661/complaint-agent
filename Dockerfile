@@ -27,6 +27,9 @@ COPY server/admin ./admin
 COPY server/knowledge ./knowledge
 COPY server/mockdata ./mockdata
 COPY server/rules.default.json ./rules.default.json
+# B investigation kernel + engine (app/agent_b.py finds them under /app)
+COPY b_core /app/b_core
+COPY research/plan_b /app/research/plan_b
 
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin ca \
  && mkdir -p /data && chown ca:ca /data

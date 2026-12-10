@@ -219,7 +219,8 @@ def main(argv):
         # 2. fresh install
         check("install (old) exit 0", install(sb, old, "old") == 0)
         check("installed files", all((sb.app / p).exists() for p in ("python/python.exe", "launcher.py", "server/app/main.py",
-                                                                     "server/knowledge", "LICENSE", "research/plan_b/cognition.py")))
+                                                                     "server/knowledge", "LICENSE", "research/plan_b/cognition.py",
+                                                                     "b_core/investigator.py")))
         check("edition marker", (sb.app / "edition.json").exists() == (EDITION == "b"), EDITION)
         check("no data / secrets in program dir", not any(n.endswith((".db", "secret.key", "config.local.json", ".env"))
                                                           for n in tree(sb.app)))
