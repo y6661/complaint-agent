@@ -43,6 +43,7 @@ def parse_args(argv=None):
     p.add_argument("--agents-on-all", action="store_true", help="规则层直接处理的案件也单独跑 A、B")
     p.add_argument("--offline", action="store_true", help="不调用模型：A、B 都用占位结论，只检查导入与流程")
     p.add_argument("--resume", action="store_true", help="跳过 --out/results.jsonl 里已有的案件")
+    p.add_argument("--report-only", action="store_true", help="不跑案件，只用 --out/results.jsonl 里已完成的结果重出报告")
     return p.parse_args(argv)
 
 
@@ -355,6 +356,16 @@ def main():
         agent_b.PLANNER = offline_b
     agent_b.SYNC = True
     OUT.mkdir(parents=True, exist_ok=True)
+    if ARGS.report_only:
+        rows = {}
+        for line in (OUT / "results.jsonl").read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = json.loads(line)
+                rows[r["case_id"]] = r
+        good = [r for r in rows.values() if "error" not in r and not needs_redo(r)]
+        (OUT / "report.md").write_text(summarize(good), encoding="utf-8")
+        print(f"已完成 {len(good)} 条，报告：{OUT / 'report.md'}")
+        return
     cases = load_cases(Path(ARGS.data))
     if ARGS.ids:
         want = set(ARGS.ids.split(","))
