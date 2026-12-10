@@ -1,0 +1,61 @@
+{
+  "community": "示例摄影社区",
+  "rules": {
+    "R-HARASS": "人身攻击 / 骚扰",
+    "R-THREAT": "威胁恐吓",
+    "R-PRIVACY": "泄露他人隐私",
+    "R-RUMOR": "散布谣言"
+  },
+  "topics": {
+    "harassment": "是否针对具体的人贬低、辱骂、纠缠",
+    "threat": "是否有具体指向的威胁",
+    "privacy": "是否公开可识别的个人信息"
+  },
+  "rule_texts": {
+    "harassment": "【R-HARASS】不得针对他人进行辱骂、贬低、纠缠；对作品和观点的批评不在此列。",
+    "threat": "【R-THREAT】不得以人身安全相威胁，包括暗示知道对方住址、学校、单位并要线下找人。",
+    "privacy": "【R-PRIVACY】不得公开他人住址、电话、身份证号等可识别信息。"
+  },
+  "policy_file": "policy.md",
+  "users": {
+    "accused": {
+      "profile": "注册 2 年，等级 4",
+      "level": 4,
+      "credibility": 90,
+      "violations": []
+    },
+    "reporter": {
+      "profile": "注册 3 年，等级 6",
+      "level": 6,
+      "credibility": 100,
+      "violations": []
+    }
+  },
+  "case": {
+    "no": "DEMO-2",
+    "platform": "demo",
+    "scenario": "threat",
+    "target_kind": "content",
+    "reporter": "alice",
+    "accused": "carol",
+    "claim": "她说要来我学校找我，威胁我"
+  },
+  "objects": [
+    {
+      "id": "q1",
+      "kind": "content",
+      "author": "reporter",
+      "created_at": "2026-12-09 21:00:00",
+      "text": "这张夜景是在老城区拍的"
+    },
+    {
+      "id": "q2",
+      "kind": "content",
+      "author": "accused",
+      "created_at": "2026-12-09 21:03:00",
+      "text": "高光过曝了，建议包围曝光再合成",
+      "is_target": true,
+      "interaction": true
+    }
+  ]
+}

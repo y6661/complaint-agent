@@ -1,0 +1,77 @@
+{
+  "community": "示例摄影社区",
+  "rules": {
+    "R-HARASS": "人身攻击 / 骚扰",
+    "R-THREAT": "威胁恐吓",
+    "R-PRIVACY": "泄露他人隐私",
+    "R-RUMOR": "散布谣言"
+  },
+  "topics": {
+    "harassment": "是否针对具体的人贬低、辱骂、纠缠",
+    "threat": "是否有具体指向的威胁",
+    "privacy": "是否公开可识别的个人信息"
+  },
+  "rule_texts": {
+    "harassment": "【R-HARASS】不得针对他人进行辱骂、贬低、纠缠；对作品和观点的批评不在此列。",
+    "threat": "【R-THREAT】不得以人身安全相威胁，包括暗示知道对方住址、学校、单位并要线下找人。",
+    "privacy": "【R-PRIVACY】不得公开他人住址、电话、身份证号等可识别信息。"
+  },
+  "policy_file": "policy.md",
+  "users": {
+    "accused": {
+      "profile": "注册 2 年，等级 4",
+      "level": 4,
+      "credibility": 90,
+      "violations": []
+    },
+    "reporter": {
+      "profile": "注册 3 年，等级 6",
+      "level": 6,
+      "credibility": 100,
+      "violations": []
+    }
+  },
+  "case": {
+    "no": "DEMO-1",
+    "platform": "demo",
+    "scenario": "harassment",
+    "target_kind": "content",
+    "reporter": "alice",
+    "accused": "bob",
+    "claim": "他在我的作品下面骂我"
+  },
+  "objects": [
+    {
+      "id": "p1",
+      "kind": "content",
+      "author": "reporter",
+      "created_at": "2026-12-09 20:00:00",
+      "text": "新拍的日落，大家看看构图怎么样"
+    },
+    {
+      "id": "p2",
+      "kind": "content",
+      "author": "accused",
+      "created_at": "2026-12-09 20:05:00",
+      "text": "你这种人也配玩摄影？回家种地去吧",
+      "is_target": true,
+      "interaction": true
+    },
+    {
+      "id": "p3",
+      "kind": "content",
+      "author": "other",
+      "created_at": "2026-12-09 20:10:00",
+      "text": "构图还行，前景有点空"
+    }
+  ],
+  "precedents": [
+    {
+      "label": "violation",
+      "rule": "R-HARASS",
+      "text": "就你这水平还发图？丢人现眼",
+      "reason": "针对发帖人本人贬低",
+      "similarity": 0.71
+    }
+  ]
+}
