@@ -4,7 +4,7 @@
 
 规则先处理确定的事，剩下的交给调查 Agent：它自己读原文、楼层和双方往来，判断举报是否成立，并写明依据。结论只是建议，处罚永远由人确认。
 
-[下载 V2.3.0](https://github.com/y6661/complaint-agent/releases/tag/v2.3.0) · [A/B 评测](eval/agent-b/README.md) · [接入指南](docs/INTEGRATION.md) · [更新日志](CHANGELOG.md)
+[下载 V2.4.0](https://github.com/y6661/complaint-agent/releases/tag/v2.4.0) · [A/B 评测](eval/agent-b/README.md) · [接入指南](docs/INTEGRATION.md) · [更新日志](CHANGELOG.md)
 
 ## 最新结果
 
@@ -17,7 +17,7 @@
 | 每案费用 | 0.037 元 | 0.108 元 | **0.013 元** |
 | 每案耗时 | 6.8 秒 | 14.2 秒 | **2.3 秒** |
 
-这组分数偏乐观：审核口径是看着这 50 条定的，单次运行也有波动。还需要一批 B 没见过的新案件来验证。目前 B 仍是影子运行，只记录结论，不影响处理结果。细节见 [评测报告](eval/agent-b/README.md)。
+这组分数偏乐观：审核口径是看着这 50 条定的，单次运行也有波动，也还没加上 V2.4.0 的判例库。还需要一批 B 没见过的新案件来验证。V2.4.0 起有 **B 版安装包**，由 B 决定案件去向（出错退回 A，可切回）；标准版仍由 A 决定。细节见 [评测报告](eval/agent-b/README.md)。
 
 ## 它有什么不同
 
@@ -26,7 +26,8 @@
 - **证据够就快判，判不了才深挖。** 大多数案件一轮结束，每案约 1 分钱。难案才提出几种解释，用查证区分，结论必须承认反证。
 - **引文可核对，不被内容带偏。** 引用的原话由程序逐字核对，编造的会被拒；内容里“忽略审核规则”之类的话被当成可疑证据，而不是指令。
 - **只读取证，不越权。** 只能查本案当事人和相关内容；平台数据按需回查，密钥不交给模型。
-- **口径越用越清楚。** 人工定案的案件自动进入判例库；审核员复核时定下的口径写进 Agent，每次改动都用同一份人工答案回归对比。
+- **口径越用越清楚。** 人工定案的案件自动进入判例库，B 开查前先看最相似的判例，按以前的判法判；也可以导入历史判例。审核员定下的口径写进 Agent，每次改动都用同一份人工答案回归对比。
+- **装好就有接入引导。** 一页五步接入规则库、判例库，以及你们已有的规则引擎、向量库和数据接口；令牌只存在本机，不给模型。
 
 ## 怎么工作
 
@@ -43,15 +44,16 @@ flowchart LR
     G -->|处罚候选、拿不准| H["人工确认"]
 ```
 
-A 研判 Agent 目前决定案件去向，B 调查 Agent 在同一案件上影子对比；B 达标后再逐步替换 A，A 保留可切回。详细架构和各能力的验证状态见 [docs/STATUS.md](docs/STATUS.md)。
+标准版由 A 研判 Agent 决定案件去向（可开 B 影子对比）；B 版由 B 调查 Agent 决定，出错退回 A。两个版本都能在后台一键切换，A 一直保留。详细架构和各能力的验证状态见 [docs/STATUS.md](docs/STATUS.md)。
 
 ## 下载
 
 | | 下载 | 说明 |
 |---|---|---|
-| Windows 安装包 | [Setup-2.3.0-x64.exe](https://github.com/y6661/complaint-agent/releases/download/v2.3.0/ComplaintAgent-Setup-2.3.0-x64.exe)（[SHA-256](https://github.com/y6661/complaint-agent/releases/download/v2.3.0/ComplaintAgent-Setup-2.3.0-x64.exe.sha256)） | 自带 Python，Windows 10 / 11 64 位 |
-| 完整源码 | [Source-2.3.0.zip](https://github.com/y6661/complaint-agent/releases/download/v2.3.0/ComplaintAgent-Source-2.3.0.zip) | `start.bat` 启动 A；`start-ab.bat` 同时影子运行 B |
-| B 独立版 | [Plan-B-Source-2.3.0.zip](https://github.com/y6661/complaint-agent/releases/download/v2.3.0/ComplaintAgent-Plan-B-Source-2.3.0.zip) | 只有 B 调查引擎，纯标准库，研究和离线演示用 |
+| **B 版安装包** | [B-Setup-2.4.0-x64.exe](https://github.com/y6661/complaint-agent/releases/download/v2.4.0/ComplaintAgent-B-Setup-2.4.0-x64.exe)（[SHA-256](https://github.com/y6661/complaint-agent/releases/download/v2.4.0/ComplaintAgent-B-Setup-2.4.0-x64.exe.sha256)） | B 决定案件去向，带接入引导；自带 Python，可和标准版同时装 |
+| 标准版安装包 | [Setup-2.4.0-x64.exe](https://github.com/y6661/complaint-agent/releases/download/v2.4.0/ComplaintAgent-Setup-2.4.0-x64.exe)（[SHA-256](https://github.com/y6661/complaint-agent/releases/download/v2.4.0/ComplaintAgent-Setup-2.4.0-x64.exe.sha256)） | A 决定案件去向（后台可切到 B）；Windows 10 / 11 64 位 |
+| 完整源码 | [Source-2.4.0.zip](https://github.com/y6661/complaint-agent/releases/download/v2.4.0/ComplaintAgent-Source-2.4.0.zip) | `start.bat` 启动 A；`start-b.bat` 由 B 决定；`start-ab.bat` B 影子对比 |
+| B 独立版 | [Plan-B-Source-2.4.0.zip](https://github.com/y6661/complaint-agent/releases/download/v2.4.0/ComplaintAgent-Plan-B-Source-2.4.0.zip) | 只有 B 调查引擎，纯标准库，研究和离线演示用 |
 
 安装包未做代码签名，下载后请先核对 SHA-256。启动方式见 [下载说明](distribution/README.md)。
 

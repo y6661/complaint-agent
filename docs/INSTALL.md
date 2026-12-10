@@ -16,10 +16,10 @@
 
 ## 1. Windows 安装包
 
-文件名：`ComplaintAgent-Setup-<版本>-x64.exe`，支持 Windows 10 / 11 64 位。旁边的 `.sha256` 文件可以用来核对安装包是否完整：
+文件名：`ComplaintAgent-Setup-<版本>-x64.exe`（标准版，A 决定案件去向）或 `ComplaintAgent-B-Setup-<版本>-x64.exe`（B 版，B 决定案件去向，开始菜单名「Complaint Agent B」，数据在 `%LOCALAPPDATA%\ComplaintAgentB\data`，默认端口 8796，可和标准版同时装），支持 Windows 10 / 11 64 位。首次配置完成后会进入后台「接入引导」。旁边的 `.sha256` 文件可以用来核对安装包是否完整：
 
 ```powershell
-Get-FileHash .\ComplaintAgent-Setup-2.3.0-x64.exe -Algorithm SHA256
+Get-FileHash .\ComplaintAgent-Setup-2.4.0-x64.exe -Algorithm SHA256
 ```
 
 **安装包没有代码签名。** 从网上下载后双击，Windows 可能提示「Windows 已保护你的电脑 / 未知发布者」。请先核对 SHA-256，然后点「更多信息 → 仍要运行」。
