@@ -86,13 +86,20 @@ PROMPT = """你是「{community}」的举报调查员。做法分两步：先快
   covers、members 通常留空。假设按提出顺序编号，下一个新假设的编号是上下文里的 next_hypothesis_id，同一轮里依次加一；
   被拒绝的假设不占编号，所以同一轮的 task 只引用已在 hypotheses 里的假设最稳妥。
 - task：用工具做一次检验。tool 和 arguments 只能从 tools 里选，参数值只能是列出的选项；checks 写清楚每个假设预测的
-  信号值（信号名见 tool_signals，op 只能是 eq / ge / le；arguments 的每个参数是单个选项，不是数组），不同假设预测不同的值，检验才有区分力；explains 通常留空。
+  信号值（信号名见 tool_signals，op 只能是 eq / ge / le；arguments 的每个参数是单个选项，不是数组）；explains 通常留空。
+  同一个 task 检验两个以上假设时，至少有一个信号上它们的预测必须不同，否则会被拒收——两个假设都预测“能找到这条内容”，
+  无论结果如何都分不出谁对，这种检验没有意义。先想清楚：如果假设一对、假设二错，查回来会有什么不同？
+  search_rules、search_platform_cases 是背景资料：可以读（checks 留空），但“搜到几条”不能拿来检验假设。
+  被举报人没有历史违规、发帖少，不能说明这句话不违规；历史违规只能说明这个人过去的情况。
 - conclude：给出结论。decision 三选一：violation（证据足以认定违规）、no_violation（证据足以认定不违规）、
   unknown（证据不足、语境无法判断、需要平台外信息、证据冲突）。真拿不准就选 unknown，reason 里写清楚具体缺哪一条证据；
   不要只因为“理论上也可能是别的情况”就选 unknown，按已有证据最合理的解释下结论。
-  follow_up 是后续建议，可留空：watch_accused（持续监测被举报人）、warn_reporter（给举报人风险提示），按审核口径填。
+  follow_up 是后续建议：watch_accused（持续监测被举报人）、warn_reporter（给举报人风险提示）。只在审核口径写明的两种情况填
+  （证据不足判 no_violation；熟人借钱现阶段不违规），其他情况一律留空，判 violation 时也留空（违规已交人工处理）。
   violation 时 rule 填规则编号（见 case.rules），quotes 至少一条：ref 是证据编号，quote 必须逐字复制该证据
-  untrusted_excerpt 里的原话。support、counter 分别列出支持和反对这个结论的证据编号。
+  untrusted_excerpt 里的原话（no_violation / unknown 可以不引原文）。support、counter 分别列出支持和反对这个结论的证据编号。
+  做过检验时，hypotheses 写明结论依据的假设；该假设被某些检验结果推翻（result 为 mismatch）时，必须把这些证据列进 counter，
+  并在 reason 里说明为什么结论仍然成立，否则结论会被退回。reason 里写的事实必须和查到的结果一致。
 - request：需要本案之外的信息才能判断时，说明缺什么。
 每轮先看 hypotheses、completed_tasks、pending 和 rejections：已经提过的假设（结构相同就算重复）和已经做过的检验不要再提，
 重复会被拒绝并白白消耗轮数。证据已经能区分各个假设时就 conclude；limits.remaining_rounds 只剩 1 轮或更少时，
@@ -124,6 +131,7 @@ MAX_OBJECTS = 60
 ROUNDS = 8  # 模型最多几轮
 MAX_IDLE = 3  # 连续几轮没进展就停
 PREFETCH = ("read_target", "read_thread", "read_interactions")  # 第一轮之前程序直接读好的证据（不经过模型）
+BACKGROUND = ("search_rules", "search_platform_cases")  # 背景资料：只读，不能用来检验假设（“搜到几条”分不出任何假设）
 SYNC = False  # 测试用：影子运行改为同步执行
 PLANNER = None  # 测试注入：替代真实模型的规划函数
 
@@ -364,7 +372,7 @@ def _as_code(value) -> str:
     return value if _CODE.fullmatch(value) else "rel_" + sha256(value.encode()).hexdigest()[:8]
 
 
-def normalize(packet, schemas: dict):
+def normalize(packet, schemas: dict, tool_names=()):
     """模型输出 → 引擎要的格式。只做无歧义的格式修正，不替模型补内容：
     {"hypothesis": {...}} 这种单键包裹展开成 {"action": "hypothesis", ...}；缺的字段补空值、多余字段去掉；
     links 的关系词换成英文代号；explains 只留合法代号。是否接受仍由引擎校验。"""
@@ -372,6 +380,11 @@ def normalize(packet, schemas: dict):
         return packet
     out = []
     for a in packet["actions"]:
+        if isinstance(a, dict) and a.get("action") in tool_names and "task" in schemas:
+            # 模型常把工具名直接写成动作名（{"action": "search_rules", "topic": "threat"}）：改成只读取、不带检验的 task
+            args = a.get("arguments") if isinstance(a.get("arguments"), dict) else \
+                {k: v for k, v in a.items() if k not in ("action", "checks", "arguments")}
+            a = {"action": "task", "tool": a["action"], "arguments": args, "checks": a.get("checks") or []}
         if isinstance(a, dict) and "action" not in a and len(a) == 1:
             (k, v), = a.items()
             if k in schemas and isinstance(v, dict):
@@ -437,6 +450,7 @@ def investigate(case: dict, planner=None) -> dict:
     brief = _brief(case, objects)
 
     progress = {"last": None, "idle": 0}
+    tool_names = {t.name for t in tools}
 
     def plan(context):
         # 收尾：最后两轮（remaining_rounds ≤ 1），或者连续 2 轮没有新进展（再一轮就会被判“无进展”停掉）时，只接受结论，
@@ -449,7 +463,7 @@ def investigate(case: dict, planner=None) -> dict:
         schemas = context.get("schemas") or {}
         if must and "conclude" in schemas:
             context = {**context, "schemas": {"conclude": schemas["conclude"]}, "must_conclude": True}
-        packet = normalize(base({**context, **brief}), schemas)
+        packet = normalize(base({**context, **brief}), schemas, tool_names)
         if must and isinstance(packet, dict) and isinstance(packet.get("actions"), list):
             packet = {"actions": [a for a in packet["actions"] if isinstance(a, dict) and a.get("action") == "conclude"][:1]}
         return packet
@@ -457,7 +471,8 @@ def investigate(case: dict, planner=None) -> dict:
     report = investigate_cognitively(payload, grant, plan, tools=tools,
                                      limits=Limits(operations=60, seconds=420, replay_rounds=ROUNDS),
                                      policy=CognitivePolicy(credits=40, open_probes=1, conclusions=True,
-                                                            max_idle_rounds=MAX_IDLE, prefetch=PREFETCH))
+                                                            max_idle_rounds=MAX_IDLE, prefetch=PREFETCH,
+                                                            background_tools=BACKGROUND, strict_tests=True))
     report["objects"] = {a: {k: o[k] for k in ("kind", "id", "author_role", "is_target")} for a, o in objects.items()}
     return report
 
